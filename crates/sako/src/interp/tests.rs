@@ -133,8 +133,8 @@ fn negative_power_is_soft_error() {
 
 #[test]
 fn unsupported_is_not_program_error() {
-    // wstawki SAS wymagają emulatora ZAM-41 [13 §8]; taśmy i bęben są obsługiwane
-    let src = "JEZYK SAS : A\n  UMM A\nJEZYK SAKO\nSTOP NASTEPNY\nKONIEC";
+    // `SDY` we wstawce SAS czeka na etap 3 [§3.7]; taśmy, bęben i wstawki są obsługiwane
+    let src = "JEZYK SAS\n  SDY 5\nJEZYK SAKO\nSTOP NASTEPNY\nKONIEC";
     assert_eq!(err(src).kind, ErrorKind::Unsupported, "{src}");
 }
 
@@ -684,9 +684,10 @@ const FIELD: &str = "CALKOWITE : I,J\nBLOK (2) : M,N,I\nBLOK (3) : J,K\nBLOK (1,
 #[test]
 fn block_sizes_and_layout() {
     // 06 §9.1 p. 1–4, §6.3 (rys. 6, G 69–70): L, K, J, I, N, M od najniższego adresu; 39 słów
+    // za obszarem SO (adresy maszynowe, §3.7)
     with_it(FIELD, "", |it| {
-        assert_eq!(it.mem.len(), 39);
-        let base = |n: &str| it.ctx.blocks[n].base;
+        assert_eq!(it.mem.len(), SYS_WORDS + 39);
+        let base = |n: &str| it.ctx.blocks[n].base - SYS_WORDS;
         assert_eq!(
             [
                 base("L"),
@@ -718,12 +719,12 @@ fn block_aliases_flat_memory() {
         assert_eq!(it.flt_var("A").unwrap(), lit("7.5"));
         assert_eq!(it.flt_var("B").unwrap(), lit("1.5"));
         // K(4) leży na słowach 20–21 = J(0), J(1)
-        assert_eq!(it.mem[20..22], {
+        assert_eq!(it.mem[SYS_WORDS + 20..SYS_WORDS + 22], {
             let (a, b) = lit("12.1").to_words();
             [a, b]
         });
         // I(2) = słowo 26 = pierwsze słowo K(7) (adres 12 + 7·2 = 26)
-        assert_eq!(it.mem[26], Int24::from_i32(9).0.to_word());
+        assert_eq!(it.mem[SYS_WORDS + 26], Int24::from_i32(9).0.to_word());
     });
 }
 
@@ -832,7 +833,8 @@ fn declaration_errors() {
 fn out_of_pool_is_error() {
     // 06 §3.8, §10.2: poza całą pamięć programu błąd (polityka OUT_OF_POOL_IS_ERROR)
     assert_eq!(err("BLOK (3) : A\nA (1000) = 1").kind, ErrorKind::Program);
-    assert_eq!(err("BLOK (3) : A\nA (-1) = 1").kind, ErrorKind::Program);
+    // (A(-1) leży już w obszarze SO, §3.7; poniżej adresu 0 jest błąd)
+    assert_eq!(err("BLOK (3) : A\nA (-1000) = 1").kind, ErrorKind::Program);
     // w obrębie puli bez kontroli: B leży niżej niż A, więc A(-1) = B(3) [G 70]
     let src = "CALKOWITE : A,B\nBLOK (3) : A\nBLOK (3) : B\nB (3) = 9\nX = A (-1)";
     with_it(src, "", |it| {

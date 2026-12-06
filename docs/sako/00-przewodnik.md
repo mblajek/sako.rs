@@ -454,6 +454,28 @@ KONIEC
 
 **Pętla po liczbach ułamkowych.** `POWTORZ : X=0.(0.1)1.` (11 razy, `X` jest ułamkowe). Dla wielu kroków sumuje się błąd zaokrągleń, więc zlicz kroki całkowitą zmienną.
 
+### Wstawki SAS
+
+Fragment programu można napisać w asemblerze ZAM-41: od zdania `JEZYK SAS : lista` do zdania `JEZYK SAKO` (wiersze między nimi to kod SAS, nie SAKO). Nazwy z listy to zmienne SAKO: nazwa bloku daje adres jego elementu zerowego, nazwa zmiennej prostej adres jej miejsca (wstawka widzi ją jako jedno słowo albo dwa, zależnie od `CALKOWITE`). Lista obowiązuje też w dalszych wstawkach. Inne identyfikatory to etykiety (`PETL)`), znaczą cztery pierwsze znaki.
+
+```sako
+CALKOWITE : N,S,A
+BLOK (3) : A
+N = 3
+S = 0
+JEZYK SAS : A,N,S
+  UMB N
+  UMA S
+PETL) DOA A +
+  SOB PETL
+  PZA S
+JEZYK SAKO
+```
+
+Działa: rozkazy z Dodatku E, liczby całkowite i ułamkowe, `=` oktalne, stałe tekstowe, `REZE` (stan trwa między wykonaniami w obrębie rozdziału), `*`, modyfikacja `+` i adresowanie pośrednie `*`, `SKO etykieta` (etykieta na końcu wstawki wychodzi z niej), `STO x` (x ≤ 399 kończy program z przyczyną x), błędy zmiennoprzecinkowe (`ZN`, `ZP`, `ZZ` jak w SAKO), wspólny wskaźnik nadmiaru z `GDY BYL NADMIAR`, `CKA` (klucze). Wstawka musi kończyć się przez wyczerpanie kodu albo skok do etykiety końcowej; skok poza nią to błąd.
+
+Nie ma: makrorozkazów (`SIN(…)`, błąd translacji 48), funkcji S (`.SS1`, błąd 54), `SDY`, nazw formalnych podprogramu na liście i budowy podprogramu w SAS (etap 2; [13 §5](13-wstawki-sas.md)). Pełny przykład: [examples/wstawka.sako.md](../../examples/wstawka.sako.md); projekt: [interpreter.md §3.7](../interpreter.md).
+
 ## 4. Najczęstsze błędy
 
 Komunikaty interpretera (`sako: plik: wiersz N…`) i ich zwykła przyczyna. Numery `G:nn` i `[XX]` to kody translatora i błędów wykonania z [10](10-system-translator.md).

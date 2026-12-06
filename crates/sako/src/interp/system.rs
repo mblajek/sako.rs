@@ -143,6 +143,8 @@ impl Interp<'_> {
     /// zmienne zerowe), bęben i dane wejściowe zostają [10 §1.1].
     pub(super) fn reset_for_rerun(&mut self) {
         self.mem.iter_mut().for_each(|w| *w = 0);
+        self.init_so_area();
+        self.cpu = Cpu::default();
         self.overflow = OverflowFlag::new();
         self.ctx = Ctx::default();
         self.ctxs.clear();
@@ -164,13 +166,16 @@ impl Interp<'_> {
             Ok(Termination::Koniec | Termination::EndOfText) => {
                 format!("PRZYCZYNA ZAKONCZENIA PROGRAMU SAKO KONIEC W ROZDZIALE {chapter}")
             }
+            Ok(Termination::Sto(x)) => {
+                format!("PRZYCZYNA ZAKONCZENIA PROGRAMU SAKO {x} W ROZDZIALE {chapter}")
+            }
             // Limit kroków = „wyczerpany czas programu”, przyczyna 513 [10 §3.3].
             Err(e) if e.kind == ErrorKind::StepLimit => {
                 "PRZYCZYNA ZAKONCZENIA PROGRAMU SAKO 513".to_string()
             }
             Err(e) => format!(
                 "PRZYCZYNA ZAKONCZENIA PROGRAMU SAKO {}",
-                cause_number(e.code)
+                e.cause.unwrap_or_else(|| cause_number(e.code))
             ),
         }
     }

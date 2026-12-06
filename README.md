@@ -16,7 +16,7 @@ Działa interpreter wiersza poleceń `sako` dla dialektu ZAM-41 (kamienie M1–M
 
 Czego jeszcze brak:
 
-- wykonanie wstawek w asemblerze SAS (`JEZYK SAS`): składnia jest rozpoznawana, ale program kończy się błędem translacji „wstawka SAS nieobsługiwana (wymaga emulatora ZAM-41)” (kod wyjścia 3);
+- wstawki SAS (`JEZYK SAS`) działają na emulowanym ZAM-41 w zakresie kodu własnego użytkownika; brak makrorozkazów i funkcji S, `SDY` oraz nazw formalnych podprogramu na liście (kod wyjścia 3 przy próbie użycia);
 - tryb ZAM-2 (stały przecinek ze skalą, 18-bitowe całkowite);
 - dwuprecyzja (`DOD…ABD`, `CZD`, `DRD`);
 - zdania czołówki poza `PROBLEM`, `URUCHAMIANIE`, `KLUCZE`, `NIWELUJ NADMIARY` i `POST MORTEM` są rozpoznawane i pomijane; `OPISZ PROGRAM` nie wypisuje opisu.
@@ -94,7 +94,7 @@ Współbieżność (kilka procesów naraz, np. CGI, na tych samych plikach): dos
 | 0 | program zakończony |
 | 1 | błąd programu (błędy miękkie, np. `BC`, `XZ`, nie zmieniają kodu 0; są wypisywane na stderr po zakończeniu jako 64 gwiazdki, kod i wiersz): składnia, błąd translacji, błąd wykonania, przekroczony limit kroków |
 | 2 | błąd wywołania lub pliku (zła opcja, brak pliku, zły plik `sako.ini`, plik zajęty po `--czekaj`, błąd zapisu) |
-| 3 | program używa czegoś, czego interpreter nie obsługuje (np. wstawki SAS) |
+| 3 | program używa czegoś, czego interpreter nie obsługuje (np. `SDY` we wstawce SAS) |
 
 ### Przykład
 

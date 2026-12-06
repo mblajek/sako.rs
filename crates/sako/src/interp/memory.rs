@@ -429,6 +429,17 @@ pub(super) fn plan_chapter(prog: &Program, units: &[UnitIn<'_>]) -> Result<Chapt
 impl ChapterPlan {
     /// Słowa bloków programu głównego: wyznaczają wspólny wierzchołek pola bloków rozdziałów
     /// („ten sam algorytm od tego samego miejsca pamięci”) [G 216, 08 §6.6].
+    /// Klucze bloków i tablic jednostki `ui` (własnych i formalnych) oraz klucze formalnych.
+    pub(super) fn block_keys(&self, ui: usize) -> HashSet<&str> {
+        let u = &self.units[ui];
+        u.blocks_e
+            .iter()
+            .chain(&u.tables_e)
+            .map(|e| e.key.as_str())
+            .chain(u.formal.iter().map(|(k, _)| k.as_str()))
+            .collect()
+    }
+
     pub(super) fn main_block_words(&self) -> usize {
         self.units[0].blocks_e.iter().map(|e| e.words).sum()
     }
@@ -436,7 +447,11 @@ impl ChapterPlan {
     /// Przydział adresów. Bloki programu głównego: stos malejący od `pool_top` (pierwszy
     /// zadeklarowany najwyżej, 06 §6.3); tablice programu głównego tuż ponad `pool_top`;
     /// bloki i tablice podprogramów (własne `BLOK`, G 65 SB) dalej, rosnąco.
-    pub(super) fn place(self, pool_top: usize) -> Result<ChapterLayout, RunError> {
+    ///
+    /// `shift` to słowa przed polem bloków (obszar SO, kody i zmienne wstawek SAS, §3.7):
+    /// wszystkie adresy leżą o `shift` wyżej, a limit [`MAX_POOL_WORDS`] liczy się bez niego.
+    pub(super) fn place(self, pool_top: usize, shift: usize) -> Result<ChapterLayout, RunError> {
+        let pool_top = pool_top + shift;
         let mut units = Vec::new();
         let mut tables = Vec::new();
         let mut zero_flt = Vec::new();
@@ -494,7 +509,7 @@ impl ChapterPlan {
                 struct_stmts: p.struct_stmts,
             });
         }
-        if cursor > MAX_POOL_WORDS {
+        if cursor - shift > MAX_POOL_WORDS {
             return Err(err_tr(0, 21, "zbyt dużo miejsc zajmują bloki i tablice"));
         }
         Ok(ChapterLayout {

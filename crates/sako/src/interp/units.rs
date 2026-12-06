@@ -737,6 +737,7 @@ pub(super) fn halted() -> RunError {
         kind: ErrorKind::Program,
         code: None,
         translator_code: None,
+        cause: None,
         line: 0,
         message: "przerwanie wykonania (wewnętrzne)".into(),
     }

@@ -454,3 +454,5 @@ Wniosek: lista G to **rozkazy legalne KO + PLA + OWW** (dla użytkownika wstawek
 11. **Zegar do AM**: `M_1-6:=RZ_23-29` łączy 6 bitów z 7 (KO 114).
 12. **Liczba SDY w tabeli**: „przeadresuj” i inne pozycje powtórzone w druku; parametry kilku TM (np. „Otwórz TM”) wymagają danych (wskaźnik dostępu, `apao`), których kolejność w słowach po SDY jest podana tylko rysunkiem tekstowym.
 13. **Wstawki SAS (G)**: czy translator dopuszcza PLA/OWW tylko z odpowiednim F, nie wiadomo.
+14. **ODM**: KO pisze `a:=a−m'`, a DOM `a:=a+m'`. Jeśli `m'` to przeniesienie ze znakiem wyniku `m−pao(x)`, arytmetycznie poprawne jest `a:=a+m'` w obu rozkazach. Emulator (`zam41/cpu.rs`) dodaje `m'` w obu `[wniosek]`; dosłowne `a−m'` miałoby sens tylko przy `m'` jako pożyczce.
+15. **NOR**: przy `am` o 46 bitach modułu (A_1–23, M_1–23) normalizacja z `2^rob ≤ |am| < 2^(rob+1)` wymaga przesunięcia o `45−rob`, czyli tyle, ile korekta `b:=b+(45−rob)`; druk podaje `am·2^(46−rob)`. Emulator przesuwa o `45−rob` `[wniosek: literówka druku]`. Kierunek korekty B (`+`, choć przesunięcie w lewo zmniejsza wykładnik) wzięty dosłownie.

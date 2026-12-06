@@ -9,5 +9,6 @@ Krótkie, działające programy napisane od zera (nie przepisy z podręczników)
 | [pierwsze.sako.md](pierwsze.sako.md) | blok całkowity, pętla na `GDY` i etykietach, formatowanie wydruku |
 | [pierwiastki.sako.md](pierwiastki.sako.md) | pętla po liczbach ułamkowych, funkcje `PWK`, `SIN`, `DRUKUJ (m.n)` |
 | [podprogram.sako.md](podprogram.sako.md) | formuła operacyjna z wynikiem całkowitym, układ z `PODPROGRAM` |
+| [wstawka.sako.md](wstawka.sako.md) | wstawka `JEZYK SAS`: pętla `SOB` po bloku i dodawanie ułamkowe w asemblerze |
 
 Uruchomienie ręczne: wydobądź kod i dane do jednego pliku (dane po wierszu `DANE`) i wywołaj `sako plik.sako`.

@@ -173,6 +173,7 @@ pub fn run_to_json(
                 kind: ErrorKind::Program,
                 code: None,
                 translator_code: None,
+                cause: None,
                 line: 0,
                 message: format!(
                     "wydruk przekracza limit {} bajtów (wynik skrócony)",
@@ -225,6 +226,7 @@ fn describe(t: &Termination) -> String {
         Termination::Stop(None) => "STOP".into(),
         Termination::Koniec => "KONIEC".into(),
         Termination::EndOfText => "koniec tekstu programu".into(),
+        Termination::Sto(x) => format!("STO {x}"),
     }
 }
 

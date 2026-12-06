@@ -72,6 +72,22 @@ impl<'p> Interp<'p> {
         }
     }
 
+    /// Zlicza krok (zdanie SAKO albo rozkaz wstawki SAS); ponad limit to błąd `StepLimit`.
+    pub(super) fn count_step(&mut self, line: u32) -> Result<(), RunError> {
+        self.steps += 1;
+        if self.steps > self.max_steps {
+            return Err(RunError {
+                kind: ErrorKind::StepLimit,
+                code: None,
+                translator_code: None,
+                cause: None,
+                line,
+                message: format!("przekroczono limit {} kroków", self.max_steps),
+            });
+        }
+        Ok(())
+    }
+
     /// Wykonuje zdania bieżącej jednostki od `pc` do `WROC`, `STOP`, `KONIEC` lub
     /// `IDZ DO ROZDZIALU`. Przerwanie z zagnieżdżonego wywołania (`halt`) wraca jako wynik.
     pub(super) fn exec(&mut self, io: &mut Io<'_>, pc: usize) -> Result<Flow, RunError> {
@@ -93,16 +109,7 @@ impl<'p> Interp<'p> {
             if pc >= unit_end {
                 return self.end_of_unit(pc, start, unit_end);
             }
-            self.steps += 1;
-            if self.steps > self.max_steps {
-                return Err(RunError {
-                    kind: ErrorKind::StepLimit,
-                    code: None,
-                    translator_code: None,
-                    line: prog.sentences[pc].line,
-                    message: format!("przekroczono limit {} kroków", self.max_steps),
-                });
-            }
+            self.count_step(prog.sentences[pc].line)?;
             let s = &prog.sentences[pc];
             let line = s.line;
             self.cur = pc;
@@ -272,8 +279,11 @@ impl<'p> Interp<'p> {
                     blocks,
                 } => self.exec_pobierz(io, (station, from.as_ref(), blocks), line)?,
                 Stmt::Zmien(station) => self.exec_zmien(io, station, line)?,
-                // Wstawka pomijana tylko przy `SAS_INSERT_IS_ERROR = false` (sprawdza `check_range`).
-                Stmt::Sas { .. } => {}
+                Stmt::Sas { .. } => {
+                    if let Some(t) = self.exec_sas(pc, line)? {
+                        return Ok(Flow::Term(t));
+                    }
+                }
                 Stmt::Unsupported { .. } => {
                     return Err(unsupported(
                         line,

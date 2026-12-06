@@ -524,12 +524,6 @@ impl<'p> Interp<'p> {
                         }
                     }
                 }
-                Stmt::Sas { .. } if SAS_INSERT_IS_ERROR => {
-                    return Err(unsupported(
-                        line,
-                        "błąd translacji: wstawka SAS nieobsługiwana (wymaga emulatora ZAM-41)",
-                    ));
-                }
                 Stmt::ZapiszTasma { blocks, .. } | Stmt::Pobierz { blocks, .. } => {
                     for b in blocks {
                         self.need_block(b, line)?;

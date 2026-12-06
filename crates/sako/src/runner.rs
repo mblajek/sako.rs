@@ -75,6 +75,7 @@ fn call_error(message: String) -> RunFailure {
             kind: crate::interp::ErrorKind::Program,
             code: None,
             translator_code: None,
+            cause: None,
             line: 0,
             message,
         },

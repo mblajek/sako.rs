@@ -21,6 +21,8 @@ pub struct RunError {
     pub code: Option<HCode>,
     /// Numer błędu translatora z Dodatku G [G 377–382] (analiza statyczna, translacja), gdy jest.
     pub translator_code: Option<u32>,
+    /// Własny numer przyczyny zakończenia (np. `STO x` z wstawki SAS, x ≥ 400), gdy nie wynika z `code`.
+    pub cause: Option<u16>,
     /// Wiersz źródła zdania (0 = nieznany).
     pub line: u32,
     pub message: String,
@@ -56,6 +58,8 @@ pub enum Termination {
     Koniec,
     /// Koniec tekstu programu bez `KONIEC`.
     EndOfText,
+    /// `STO x` we wstawce SAS, x ≤ 399: zakończenie programu z przyczyną x [rozkazy §7.2].
+    Sto(u32),
 }
 
 /// Błąd „miękki” z Dodatku H: program liczy dalej z wartością zastępczą [10 §3.2].
@@ -70,6 +74,7 @@ pub(super) fn unsupported(line: u32, what: impl Into<String>) -> RunError {
         kind: ErrorKind::Unsupported,
         code: None,
         translator_code: None,
+        cause: None,
         line,
         message: what.into(),
     }
@@ -80,6 +85,7 @@ pub(super) fn program_error(line: u32, code: Option<HCode>, msg: impl Into<Strin
         kind: ErrorKind::Program,
         code,
         translator_code: None,
+        cause: None,
         line,
         message: msg.into(),
     }

@@ -45,13 +45,11 @@ pub use tape::{
     TAPE_ERROR_IS_FATAL,
 };
 
-/// Wstawka `JEZYK SAS` jest błędem translacji (`false`: pomijana bez śladu). Interpreter nie
-/// emuluje maszyny [13 §8 pkt 1]; opis w docs/interpreter.md §1.2.
-// PO 10.4: źródła nie opisują wykonania wstawki poza emulacją ZAM-41.
-pub const SAS_INSERT_IS_ERROR: bool = true;
+mod sas;
 pub use crate::hcode::{cause_number, DEFAULT_ERROR_CAUSE};
 use memory::{parse_octal_value, plan_chapter, BlockDecl, UnitIn};
 pub use memory::{IL_IS_FATAL, MAX_POOL_WORDS, OUT_OF_POOL_IS_ERROR};
+pub use sas::{SAS_FLOAT_TRAPS_SAKO, SAS_LIST_CUMULATIVE, SAS_SHARES_OVERFLOW, SYS_WORDS};
 pub use system::POST_MORTEM_BLOCK_LIMIT;
 use system::{header_conditional, header_programs, Conditional};
 use units::{fkey, split, Chapter, Ctx, Flow, Io, Unit, UnitSpan};
@@ -69,6 +67,7 @@ use crate::num::flt48::{Flt48, FltError, OverflowMode};
 use crate::num::int24::{Int24, OverflowFlag, PowError};
 use crate::num::octal;
 use crate::source::RawLine;
+use crate::zam41::cpu::Cpu;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -192,6 +191,10 @@ pub struct Interp<'p> {
     mem: Vec<u32>,
     /// Wierzchołek pola bloków programu głównego; bloki główne leżą poniżej [06 §6.3].
     pool_top: usize,
+    /// Procesor ZAM-41 wstawek SAS; rejestry trwają między wstawkami [§3.7].
+    cpu: Cpu,
+    /// Indeks zdania `JEZYK SAS` → ułożona wstawka.
+    sas_inserts: HashMap<usize, sas::PlacedInsert>,
     /// Indeks wykonywanego zdania (wymiary `STRUKTURA` zależą od położenia w tekście).
     cur: usize,
     /// Bęben: słowa 24-bitowe, trwa między rozdziałami i wykonaniami [09 §1].
@@ -290,10 +293,19 @@ impl<'p> Interp<'p> {
             .map(|p| p.main_block_words())
             .max()
             .unwrap_or(0);
+        // Wstawki SAS: obszar SO, kody i zmienne przed polem bloków [§3.7].
+        let sas_plan = sas::plan(prog, &spans, &statics, &plans)?;
+        let shift = sas_plan.shift;
+        let mut layouts = Vec::new();
+        for plan in plans {
+            layouts.push(plan.place(pool_top, shift)?);
+        }
+        let sas::Assembled { inserts, images } = sas::assemble(sas_plan, &layouts)?;
+        let pool_top = pool_top + shift;
         let mut chapters = Vec::new();
         let mut mem_len = pool_top;
-        for ((ch, sts), plan) in spans.into_iter().zip(statics).zip(plans) {
-            let lay = plan.place(pool_top)?;
+        for (((ch, sts), mut lay), img) in spans.into_iter().zip(statics).zip(layouts).zip(images) {
+            lay.tables.extend(img);
             mem_len = mem_len.max(lay.mem_len);
             let mut by_name = HashMap::new();
             let mut units = Vec::new();
@@ -361,6 +373,8 @@ impl<'p> Interp<'p> {
             loop_start,
             mem: vec![0; mem_len],
             pool_top,
+            cpu: Cpu::default(),
+            sas_inserts: inserts,
             cur: 0,
             drum: vec![0; DEFAULT_DRUM_WORDS],
             tapes: vec![Tape::default(); 8],
@@ -375,6 +389,7 @@ impl<'p> Interp<'p> {
             drd: dbl::DrdParams::default(),
             czd_buf: dbl::CzdBuf::new(),
         };
+        it.init_so_area();
         it.check_all()?;
         Ok(it)
     }
@@ -468,6 +483,9 @@ mod tests_system;
 
 #[cfg(test)]
 mod tests_tape;
+
+#[cfg(test)]
+mod tests_sas;
 
 #[cfg(test)]
 mod tests_units;

@@ -237,22 +237,6 @@ fn preloaded_tape_read() {
 // ---------------------------------------------------------------- wstawki SAS (13)
 
 #[test]
-fn sas_insert_is_translation_error() {
-    // 13 §1.2 [G 179]: wstawka między zdaniami SAKO; kolejne zdania SAKO działają po
-    // `JEZYK SAKO`, ale wykonanie wstawki wymaga emulatora [13 §8 pkt 1].
-    let src = "CALKOWITE : I\nBLOK (4) : A,B\nI = 1\nA (I) = 7.1\nJEZYK SAS : A,I\n  ----------\n\
-        JEZYK SAKO\nA(I + 1) = PWK (9.9)\nJEZYK SAS\n  ----------\nJEZYK SAKO\nSTOP NASTEPNY\nKONIEC";
-    let (out, res) = run_source(src, "");
-    let e = res.unwrap_err();
-    assert_eq!(e.kind, ErrorKind::Unsupported);
-    assert!(e
-        .message
-        .contains("wstawka SAS nieobsługiwana (wymaga emulatora ZAM-41)"));
-    assert_eq!(e.line, 5);
-    assert!(out.is_empty(), "błąd translacji: nic nie wykonano");
-}
-
-#[test]
 fn sas_list_forms() {
     // `JEZYK SAS [:] [*b1, b2…]`, lista przenoszona [G 178]; kod wstawki to wiersze surowe.
     let p =
