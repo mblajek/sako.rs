@@ -368,7 +368,8 @@ impl Source {
                     self.pos += 1;
                     continue;
                 }
-                if sig == ['D', 'A', 'N', 'E'] {
+                // Separator danych: `DANE` albo `DANE:` (jak pierwszy wiersz arkuszy danych SB, np. SB 54).
+                if sig == ['D', 'A', 'N', 'E'] || sig == ['D', 'A', 'N', 'E', ':'] {
                     self.data_from = Some(self.pos + 1);
                     self.pos = self.lines.len();
                     return Ok(self.leftover(labels, stars, stars_after));
@@ -807,6 +808,15 @@ mod tests {
         assert_eq!(body_text(&s.next_sentence().unwrap().unwrap()), "KONIEC");
         assert!(s.next_sentence().unwrap().is_none());
         assert_eq!(s.data().unwrap(), "1 2\n3\n");
+    }
+
+    #[test]
+    fn data_separator_with_colon() {
+        let mut s = Source::new("A=1\nKONIEC\nDANE :\n5\n");
+        assert_eq!(body_text(&s.next_sentence().unwrap().unwrap()), "A=1");
+        assert_eq!(body_text(&s.next_sentence().unwrap().unwrap()), "KONIEC");
+        assert!(s.next_sentence().unwrap().is_none());
+        assert_eq!(s.data().unwrap(), "5\n");
     }
 
     #[test]
