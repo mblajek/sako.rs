@@ -98,6 +98,10 @@ PIERWIASTKI
    5         +2.2361
 ```
 
+## W przeglądarce
+
+Katalog `web/` zawiera stronę z interpreterem skompilowanym do WebAssembly: edytor, dane dla `CZYTAJ`, klucze, POST MORTEM i przykłady z podręczników. Budowanie i podgląd opisuje [web/README.md](web/README.md).
+
 ## Podziękowania
 
 Dla **[Acrimorisa](https://github.com/Acrimoris)** za zebranie i udostępnienie skanów dokumentacji SAKO, SAS i EOL (repozytoria `Everything_about_SAKO`, `Everything_about_SAS`, `Everything_about_EOL`), bez których ten projekt by nie powstał, oraz za kompilator [Simple_SAKO_Compiler](https://github.com/Acrimoris/Simple_SAKO_Compiler).
