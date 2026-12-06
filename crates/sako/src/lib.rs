@@ -10,6 +10,7 @@ pub mod lexer;
 pub mod num;
 pub mod parser;
 pub mod runner;
+pub mod sas;
 pub mod source;
 pub(crate) mod versions;
 pub mod zam41;
