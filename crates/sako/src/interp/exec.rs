@@ -115,16 +115,22 @@ impl<'p> Interp<'p> {
             self.cur = pc;
             // Zdanie `'`/`?` bez `URUCHAMIANIE` nie istnieje w programie wynikowym [G 221, 239].
             // PO 4.10: jego etykiety zostają w tablicy i skok na nie trafia w pusty krok.
-            if s.conditional && !self.conditional.allows(self.chapters[self.cur_ch].number) {
+            let special = self.stmt_special[pc];
+            if special
+                && s.conditional
+                && !self.conditional.allows(self.chapters[self.cur_ch].number)
+            {
                 pc += 1;
                 continue;
             }
             // Skok do wnętrza zasięgu `POWTORZ` z zewnątrz jest „niedozwolony” [G 94 wniosek 4, G 98].
-            if JUMP_INTO_LOOP_IS_ERROR && entry == Entry::Jump {
+            if JUMP_INTO_LOOP_IS_ERROR && entry == Entry::Jump && !self.loop_spans[pc].is_empty() {
                 self.check_jump_into_loop(pc, prev, line)?;
             }
             // Inicjalizacje zasięgów `*)` zastępują zdania `i = j` [05 §6.3, G 93].
-            self.run_inits(io, pc, entry)?;
+            if special {
+                self.run_inits(io, pc, entry)?;
+            }
             entry = Entry::Fall;
             let mut next = pc + 1;
             match &s.node {
@@ -327,10 +333,9 @@ impl<'p> Interp<'p> {
 
     /// Skok do wnętrza zasięgu `POWTORZ` z zewnątrz jest „niedozwolony” [G 94 wniosek 4, G 98].
     fn check_jump_into_loop(&self, pc: usize, prev: usize, line: u32) -> Result<(), RunError> {
-        let into = self
-            .loop_start
+        let into = self.loop_spans[pc]
             .iter()
-            .any(|(&p, &st)| pc > st && pc <= p && !(st..=p).contains(&prev));
+            .any(|&(st, p)| !(st..=p).contains(&prev));
         if into {
             return Err(program_error(
                 line,
@@ -343,20 +348,28 @@ impl<'p> Interp<'p> {
 
     /// Inicjalizacje zasięgów `*)` zastępują zdania `i = j` [05 §6.3, G 93].
     fn run_inits(&mut self, io: &mut Io<'_>, pc: usize, entry: Entry) -> Result<(), RunError> {
-        if let Some(list) = self.inits.get(&pc) {
-            let todo: Vec<usize> = match entry {
-                Entry::Fall => list.iter().map(|&(p, _)| p).collect(),
-                Entry::Jump => list.iter().filter(|e| e.1).map(|&(p, _)| p).collect(),
-                Entry::After(q) => {
-                    let at = list.iter().position(|e| e.0 == q).map_or(0, |k| k + 1);
-                    list[at..].iter().map(|&(p, _)| p).collect()
-                }
-            };
-            for p in todo {
+        let n = self.inits[pc].len();
+        if n == 0 {
+            return Ok(());
+        }
+        let (from, only_post) = match entry {
+            Entry::Fall => (0, false),
+            Entry::Jump => (0, true),
+            Entry::After(q) => (
+                self.inits[pc]
+                    .iter()
+                    .position(|e| e.0 == q)
+                    .map_or(0, |k| k + 1),
+                false,
+            ),
+        };
+        for k in from..n {
+            let (p, post) = self.inits[pc][k];
+            if !only_post || post {
                 self.init_loop(io, p)?;
             }
-            self.cur = pc;
         }
+        self.cur = pc;
         Ok(())
     }
 
@@ -587,6 +600,6 @@ impl<'p> Interp<'p> {
         let k = self.eval(io, step, line)?;
         let v = self.binary(BinOp::Add, i, k, line)?;
         self.loop_write(t, v, line)?;
-        Ok(Some(self.loop_start[&p]))
+        Ok(Some(self.loop_start[p]))
     }
 }

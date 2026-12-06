@@ -69,6 +69,27 @@ impl<'p> Interp<'p> {
     /// Wartość wyrażenia: pętla po skompilowanych operacjach ze stosem wartości (bez rekurencji
     /// wyrażeń). Wyrażenie musi mieć numer ([`Expr::id`]) i być skompilowane w `Interp::new`.
     pub(super) fn eval(&mut self, io: &mut Io<'_>, e: &Expr, line: u32) -> Result<Value, RunError> {
+        // Szybka ścieżka: wyrażenie z jednego operandu (stała, zmienna) nie potrzebuje stosu.
+        match self.code.exprs[e.id as usize].as_slice() {
+            [Op::Const(v)] => return Ok(*v),
+            [Op::Var { slot, int }] => {
+                return Ok(match self.ctx.vars[*slot as usize] {
+                    Some(v) => v,
+                    None if *int => Value::Int(Int24::ZERO),
+                    None => Value::Flt(Flt48::ZERO),
+                });
+            }
+            [Op::Var { slot: a, int: ai }, Op::Var { slot: b, int: bi }, Op::Bin(op)] => {
+                let rd = |s: &Self, slot: _, int: bool| match s.ctx.vars[slot as usize] {
+                    Some(v) => v,
+                    None if int => Value::Int(Int24::ZERO),
+                    None => Value::Flt(Flt48::ZERO),
+                };
+                let (x, y) = (rd(self, *a, *ai), rd(self, *b, *bi));
+                return self.binary(*op, x, y, line);
+            }
+            _ => {}
+        }
         let table = Rc::clone(&self.code);
         // Stos wielokrotnego użytku: bez alokacji przy każdym wyrażeniu (zagnieżdżone wywołanie
         // zastaje pusty `Vec` i alokuje własny).

@@ -217,9 +217,16 @@ pub struct Interp<'p> {
     /// Indeks zdania z gwiazdką → zdania `POWTORZ` (kolejność: od zewnętrznego), inicjalizowane
     /// przy wejściu przez przejście (`pre`) albo także przez skok na etykietę (`post`).
     /// Wpis `(POWTORZ, po_etykiecie)`; kolejność: od zewnętrznego.
-    inits: HashMap<usize, Vec<(usize, bool)>>,
-    /// Indeks zdania `POWTORZ` → indeks zdania z początkiem zasięgu (etykieta `e1`).
-    loop_start: HashMap<usize, usize>,
+    /// Wektor po indeksie zdania (puste wpisy dla zdań bez gwiazdki).
+    inits: Vec<Vec<(usize, bool)>>,
+    /// Indeks zdania `POWTORZ` → indeks zdania z początkiem zasięgu (etykieta `e1`);
+    /// `usize::MAX` dla innych zdań.
+    loop_start: Vec<usize>,
+    /// Dla każdego zdania: zasięgi `POWTORZ` `(początek, POWTORZ)`, do których wnętrza ono należy
+    /// (`pc > początek && pc <= POWTORZ`); do sprawdzenia skoku z zewnątrz.
+    loop_spans: Vec<Vec<(usize, usize)>>,
+    /// Dla każdego zdania: czy trzeba wejść w wolną ścieżkę (`conditional`, inicjalizacje).
+    stmt_special: Vec<bool>,
     /// Płaska pamięć bloków w słowach 24-bitowych [06 §10.1].
     mem: Vec<u32>,
     /// Wierzchołek pola bloków programu głównego; bloki główne leżą poniżej [06 §6.3].
@@ -268,7 +275,7 @@ impl<'p> Interp<'p> {
         let header_keys = header_keys(prog)?;
         // Analiza jednostek: deklaracje, etykiety, parowanie `POWTORZ`.
         let mut inits: HashMap<usize, Vec<(usize, bool)>> = HashMap::default();
-        let mut loop_start = HashMap::default();
+        let mut loop_start: HashMap<usize, usize> = HashMap::default();
         let mut statics: Vec<Vec<UnitStatic>> = Vec::new();
         for ch in &spans {
             let mut v = Vec::new();
@@ -281,6 +288,25 @@ impl<'p> Interp<'p> {
         for v in inits.values_mut() {
             v.reverse();
         }
+        let n_sent = prog.sentences.len();
+        let mut inits_v: Vec<Vec<(usize, bool)>> = vec![Vec::new(); n_sent];
+        for (k, v) in inits {
+            inits_v[k] = v;
+        }
+        let mut loop_start_v = vec![usize::MAX; n_sent];
+        let mut loop_spans: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n_sent];
+        for (&p, &st) in &loop_start {
+            loop_start_v[p] = st;
+            for sp in loop_spans.iter_mut().take(p + 1).skip(st + 1) {
+                sp.push((st, p));
+            }
+        }
+        let stmt_special: Vec<bool> = prog
+            .sentences
+            .iter()
+            .enumerate()
+            .map(|(i, s)| s.conditional || !inits_v[i].is_empty())
+            .collect();
         let mut literals = HashMap::default();
         for s in &prog.sentences {
             for e in stmt_exprs(&s.node) {
@@ -456,8 +482,10 @@ impl<'p> Interp<'p> {
             max_steps: DEFAULT_MAX_STEPS,
             keys: header_keys.unwrap_or(0),
             keys_from_header: header_keys.is_some(),
-            inits,
-            loop_start,
+            inits: inits_v,
+            loop_start: loop_start_v,
+            loop_spans,
+            stmt_special,
             mem: vec![0; mem_len],
             pool_top,
             cpu: Cpu::default(),
