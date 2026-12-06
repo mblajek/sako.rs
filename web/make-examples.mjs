@@ -1,4 +1,4 @@
-// Generuje web/examples.js z programów w tests/from-books/programy/ (sekcje „Kod” i „Dane”).
+// Generuje web/examples.js z programów w tests/from-books/programy/ i examples/ (sekcje „Kod” i „Dane”).
 // Uruchomienie: node web/make-examples.mjs
 import { readFileSync, writeFileSync } from "node:fs";
 
@@ -9,6 +9,7 @@ const list = [
   ["jl-143-przyklad10", "JL-143: podprogram i tabela kątów"],
   ["sb-070-silnia", "SB-70: silnia (podprogram, powtórz)"],
   ["sb-022-rownanie-kwadratowe", "SB-22: równanie kwadratowe"],
+  ["wstawka", "Wstawka SAS: kod maszynowy ZAM-41", "examples/"],
 ];
 
 function section(md, name) {
@@ -16,11 +17,11 @@ function section(md, name) {
   return m ? m[1] : "";
 }
 
-const out = list.map(([file, title]) => {
-  const md = readFileSync(dir + file + ".sako.md", "utf8");
+const out = list.map(([file, title, from = dir]) => {
+  const md = readFileSync(from + file + ".sako.md", "utf8");
   return { id: file, title, source: section(md, "Kod"), data: section(md, "Dane") };
 });
-const body = "// Wygenerowane przez web/make-examples.mjs z tests/from-books/programy/. Nie edytuj ręcznie.\n" +
+const body = "// Wygenerowane przez web/make-examples.mjs z tests/from-books/programy/ i examples/. Nie edytuj ręcznie.\n" +
   "var SAKO_EXAMPLES = " + JSON.stringify(out, null, 1) + ";\n";
 writeFileSync("web/examples.js", body);
 console.log("web/examples.js:", out.length, "przykładów");

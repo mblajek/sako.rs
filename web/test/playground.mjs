@@ -61,5 +61,13 @@ const zm = await page.textContent("#output");
 assert.match(zm, /^ok\n[\s\S]*\[konsola operatora\]\nZMIEN SZPULE NA 1 - 00/);
 console.log("OK: ZMIEN na konsoli operatora");
 
+// Wstawka SAS (kod maszynowy ZAM-41) z listy przykładów.
+const sasLabel = await page.$$eval("#example option", (o) => o.find((x) => x.textContent.startsWith("Wstawka SAS")).textContent);
+await page.selectOption("#example", { label: sasLabel });
+await page.click("#run");
+await page.waitForFunction(() => document.querySelector("#status").textContent.startsWith("zakończono"), null, { timeout: 15000 });
+assert.equal(await page.textContent("#output"), "SUMA  30\nX+Y+3.750\n");
+console.log("OK: wstawka SAS w przeglądarce");
+
 assert.deepEqual(errors, []);
 await browser.close();
