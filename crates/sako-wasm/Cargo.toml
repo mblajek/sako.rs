@@ -1,0 +1,14 @@
+[package]
+name = "sako-wasm"
+description = "Interpreter SAKO jako moduł WebAssembly (interfejs extern \"C\", bez wasm-bindgen)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sako = { path = "../sako" }
+

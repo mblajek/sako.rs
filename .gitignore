@@ -1,2 +1,5 @@
 /target
 .idea/
+
+# Moduł WASM budowany przez web/build.sh
+/web/sako.wasm

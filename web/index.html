@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SAKO w przeglądarce</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>SAKO w przeglądarce</h1>
+  <p class="sub">Interpreter języka SAKO dla ZAM-41 (WebAssembly)</p>
+</header>
+<main>
+  <section class="bar">
+    <label>Przykład
+      <select id="example"></select>
+    </label>
+    <label>Limit kroków
+      <input id="steps" type="number" min="0" step="1000000" value="50000000" title="0 = domyślny">
+    </label>
+    <label>Klucze
+      <input id="keys" type="text" size="10" placeholder="np. 1,5" title="numery kluczy w stanie 1">
+    </label>
+    <label class="chk"><input id="postmortem" type="checkbox"> POST MORTEM</label>
+    <span class="grow"></span>
+    <button id="run" class="primary">Uruchom</button>
+    <button id="stop" disabled>Przerwij</button>
+  </section>
+
+  <div class="grid">
+    <section>
+      <h2>Program</h2>
+      <div class="editor">
+        <pre id="gutter" aria-hidden="true">1</pre>
+        <textarea id="source" spellcheck="false" wrap="off" aria-label="Tekst programu"></textarea>
+      </div>
+    </section>
+    <section>
+      <h2>Dane dla CZYTAJ</h2>
+      <textarea id="data" spellcheck="false" wrap="off" aria-label="Dane"></textarea>
+      <h2>Wydruk <span id="status" class="status" role="status"></span></h2>
+      <div id="message" class="message" hidden></div>
+      <pre id="output" aria-live="polite"></pre>
+    </section>
+  </div>
+</main>
+<script src="examples.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

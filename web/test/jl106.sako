@@ -1,0 +1,14 @@
+p:sako,program,zako;
+wy:0=pdw(dx,ddx1);
+t:przyklad nr 1.
+translacja
+rozdzial:0
+blok(0):a,b,c,z
+1)czytaj:a,b,c
+z=a◊b/c
+linia 5
+tekst:
+z=
+drukuj(4.5):z
+stop 1
+koniec:0
