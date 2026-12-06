@@ -7,7 +7,7 @@ use crate::zam41::cpu::Stop;
 use crate::zam41::opcodes;
 use analysis::UnitStatic;
 use memory::ChapterPlan;
-use units::ChapterSpan;
+use units::{ChapterSpan, FuncRef};
 
 /// Błąd zmiennoprzecinkowy (słowa 4 i 5 obszaru SO) zgłasza błąd SAKO `ZN`/`ZP`/`ZZ` jak działanie
 /// w wyrażeniu; `false` = `STO 504`/`STO 505` jak w gołym SO.
@@ -27,6 +27,10 @@ pub const SAS_LIST_CUMULATIVE: bool = true;
 /// Słowa obszaru systemu operacyjnego przed kodem wstawek [JL 32].
 pub const SYS_WORDS: usize = 856;
 
+/// Adres pułapki powrotu z podprogramu w obszarze SO: `WRO F'` ze słowa `F'` ramki daje
+/// LR = `TRAP_RET` [13 §5.1, §5.2; interpreter §3.7].
+pub const TRAP_RET: usize = 35;
+
 /// Największy adres rozkazu (15 bitów) [ARCH §3.1].
 const ADDR_LIMIT: usize = 1 << 15;
 
@@ -43,12 +47,44 @@ pub(super) struct PlacedInsert {
     base: usize,
     len: usize,
     slots: Vec<Slot>,
+    /// Adres `F'` ramki podprogramu, w którym leży wstawka (`None` = program główny).
+    frame: Option<usize>,
+}
+
+/// Klucz funkcji, której adresy zastępcze dostaje ramka [13 §5.1, `E'`/`E"`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum SurrKey {
+    /// Podprogram (rozdział, jednostka).
+    Unit(usize, usize),
+    /// Funkcja języka (klucz 3 znaków).
+    Std(String),
+}
+
+/// Adresy zastępcze funkcji: po dwa słowa na funkcję; wykonanie rozkazu spod takiego adresu
+/// jest błędem (wywołanie funkcji SAKO z wstawki nie jest obsługiwane).
+#[derive(Default)]
+pub(super) struct Surrogates {
+    map: HashMap<SurrKey, usize>,
+    start: usize,
+    end: usize,
+}
+
+impl Surrogates {
+    pub(super) fn contains(&self, addr: usize) -> bool {
+        (self.start..self.end).contains(&addr)
+    }
+
+    pub(super) fn get(&self, k: &SurrKey) -> Option<usize> {
+        self.map.get(k).copied()
+    }
 }
 
 /// Znaczenie nazwy z listy w jednostce wstawki.
 enum VarRes {
     Block,
     Slot(usize),
+    /// Miejsce nazwy formalnej w ramce podprogramu (adres pierwszego słowa pary) [13 §2.8].
+    Formal(usize),
 }
 
 struct Pending {
@@ -59,6 +95,31 @@ struct Pending {
     insert: asm::Insert,
     base: usize,
     vars: Vec<(String, VarRes, bool)>,
+    frame: Option<usize>,
+}
+
+/// Jak skończyło się wykonanie wstawki.
+enum LoopEnd {
+    End,
+    Term(Termination),
+    /// LR = `TRAP_RET`: powrót z podprogramu.
+    Trap,
+}
+
+/// Wynik zdania `JEZYK SAS` dla pętli wykonania zdań.
+pub(super) enum SasEnd {
+    Next,
+    Term(Termination),
+    /// Powrót z podprogramu jak `WROC`.
+    Return,
+}
+
+/// Miejsce zmiennej prostej w ramce: stan z wejścia pozwala rozpoznać zmianę.
+struct FrameCell {
+    key: String,
+    addr: usize,
+    int: bool,
+    entry: [u32; 2],
 }
 
 /// Wynik pierwszej fazy: długości, adresy kodu i zmiennych, bez adresów bloków.
@@ -66,6 +127,7 @@ pub(super) struct SasPlan {
     /// Liczba słów przed polem bloków.
     pub shift: usize,
     items: Vec<Pending>,
+    surr: Surrogates,
 }
 
 fn sas_error(line: u32, e: asm::SasError) -> RunError {
@@ -114,6 +176,7 @@ pub(super) fn plan(
             insert,
             base,
             vars: Vec::new(),
+            frame: None,
         });
     }
     // Miejsca zmiennych prostych: klucz (rozdział, jednostka, nazwa) [§3.7].
@@ -121,7 +184,7 @@ pub(super) fn plan(
     let mut next = code_end;
     for p in &mut items {
         let u = &spans[p.ch].units[p.unit];
-        let formal: HashSet<String> = u
+        let formal: Vec<String> = u
             .args
             .iter()
             .chain(&u.results)
@@ -130,11 +193,10 @@ pub(super) fn plan(
         let blocks = plans[p.ch].block_keys(p.unit);
         let st = &statics[p.ch][p.unit];
         for n in p.insert.var_names() {
-            if formal.contains(&n) {
-                return Err(unsupported(
-                    p.line,
-                    format!("wstawka SAS: nazwa formalna {n} (etap 2: ramka podprogramu)"),
-                ));
+            if let Some(i) = formal.iter().position(|f| *f == n) {
+                // Ramka jest przydzielana niżej; tu tylko numer pary.
+                p.vars.push((n, VarRes::Formal(i), false));
+                continue;
             }
             if blocks.contains(n.as_str()) {
                 p.vars.push((n, VarRes::Block, true));
@@ -149,7 +211,56 @@ pub(super) fn plan(
             p.vars.push((n, VarRes::Slot(addr), int));
         }
     }
-    Ok(SasPlan { shift: next, items })
+    // Ramki podprogramów z wstawkami: `F'`, `SKO`, po 2 słowa na parametr [13 §5.1].
+    let mut frames: HashMap<(usize, usize), usize> = HashMap::new();
+    for p in &mut items {
+        let u = &spans[p.ch].units[p.unit];
+        if u.name.is_none() {
+            continue;
+        }
+        let words = 2 + 2 * (u.args.len() + u.results.len());
+        let base = *frames.entry((p.ch, p.unit)).or_insert_with(|| {
+            let a = next;
+            next += words;
+            a
+        });
+        p.frame = Some(base);
+        for (_, res, _) in &mut p.vars {
+            if let VarRes::Formal(i) = res {
+                *i = base + 2 + 2 * *i;
+            }
+        }
+    }
+    // Adresy zastępcze funkcji (podprogramy i funkcje języka) tylko, gdy są ramki.
+    let mut surr = Surrogates::default();
+    if !frames.is_empty() {
+        surr.start = next;
+        for (ci, ch) in spans.iter().enumerate() {
+            for (ui, u) in ch.units.iter().enumerate() {
+                if u.name.is_some() {
+                    surr.map.insert(SurrKey::Unit(ci, ui), next);
+                    next += 2;
+                }
+            }
+        }
+        for f in crate::ast::STANDARD_FUNCTIONS {
+            surr.map.insert(SurrKey::Std((*f).to_string()), next);
+            next += 2;
+        }
+        surr.end = next;
+        if next > ADDR_LIMIT {
+            return Err(translator_error(
+                0,
+                21,
+                "ramki podprogramów wstawek SAS wykraczają poza 32768 słów",
+            ));
+        }
+    }
+    Ok(SasPlan {
+        shift: next,
+        items,
+        surr,
+    })
 }
 
 fn locate(spans: &[ChapterSpan], stmt: usize) -> Option<(usize, usize)> {
@@ -168,6 +279,7 @@ pub(super) struct Assembled {
     pub inserts: HashMap<usize, PlacedInsert>,
     /// Dla każdego rozdziału: (adres, słowa).
     pub images: Vec<Vec<(usize, Vec<u32>)>>,
+    pub surr: Surrogates,
 }
 
 /// Faza 2 (po przydziale bloków): asemblacja z adresami bloków i zmiennych [§3.7].
@@ -186,6 +298,9 @@ pub(super) fn assemble(
                     // Blok lub tablica jednostki: adres elementu 0.
                     let b = &layouts[p.ch].units[p.unit].blocks[n.as_str()];
                     addrs.insert(n, b.base as u32);
+                }
+                VarRes::Formal(a) => {
+                    addrs.insert(n, *a as u32);
                 }
                 VarRes::Slot(a) => {
                     addrs.insert(n, *a as u32);
@@ -209,10 +324,15 @@ pub(super) fn assemble(
                 base: p.base,
                 len,
                 slots,
+                frame: p.frame,
             },
         );
     }
-    Ok(Assembled { inserts, images })
+    Ok(Assembled {
+        inserts,
+        images,
+        surr: plan.surr,
+    })
 }
 
 impl Interp<'_> {
@@ -232,31 +352,25 @@ impl Interp<'_> {
         self.mem[31] = w("SKO", 34);
     }
 
-    /// Wykonanie zdania `JEZYK SAS` na procesorze [§3.7]. `Some` = program kończy się `STO x`.
-    pub(super) fn exec_sas(
-        &mut self,
-        stmt: usize,
-        line: u32,
-    ) -> Result<Option<Termination>, RunError> {
+    /// Wykonanie zdania `JEZYK SAS` na procesorze [§3.7].
+    pub(super) fn exec_sas(&mut self, stmt: usize, line: u32) -> Result<SasEnd, RunError> {
         let Some(ins) = self.sas_inserts.get(&stmt) else {
             return Err(unsupported(line, "wstawka SAS bez układu pamięci"));
         };
-        let (base, end, slots) = (ins.base, ins.base + ins.len, ins.slots.clone());
+        let (base, end, slots, frame) =
+            (ins.base, ins.base + ins.len, ins.slots.clone(), ins.frame);
         for s in &slots {
             let v = self.ctx.vars.get(&s.key).copied().unwrap_or(if s.int {
                 Value::Int(Int24::ZERO)
             } else {
                 Value::Flt(Flt48::ZERO)
             });
-            match self.convert(s.int, v) {
-                Value::Int(i) => self.mem[s.addr] = i.to_word(),
-                Value::Flt(f) => {
-                    let (w1, w2) = f.to_words();
-                    self.mem[s.addr] = w1;
-                    self.mem[s.addr + 1] = w2;
-                }
-            }
+            self.put_cell(s.addr, s.int, v);
         }
+        let cells = match frame {
+            Some(f) => self.build_frame(f, line)?,
+            None => Vec::new(),
+        };
         if SAS_SHARES_OVERFLOW {
             self.cpu.n = self.overflow.is_set();
         }
@@ -269,12 +383,15 @@ impl Interp<'_> {
         self.cpu.lr = base as u32;
         let res = self.sas_loop(base, end, line);
         for s in &slots {
-            let v = if s.int {
-                Value::Int(Int24::from_word(self.mem[s.addr]))
-            } else {
-                Value::Flt(Flt48::from_words(self.mem[s.addr], self.mem[s.addr + 1]))
-            };
+            let v = self.get_cell(s.addr, s.int);
             self.ctx.vars.insert(s.key.clone(), v);
+        }
+        for c in &cells {
+            let v = self.get_cell(c.addr, c.int);
+            let words = [self.mem[c.addr], self.mem[c.addr + 1]];
+            if words != c.entry || self.ctx.vars.contains_key(&c.key) {
+                self.ctx.vars.insert(c.key.clone(), v);
+            }
         }
         if SAS_SHARES_OVERFLOW {
             if self.cpu.n {
@@ -283,20 +400,128 @@ impl Interp<'_> {
                 self.overflow = OverflowFlag::new();
             }
         }
-        res
+        match res? {
+            LoopEnd::End => Ok(SasEnd::Next),
+            LoopEnd::Term(t) => Ok(SasEnd::Term(t)),
+            LoopEnd::Trap => self.sas_return(line),
+        }
     }
 
-    fn sas_loop(
-        &mut self,
-        base: usize,
-        end: usize,
-        line: u32,
-    ) -> Result<Option<Termination>, RunError> {
+    /// Powrót z podprogramu przez pułapkę `TRAP_RET`: wartość funkcji z A albo A,M, potem tak jak
+    /// `WROC` [13 §5.2, G 356].
+    fn sas_return(&mut self, line: u32) -> Result<SasEnd, RunError> {
+        if self.cur_unit == 0 {
+            return Err(translator_error(line, 32, "WROC w programie głównym"));
+        }
+        let unit = &self.chapters[self.cur_ch].units[self.cur_unit];
+        if unit.results.is_empty() {
+            let name = Name {
+                text: unit.name.clone().unwrap_or_default(),
+                line,
+                col: 0,
+            };
+            self.ret = Some(if self.func_is_int(&name) {
+                Value::Int(Int24::from_word(self.cpu.a))
+            } else {
+                Value::Flt(Flt48::from_words(self.cpu.a, self.cpu.m))
+            });
+        }
+        Ok(SasEnd::Return)
+    }
+
+    fn put_cell(&mut self, addr: usize, int: bool, v: Value) {
+        match self.convert(int, v) {
+            Value::Int(i) => {
+                self.mem[addr] = i.to_word();
+            }
+            Value::Flt(f) => {
+                let (w1, w2) = f.to_words();
+                self.mem[addr] = w1;
+                self.mem[addr + 1] = w2;
+            }
+        }
+    }
+
+    fn get_cell(&self, addr: usize, int: bool) -> Value {
+        if int {
+            Value::Int(Int24::from_word(self.mem[addr]))
+        } else {
+            Value::Flt(Flt48::from_words(self.mem[addr], self.mem[addr + 1]))
+        }
+    }
+
+    /// Budowa ramki podprogramu z bieżących podstawień [13 §5.1–5.2]; zwraca miejsca zmiennych
+    /// prostych do odpisania po wstawce.
+    fn build_frame(&mut self, f: usize, line: u32) -> Result<Vec<FrameCell>, RunError> {
+        let unit = &self.chapters[self.cur_ch].units[self.cur_unit];
+        let formals: Vec<Formal> = unit.args.iter().chain(&unit.results).cloned().collect();
+        let word = |name: &str, x: usize| opcodes::by_name(name).expect("rozkaz").word | x as u32;
+        // `F'`: ULR pułapki: bit 2 = 1, bit 5 = 0, bity 9–23 = TRAP_RET − 1 [ARCH §2].
+        self.mem[f] = (1 << 21) | (TRAP_RET as u32 - 1);
+        self.mem[f + 1] = word("SKO", f + 2 + 2 * formals.len());
+        let mut cells = Vec::new();
+        for (i, fm) in formals.iter().enumerate() {
+            let a = f + 2 + 2 * i;
+            let key = key4(&fm.name);
+            self.mem[a] = 0;
+            self.mem[a + 1] = 0;
+            match fm.kind {
+                FormalKind::Var => {
+                    let int = self.ctx.declared.contains(&key);
+                    let v = self.ctx.vars.get(&key).copied().unwrap_or(if int {
+                        Value::Int(Int24::ZERO)
+                    } else {
+                        Value::Flt(Flt48::ZERO)
+                    });
+                    self.put_cell(a, int, v);
+                    cells.push(FrameCell {
+                        key,
+                        addr: a,
+                        int,
+                        entry: [self.mem[a], self.mem[a + 1]],
+                    });
+                }
+                FormalKind::Block => {
+                    let base = self.ctx.blocks.get(&key).map_or(0, |b| b.base);
+                    if base >= ADDR_LIMIT {
+                        return Err(program_error(
+                            line,
+                            None,
+                            format!(
+                                "blok {} (adres {base}) poza zasięgiem adresu rozkazu wstawki SAS",
+                                fm.name
+                            ),
+                        ));
+                    }
+                    // `SKO baza +`: bit modyfikacji B [13 §5.2].
+                    self.mem[a] = (1 << 22) | base as u32;
+                }
+                FormalKind::Func => {
+                    let Some(fr) = self.ctx.funcs.get(fm.name.key3()) else {
+                        continue;
+                    };
+                    let k = match fr {
+                        FuncRef::Unit(u) => SurrKey::Unit(self.cur_ch, *u),
+                        FuncRef::Std(k) => SurrKey::Std(k.clone()),
+                    };
+                    let e = self.sas_surr.get(&k).ok_or_else(|| {
+                        unsupported(line, format!("wstawka SAS: funkcja {} bez adresu", fm.name))
+                    })?;
+                    // `SKO E' +`, `SKO E" +` [13 §5.2].
+                    self.mem[a] = (1 << 22) | e as u32;
+                    self.mem[a + 1] = (1 << 22) | (e + 1) as u32;
+                }
+            }
+        }
+        Ok(cells)
+    }
+
+    fn sas_loop(&mut self, base: usize, end: usize, line: u32) -> Result<LoopEnd, RunError> {
         loop {
             self.count_step(line)?;
             let lr = (self.cpu.lr & 0x7FFF) as usize;
             if lr == end {
-                return Ok(None);
+                return Ok(LoopEnd::End);
             }
             match lr {
                 32 => {
@@ -307,10 +532,17 @@ impl Interp<'_> {
                     return Err(flt_error(e, line));
                 }
                 33 => return Err(flt_error(FltError::DivideByZero, line)),
+                TRAP_RET => return Ok(LoopEnd::Trap),
                 34..=855 => {
                     return Err(unsupported(
                         line,
                         format!("wejście do systemu operacyjnego (adres {lr})"),
+                    ))
+                }
+                n if self.sas_surr.contains(n) => {
+                    return Err(unsupported(
+                        line,
+                        "wywołanie funkcji SAKO z wstawki nieobsługiwane",
                     ))
                 }
                 // Skok poza pole bieżącej wstawki [PO 10.7].
@@ -325,7 +557,7 @@ impl Interp<'_> {
             }
             match self.cpu.step(&mut self.mem) {
                 Ok(()) => {}
-                Err(Stop::Sto(x)) if x <= 399 => return Ok(Some(Termination::Sto(x))),
+                Err(Stop::Sto(x)) if x <= 399 => return Ok(LoopEnd::Term(Termination::Sto(x))),
                 Err(Stop::Sto(x)) => {
                     let mut e = program_error(
                         line,

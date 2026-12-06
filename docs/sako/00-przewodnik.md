@@ -474,7 +474,9 @@ JEZYK SAKO
 
 Działa: rozkazy z Dodatku E, liczby całkowite i ułamkowe, `=` oktalne, stałe tekstowe, `REZE` (stan trwa między wykonaniami w obrębie rozdziału), `*`, modyfikacja `+` i adresowanie pośrednie `*`, `SKO etykieta` (etykieta na końcu wstawki wychodzi z niej), `STO x` (x ≤ 399 kończy program z przyczyną x), błędy zmiennoprzecinkowe (`ZN`, `ZP`, `ZZ` jak w SAKO), wspólny wskaźnik nadmiaru z `GDY BYL NADMIAR`, `CKA` (klucze). Wstawka musi kończyć się przez wyczerpanie kodu albo skok do etykiety końcowej; skok poza nią to błąd.
 
-Nie ma: makrorozkazów (`SIN(…)`, błąd translacji 48), funkcji S (`.SS1`, błąd 54), `SDY`, nazw formalnych podprogramu na liście i budowy podprogramu w SAS (etap 2; [13 §5](13-wstawki-sas.md)). Pełny przykład: [examples/wstawka.sako.md](../../examples/wstawka.sako.md); projekt: [interpreter.md §3.7](../interpreter.md).
+Nie ma: makrorozkazów (`SIN(…)`, błąd translacji 48), funkcji S (`.SS1`, błąd 54), `SDY`. 
+
+**Podprogram w SAS.** We wstawce w podprogramie nazwa formalna na liście oznacza adres jej pary słów w ramce [13 §5]: `F'` leży 2 słowa przed pierwszym parametrem, a każdy parametr (najpierw argumenty, potem wyniki) zajmuje 2 słowa. Blok przez nazwę to słowo `SKO baza +` (czytaj przez `PZA C*`, z `UEB`/`UMB` jako indeksem), argument prosty to jego wartość. Powrót: `WRO F'` (np. `WRO X-2` dla pierwszego parametru `X`); funkcja zwraca wartość w A (całkowita) albo A,M (ułamkowa). Pełny przykład: [examples/wstawka.sako.md](../../examples/wstawka.sako.md); projekt: [interpreter.md §3.7](../interpreter.md).
 
 ## 4. Najczęstsze błędy
 

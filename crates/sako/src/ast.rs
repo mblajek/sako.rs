@@ -235,7 +235,7 @@ impl fmt::Display for Expr {
 }
 
 /// Funkcje standardowe ZAM-41 po kluczu 3 znaków (04 §4.1, Dodatek B [G 298–324]).
-const STANDARD_FUNCTIONS: &[&str] = &[
+pub const STANDARD_FUNCTIONS: &[&str] = &[
     "SIN", "COS", "TG", "ASN", "ACS", "ATG", "ARC", "PWK", "PWS", "LN", "EXP", "MAX", "MIN", "MOD",
     "DIV", "SGN", "ABS", "ENT", "SKL", "SUM", "ILN", "CHR", "BTM", "ADR", "ELM", "DOL", "ODL",
     "SEL", "CCC", "CZD", "DRD", "DOD", "ODD", "MND", "DZD", "IKD", "IDK", "ABD",

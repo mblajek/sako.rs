@@ -279,11 +279,11 @@ impl<'p> Interp<'p> {
                     blocks,
                 } => self.exec_pobierz(io, (station, from.as_ref(), blocks), line)?,
                 Stmt::Zmien(station) => self.exec_zmien(io, station, line)?,
-                Stmt::Sas { .. } => {
-                    if let Some(t) = self.exec_sas(pc, line)? {
-                        return Ok(Flow::Term(t));
-                    }
-                }
+                Stmt::Sas { .. } => match self.exec_sas(pc, line)? {
+                    sas::SasEnd::Next => {}
+                    sas::SasEnd::Term(t) => return Ok(Flow::Term(t)),
+                    sas::SasEnd::Return => return Ok(Flow::Return),
+                },
                 Stmt::Unsupported { .. } => {
                     return Err(unsupported(
                         line,

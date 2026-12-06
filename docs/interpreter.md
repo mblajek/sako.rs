@@ -32,7 +32,7 @@ Skróty linków: `02`=[leksyka](sako/02-leksyka-znaki-kody.md), `03`=[liczby](sa
 
 ### 1.2. Niecele (na start)
 
-- **Wstawki SAS [stan: wykonywane na emulowanym ZAM-41, etap 1 z §3.7].** Zdania `JEZYK SAS … JEZYK SAKO` [13] są parsowane i asemblowane przy starcie (`Interp::new`), a wykonanie zdania to uruchomienie procesora na pamięci wspólnej ze zmiennymi SAKO. Błędy składni to błędy translacji z numerem G. Nie ma jeszcze: ramki podprogramu i nazw formalnych na liście (etap 2), makrorozkazów i funkcji S (błędy translacji 48 i 54), `SDY` (nieobsługiwane). Interpreter nadal nie odtwarza SO poza obszarem wektorów błędów (§3.7).
+- **Wstawki SAS [stan: wykonywane na emulowanym ZAM-41, etap 1 z §3.7].** Zdania `JEZYK SAS … JEZYK SAKO` [13] są parsowane i asemblowane przy starcie (`Interp::new`), a wykonanie zdania to uruchomienie procesora na pamięci wspólnej ze zmiennymi SAKO. Błędy składni to błędy translacji z numerem G. Nie ma jeszcze: makrorozkazów i funkcji S (błędy translacji 48 i 54), `SDY` (nieobsługiwane). Interpreter nadal nie odtwarza SO poza obszarem wektorów błędów (§3.7).
 - Brak emulacji maszyny poza wstawkami SAS (przerwania, kanały, czasy). Zdania SAKO nie mają kodu maszynowego; adresy danych są adresami maszynowymi płaskiej pamięci (bloki, `ADR`, §3.7).
 - Brak odtworzenia SO-141/JOM poza tym, co sensowne dla programu (§5). Wieloprogramowość, `LIKWIDUJ STOP` interaktywne, czas procesora (`POZOSTALO CZASU`) pomijane lub udawane.
 - Brak M22. ZAM-2 dopiero po ZAM-41 (§6, M7).
@@ -190,7 +190,7 @@ Oryginalna biblioteka SAKO (Część III „Biblioteka”, nieznana, PO „Czego
 
 ### 3.7. Wstawki SAS: asembler i emulator ZAM-41 [13; ARCH; rozkazy]
 
-**Stan: etap 1 zrobiony** (poniżej rzeczywiste API); etapy 2 i 3 do zrobienia.
+**Stan: etapy 1 i 2 zrobione** (poniżej rzeczywiste API); etap 3 do decyzji.
 
 Wstawka to kod maszynowy, który współdzieli pamięć ze zmiennymi SAKO [13 §1.4, §8 pkt 1c]. Interpreter wykonuje ją na emulowanym procesorze ZAM-41, a pamięcią maszyny jest płaska tablica `Interp::mem` (adres = indeks słowa, rejestr D = 0, F = 0).
 
@@ -205,8 +205,8 @@ Wstawka to kod maszynowy, który współdzieli pamięć ze zmiennymi SAKO [13 §
 
 | Adresy | Zawartość |
 |---|---|
-| 0–855 | obszar SO. Słowa 0, 1, 2 zapisują `SDY`, `SLR`, `SUB`. Słowa 4 i 5 to wektory błędów zmiennoprzecinkowych: skok do pułapki gospodarza, który zgłasza błąd SAKO `ZN`/`ZP`/`ZZ` jak w zwykłym wyrażeniu (PO 10.5, polityka `SAS_FLOAT_TRAPS_SAKO`; `false` = `STO 504`/`STO 505` jak w gołym SO). Słowa 6–11 = `STO 506`, 16–30 = `STO 511`, 31 = skok do pułapki symbolicznego we/wy (nieobsługiwane). Wykonanie rozkazu spod adresu 32–855 = wejście do SO, błąd. |
-| od 856 | pola kodu wstawek (każda wstawka swoje, w kolejności tekstu), potem miejsca zmiennych prostych (klucz: rozdział, jednostka, nazwa; 1 albo 2 słowa), potem ramki podprogramów z wstawkami (etap 2) |
+| 0–855 | obszar SO. Słowa 0, 1, 2 zapisują `SDY`, `SLR`, `SUB`. Słowa 4 i 5 to wektory błędów zmiennoprzecinkowych: skok do pułapki gospodarza, który zgłasza błąd SAKO `ZN`/`ZP`/`ZZ` jak w zwykłym wyrażeniu (PO 10.5, polityka `SAS_FLOAT_TRAPS_SAKO`; `false` = `STO 504`/`STO 505` jak w gołym SO). Słowa 6–11 = `STO 506`, 16–30 = `STO 511`, 31 = skok do pułapki symbolicznego we/wy (nieobsługiwane), **35 = `TRAP_RET`** (pułapka powrotu z podprogramu, etap 2; nie zawiera rozkazu, gospodarz rozpoznaje LR = 35). Wykonanie rozkazu spod adresu 32–855 = wejście do SO, błąd. |
+| od 856 | pola kodu wstawek (każda wstawka swoje, w kolejności tekstu), potem miejsca zmiennych prostych (klucz: rozdział, jednostka, nazwa; 1 albo 2 słowa), potem ramki podprogramów z wstawkami (po `2 + 2(n+k)` słów) i adresy zastępcze funkcji (po 2 słowa na podprogram rozdziału i na funkcję języka; tylko gdy są ramki) |
 | dalej | bloki i tablice jak w §3.4; wierzchołek pola przesunięty o `shift` = 856 + kody + zmienne (limit `MAX_POOL_WORDS` liczony bez przesunięcia). `ADR` zwraca adres maszynowy; także program bez wstawek ma pole bloków za obszarem SO. Rozkaz adresuje 15 bitów, więc kody i zmienne wstawek muszą się zmieścić w 32768 słowach (inaczej błąd translacji 21), a bloki spoza tego zakresu są dla wstawki niedostępne (błąd translacji 13 przy asemblacji). |
 
 Obraz wstawki (kod, stałe, `REZE` wyzerowane) jest dopisany do `tables` rozdziału i ładowany przy każdym wejściu do niego, także pierwszym, tak jak `TABLICA` [G 215]; obszar SO jest zapełniany raz (`init_so_area`, ponownie po `reset_for_rerun`): kod może się sam modyfikować i trzymać dane w `REZE` między wykonaniami w obrębie rozdziału.
@@ -220,12 +220,20 @@ Obraz wstawki (kod, stałe, `REZE` wyzerowane) jest dopisany do `tables` rozdzia
 
 Rejestry A, M, B trwają między wstawkami; zdania SAKO ich nie zmieniają [uproszczenie: kodu zdań SAKO nie emulujemy]. `CKA` czyta rejestr kluczy interpretera (klucz n na bicie n słowa, licząc od lewej) [wniosek].
 
-**Nazwy z listy** działają kumulatywnie we wszystkich dalszych wstawkach tekstu programu (PO 10.2, polityka `SAS_LIST_CUMULATIVE`). Nazwa z listy oznacza w bieżącej jednostce: blok (adres elementu zerowego), zmienną formalną podprogramu (miejsce w ramce, etap 2) albo zmienną prostą (typ z `CALKOWITE`). Nazwa formalna podprogramu na liście, użyta we wstawce, daje błąd „nieobsługiwane (etap 2: ramka podprogramu)” przy starcie. Pozostałe identyfikatory to etykiety, lokalne dla wstawki (4 znaki znaczące). Etykieta na końcu wstawki wskazuje pierwsze słowo za nią, więc `SKO KONI` wychodzi z wstawki (PO 10.7).
+**Nazwy z listy** działają kumulatywnie we wszystkich dalszych wstawkach tekstu programu (PO 10.2, polityka `SAS_LIST_CUMULATIVE`). Nazwa z listy oznacza w bieżącej jednostce: blok (adres elementu zerowego), zmienną formalną podprogramu (miejsce w ramce, etap 2) albo zmienną prostą (typ z `CALKOWITE`). Nazwa formalna podprogramu na liście ma adres pierwszego słowa swojej pary w ramce (etap 2, poniżej). Pozostałe identyfikatory to etykiety, lokalne dla wstawki (4 znaki znaczące). Etykieta na końcu wstawki wskazuje pierwsze słowo za nią, więc `SKO KONI` wychodzi z wstawki (PO 10.7).
 
 **Etapy:**
 
 1. **[zrobiony]** Wstawki w programie głównym, rozdziałach i podprogramach bez nazw formalnych na liście; pełna lista rozkazów legalnych; liczby, oktalne, teksty, `REZE`, etykiety, `*`, modyfikacja B i adresowanie pośrednie.
-2. Ramka podprogramu [13 §5]: `F'`, `SKO * + n`, po dwa słowa na parametr (argumenty, potem wyniki), bloki przez nazwę jako `SKO baza +`, funkcje jako para `SKO F' +`, `SKO F" +` (adresy zastępcze). `WRO` przez `F'` wraca z podprogramu (w `F'` leży ULR pułapki powrotu). Odbiór: przykład `SIN` z G 356.
+2. **[zrobiony]** Ramka podprogramu [13 §5], jedna statyczna na podprogram z wstawkami (`interp/sas.rs`: `plan`, `build_frame`, `sas_return`):
+
+   | Słowo | Zawartość |
+   |---|---|
+   | `F'` (baza) | ULR pułapki powrotu: bit 2 = 1, bit 5 = 0, bity 9–23 = `TRAP_RET − 1` (`TRAP_RET` = 35), więc `WRO F'` daje LR = 35 |
+   | baza+1 | `SKO` na pierwsze słowo za parametrami (`SKO * + 1+2(n+k)`) |
+   | dalej | po 2 słowa na parametr: argumenty w kolejności nagłówka, potem wyniki; nazwa formalna = adres pierwszego słowa pary |
+
+   Ramka jest budowana przy każdym wejściu do wstawki z bieżących podstawień: argument prosty (całkowity: wartość i `+0`; ułamkowy: dwa słowa), blok przez nazwę (`(1<<22) | adres elementu 0`, `+0`; adres ≥ 2^15 to błąd), funkcja formalna (`SKO E' +`, `SKO E" +` z adresami zastępczymi), wynik prosty (bieżąca wartość albo zero). Adresy zastępcze: dwa słowa na każdy podprogram rozdziału i funkcję języka, wykonanie rozkazu spod nich daje błąd „wywołanie funkcji SAKO z wstawki nieobsługiwane”. Wyjście zwykłe (LR = koniec wstawki) przepisuje miejsca prostych argumentów i wyników do zmiennych formalnych (zmienną nieustawioną wcześniej tylko wtedy, gdy wstawka zmieniła jej słowa). Pułapka `TRAP_RET`: to samo przepisanie, potem dla podprogramu bez listy wyników (funkcji) wartość z A (całkowita, typ z `CALKOWITE : nazwa`) albo A,M (ułamkowa), potem powrót jak `WROC` (`Flow::Return`). `WRO` przez `F'` w programie głównym (LR = 35 poza podprogramem) to błąd translacji 32 jak `WROC`. Odbiór: przykład `SIN` z G 356 (test `sin_address_example_from_g356`: wydruk = adres zastępczy `SIN` & 7777; G nie podaje wydruku).
 3. (do decyzji) makrorozkazy elementarne (`SCT`, `ART`, `ARS`, `EXP`, `LNX`, `PKS`, `PWN`) liczone przez gospodarza [13 §8 pkt 1b] i wybrane `SDY`.
 
 Poza zakresem (błąd translacji z numerem G): pozostałe makrorozkazy (48: biblioteki M-SAS nie ma w korpusie), funkcje S `.xxx` (54).
@@ -407,7 +415,7 @@ Niepewne reguły (`[wniosek]`, `[sprzeczność]`, pytania otwarte) są w kodzie 
 | `KONIEC_WITHOUT_STOP_IS_ERROR` | `interp/mod.rs` | `false` | dojście do `KONIEC` bez `STOP` kończy program normalnie; `true` = błąd | PO 3.1; 05 |
 | `STOP_WITHOUT_LABEL_ALLOWED` | `parser/mod.rs` | `false` | `STOP` bez etykiety jest błędem składni (dialekt M22 by go dopuścił) | PO 3.5; 05 |
 | `RECURSION_IS_ERROR` | `interp/units.rs` | `true` | wywołanie aktywnego podprogramu to błąd wykonania; `false` jest niemożliwe w modelu ramek statycznych | PO 6.1; 08 §4.8 |
-| `STRICT_TYPES` | `interp/units.rs` | `true` | niezgodność całkowita/ułamkowa argumentu, wyniku lub funkcji jest błędem (G nie sprawdza, maszyna przenosi bity) | PO 6.2; 08 §11 pkt 8 |
+| `STRICT_TYPES` | `interp/units.rs` | `true` | niezgodność całkowita/ułamkowa argumentu, wyniku lub funkcji jest błędem (G nie sprawdza, maszyna przenosi bity); bez kontroli dla bloków formalnych z listy `JEZYK SAS` (PO 10.8) | PO 6.2; 08 §11 pkt 8 |
 | `UNSET_VALUE_IS_ERROR` | `interp/units.rs` | `true` | funkcja bez przypisanej wartości przed `WROC` daje błąd (G: wartość nieokreślona) | 08 §11 pkt 9, G 207 |
 | `OUT_OF_POOL_IS_ERROR` | `interp/memory.rs` | `true` | dostęp do słowa poza całą pamięcią programu jest błędem (przyczyna 511); `false` = odczyt 0, zapis pomijany | 06 §10.2, G 70 |
 | `IL_IS_FATAL` | `interp/memory.rs` | `false` | zła liczba danych bloku (`IL`) jest błędem miękkim, program liczy dalej (G 388); `true` = kończy program | 07 §5 |
@@ -603,7 +611,7 @@ Odrzucony wariant B (`include_str!`/`build.rs`, program wkompilowany przy budowi
 | R8 | **WASM: blokowanie, rozmiar, brak wątków** | zawieszanie karty, duży `.wasm` | `run(max_steps)` + `Yield`; `sako-num` w `alloc`; unikanie `std::fmt` floatów (i tak ich nie używamy) |
 | R9 | **Środowisko: brak gotowego toolchainu Rusta** | nie da się zbudować ani testować | przed M1 przygotować środowisko z `cargo`, `wasm32-unknown-unknown`, `wasm-bindgen-cli`, `wasm-pack` |
 | R10 | **Fałszywa pewność wydruków JL** (skośne skany, spacje) | testy ostre fałszywie czerwone/zielone | normalizacja spacji tylko dla JL; ścisłe testy tylko z G (`␣`) [tests/from-books/README.md] |
-| R11 | **Wstawki SAS** w programach (SIN w G 356 itd.) | wstawki własne działają (etap 1); ramka podprogramu i nazwy formalne (etap 2), makrorozkazy biblioteczne (etap 3) nie | wykonanie na emulowanym ZAM-41 (§3.7); brakujące elementy to jawny błąd translacji lub „nieobsługiwane” |
+| R11 | **Wstawki SAS** w programach (SIN w G 356 itd.) | wstawki własne i ramka podprogramu działają (etapy 1–2); makrorozkazy biblioteczne (etap 3) nie | wykonanie na emulowanym ZAM-41 (§3.7); brakujące elementy to jawny błąd translacji lub „nieobsługiwane” |
 | R12 | **ZAM-2** wymaga innego modelu liczb i dialektu parsera; brak przykładów w korpusie | duży koszt bez testów | dopiero po M5; wcześniej przygotować korpus W2 (przykłady W2, PDF 59–95) |
 | R13 | **Rozmiar projektu a „oracle”**: jeśli interpreter ma być wzorcem, każda niepewność P1 to potencjalny falszywy wzorzec | błędne testy emulatora | wersjonowane polityki i etykieta w wydruku `--config-dump` (jakie decyzje P1 były aktywne) |
 

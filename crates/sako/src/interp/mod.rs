@@ -195,6 +195,8 @@ pub struct Interp<'p> {
     cpu: Cpu,
     /// Indeks zdania `JEZYK SAS` → ułożona wstawka.
     sas_inserts: HashMap<usize, sas::PlacedInsert>,
+    /// Adresy zastępcze funkcji w ramkach podprogramów (wstawki, etap 2).
+    sas_surr: sas::Surrogates,
     /// Indeks wykonywanego zdania (wymiary `STRUKTURA` zależą od położenia w tekście).
     cur: usize,
     /// Bęben: słowa 24-bitowe, trwa między rozdziałami i wykonaniami [09 §1].
@@ -300,7 +302,11 @@ impl<'p> Interp<'p> {
         for plan in plans {
             layouts.push(plan.place(pool_top, shift)?);
         }
-        let sas::Assembled { inserts, images } = sas::assemble(sas_plan, &layouts)?;
+        let sas::Assembled {
+            inserts,
+            images,
+            surr,
+        } = sas::assemble(sas_plan, &layouts)?;
         let pool_top = pool_top + shift;
         let mut chapters = Vec::new();
         let mut mem_len = pool_top;
@@ -325,12 +331,21 @@ impl<'p> Interp<'p> {
                     .filter(|f| f.kind == FormalKind::Func)
                     .map(|f| f.name.key3().to_string())
                     .collect();
+                let sas_names = prog.sentences[start..end]
+                    .iter()
+                    .filter_map(|s| match &s.node {
+                        Stmt::Sas { names, .. } => Some(names.iter().map(key4)),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect();
                 units.push(Unit {
                     name: name.map(|n| n.text),
                     start,
                     end,
                     results,
                     args,
+                    sas_names,
                     proto: Ctx {
                         declared: st.declared,
                         labels: st.labels,
@@ -375,6 +390,7 @@ impl<'p> Interp<'p> {
             pool_top,
             cpu: Cpu::default(),
             sas_inserts: inserts,
+            sas_surr: surr,
             cur: 0,
             drum: vec![0; DEFAULT_DRUM_WORDS],
             tapes: vec![Tape::default(); 8],

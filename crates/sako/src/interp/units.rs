@@ -73,6 +73,10 @@ pub(super) struct Unit {
     pub end: usize,
     pub results: Vec<Formal>,
     pub args: Vec<Formal>,
+    /// Klucze nazw z list `JEZYK SAS` w ciele: typu tych bloków formalnych nie sprawdzamy, bo
+    /// wstawka go nie uwzględnia [G 349] (przykład G 356 podstawia blok całkowity za formalny
+    /// ułamkowy).
+    pub sas_names: HashSet<String>,
     /// Stan początkowy kontekstu (po wejściu do rozdziału lub jego regeneracji) [G 215].
     pub proto: Ctx,
 }
@@ -411,7 +415,8 @@ impl<'p> Interp<'p> {
                 }
                 let ctx = &mut self.ctxs[u];
                 if let Some(d) = ctx.blocks.get_mut(&key) {
-                    if STRICT_TYPES && d.int != int {
+                    let untyped = self.chapters[self.cur_ch].units[u].sas_names.contains(&key);
+                    if STRICT_TYPES && d.int != int && !untyped {
                         return Err(tr_err(
                             line,
                             if d.int { 30 } else { 23 },

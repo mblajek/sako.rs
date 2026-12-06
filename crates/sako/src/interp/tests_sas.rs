@@ -347,21 +347,150 @@ KONIEC";
     assert_eq!(out(src).trim(), "77");
 }
 
+// ---- Etap 2: ramka podprogramu [13 §5], interpreter §3.7 ----
+
 #[test]
-fn formal_name_in_list_is_unsupported() {
+fn sin_address_example_from_g356() {
+    // Przykład z [G 356] dosłownie (13 §5.3). G nie podaje wydruku (druk bez komentarza).
+    // Blok całkowity `A` idzie za formalny ułamkowy: tryb ścisły (PO 6.2) nie sprawdza typu
+    // bloków formalnych z listy `JEZYK SAS`, bo wstawka typu nie uwzględnia [G 349].
+    // Oczekujemy adresu zastępczego `SIN` zamaskowanego do 12 bitów (`B) = 7777`).
     let src = "\
-Y = WP(2.)
+CALKOWITE : A
+BLOK (0) : A
+(*A) = F (SIN( ))
+LINIA
+DRUKUJ (5) : A
+LINIA
 STOP NASTEPNY
-PODPROGRAM : WP(A)
+PODPROGRAM: (*A) = F (SI( ))
 JEZYK SAS : A
-  UAD A
+UMA  A - 2
+MNL  B
+UEB  0
+PZA  A*
+WRO  A-4
+B) = 7777
 JEZYK SAKO
-WP() = A
+KONIEC";
+    let (it, o, r) = run_it(src, &[], 10_000);
+    r.unwrap_or_else(|e| panic!("{e}; wydruk {o:?}"));
+    let e = it.sas_surr.get(&sas::SurrKey::Std("SIN".into())).unwrap();
+    assert_eq!(o.trim().parse::<usize>().unwrap(), e & 0o7777, "{o:?}");
+}
+
+#[test]
+fn sas_function_sum_fractional_and_integer() {
+    // Funkcja w SAS: wartość w A,M (ułamkowa) albo A (całkowita) [G 356, 13 §5.2].
+    let src = "\
+Z = PLUS(1.5, 2.25)
+STOP NASTEPNY
+PODPROGRAM: PLUS(X,Y)
+JEZYK SAS : X,Y
+  UAM X
+  DOZ Y
+  WRO X-2
+JEZYK SAKO
+KONIEC";
+    let (it, o, r) = run_it(src, &[], 10_000);
+    r.unwrap_or_else(|e| panic!("{e}; {o:?}"));
+    assert_eq!(it.flt_var("Z").unwrap().to_f64(), 3.75);
+    let src = "\
+CALKOWITE : PLUS, Z
+Z = PLUS(3, 4)
+STOP NASTEPNY
+PODPROGRAM: PLUS(X,Y)
+CALKOWITE : PLUS, X, Y
+JEZYK SAS : X,Y
+  UMA X
+  DOA Y
+  WRO X-2
+JEZYK SAKO
+KONIEC";
+    let (it, o, r) = run_it(src, &[], 10_000);
+    r.unwrap_or_else(|e| panic!("{e}; {o:?}"));
+    assert_eq!(it.int_var("Z"), Some(7));
+}
+
+#[test]
+fn sas_writes_caller_block_through_indirect_b() {
+    // `PZA C*` z `UEB`: adres pośredni z bitem B zmienia blok wywołującego.
+    let src = "\
+CALKOWITE : I
+BLOK (3) : T
+T (0) = 0.
+T (1) = 0.
+T (2) = 0.
+T (3) = 0.
+I = 2
+(*T) = ZAP(*T, I)
+STOP NASTEPNY
+PODPROGRAM: (*C) = ZAP(*D, N)
+CALKOWITE : N
+JEZYK SAS : C,N
+  UMB N
+  UAM STA
+  PAD C*
+  SKO KONI
+STA) 5.
+KONI)
+JEZYK SAKO
 WROC
 KONIEC";
-    let e = err(src);
-    assert_eq!(e.kind, ErrorKind::Unsupported);
-    assert!(e.message.contains("etap 2"), "{e}");
+    let (it, o, r) = run_it(src, &[], 10_000);
+    r.unwrap_or_else(|e| panic!("{e}; {o:?}"));
+    let t = it.ctx.blocks["T"].base;
+    let at = |k: usize| {
+        it.load(t as i64 + 2 * k as i64, false, 0)
+            .unwrap()
+            .to_flt()
+            .to_f64()
+    };
+    assert_eq!((at(0), at(1), at(2), at(3)), (0.0, 0.0, 5.0, 0.0));
+}
+
+#[test]
+fn simple_result_set_in_insert_reaches_caller() {
+    // Wynik prosty ustawiony we wstawce: po `WROC` w SAKO i po `WRO` z wstawki.
+    let body = "\
+PODPROGRAM: (R) = P(X)
+CALKOWITE : R, X
+JEZYK SAS : R,X
+  UMA X
+  DOA X
+  PZA R
+";
+    let main = "CALKOWITE : S\n(S) = P(21)\nDRUKUJ (3) : S\nSTOP NASTEPNY\n";
+    let o = out(&format!("{main}{body}JEZYK SAKO\nWROC\nKONIEC"));
+    assert_eq!(o.trim(), "42");
+    let o = out(&format!("{main}{body}  WRO X-2\nJEZYK SAKO\nKONIEC"));
+    assert_eq!(o.trim(), "42");
+}
+
+#[test]
+fn calling_function_surrogate_is_error() {
+    let src = "\
+(*A) = F (SIN( ))
+STOP NASTEPNY
+PODPROGRAM: (*A) = F (SI( ))
+BLOK (0) : A
+JEZYK SAS : A
+  SKO A-2*
+JEZYK SAKO
+WROC
+KONIEC";
+    let e = err(&format!("BLOK (0) : A\n{src}"));
+    assert!(
+        e.message
+            .contains("wywołanie funkcji SAKO z wstawki nieobsługiwane"),
+        "{e}"
+    );
+}
+
+#[test]
+fn trap_return_in_main_program_is_error() {
+    let e = err("JEZYK SAS\n  SKO 35\nJEZYK SAKO\nKONIEC");
+    assert_eq!(e.translator_code, Some(32), "{e}");
 }
 
 #[test]

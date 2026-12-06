@@ -304,6 +304,9 @@ KO 231 podaje stan początkowy `STO 504`/`STO 505` dla gołego SO. Program SAKO 
 **10.7. Etykieta na końcu wstawki; skok poza wstawkę** — P3
 G wymaga etykiet przed instrukcjami [G 339], ale nie zabrania etykiety przed `JEZYK SAKO`; na maszynie wskazywałaby kod następnego zdania. Decyzja: dozwolona, skok na nią kończy wstawkę. Skok w inne miejsce poza wstawką (poza słowami 0–31) to błąd wykonania, bo kodu zdań SAKO nie emulujemy.
 
+**10.8. Ramka podprogramu z wstawką: powrót, adresy funkcji, typy** — P3
+Układ ramki jest z G 354–355 (13 §5). Uzupełnienia `[wniosek]`: `F'` zawiera ULR pułapki gospodarza (adres 35 w obszarze SO), więc `WRO` przez `F'` działa jak `WROC`; funkcje podstawione przez nazwę dostają adresy zastępcze (po dwa słowa), których wykonanie jest błędem, bo wołania funkcji SAKO z wstawki nie emulujemy; funkcja napisana w SAS (podprogram bez listy wyników) zwraca wartość z A albo A,M [G 356]. Tryb ścisły typów (`STRICT_TYPES`) nie sprawdza bloków formalnych z listy `JEZYK SAS`, bo wstawka typu nie uwzględnia [G 349]; przykład G 356 podstawia blok całkowity za formalny ułamkowy. Rozstrzygnięcie: kod translatora SAKO (poza korpusem).
+
 ---
 
 ## 11. Maszyna ZAM-41 i emulator
