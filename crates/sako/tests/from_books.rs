@@ -83,7 +83,7 @@ const KNOWN_FAIL: &[(&str, u32, &str)] = &[
     (
         "programy/jl-151-przyklad12.sako.md",
         1,
-        "sumowanie ułamkowe 100 kroków: maszyna `+4441446.32395` i `+2557365.58507`, interpreter `.32420` i `.58520` (rozbieżność ok. 5e-11 względnie); obcięcie zamiast zaokrąglenia (PO 1.1) daje `.32380`, więc żadna z polityk nie zgadza się z wydrukiem; liczba całkowita części zgodna",
+        "sumowanie ułamkowe 100 kroków: maszyna `+4441446.32395` i `+2557365.58507`, interpreter `.32420` i `.58520` (rozbieżność ok. 5e-11 względnie); obcięcie zamiast zaokrąglenia (PO 1.1) daje `.32380`, więc żadna z polityk nie zgadza się z wydrukiem; część całkowita zgodna; przebieg programu (K=101, XR2=5.04) zgodny z post mortem; najbliżej wydruku jest obcinanie w dodawaniu i zaokrąglanie w mnożeniu (ślad w PO 1.1)",
     ),
     (
         "programy/jl-155-przyklad13.sako.md",

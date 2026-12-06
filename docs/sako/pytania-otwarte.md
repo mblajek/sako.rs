@@ -20,6 +20,7 @@ Przy każdej pozycji: **Decyzja** = propozycja dla interpretera (`[wniosek]`, o 
 G nie mówi, czy mantysa 38-bitowa jest obcinana czy zaokrąglana; KO podaje tylko `am_z := am_z + pao_z(x)` bez trybu; przykład 0.1 nie rozstrzyga (bit 39 = 0). Linki: `03#2`, `03` §3.1.4, §8.2 (dwuprecyzja), `zam-41/rozkazy.md` (DOZ/MNZ).
 - Decyzja: dla stałych — zaokrąglenie do najbliższej (połówka w górę) jako hipoteza; dla działań — jak sprzęt wg KO (`pao_z`), jeśli KO pozwala odtworzyć; oznaczyć flagą konfiguracyjną.
 - Rozstrzygnięcie: wydruki maszynowe w JL (PDF 106–135, przykłady 01–07) z wartościami o długich rozwinięciach binarnych (np. `1/3`, `SIN`) — porównać z symulacją obu trybów; opis jednostki arytmetycznej w „ZAM-41. Opis maszyny/MASZYNA UŻYTKOWA” (do znalezienia w sieci).
+- Ślad z JL 151 (przykład 12, ok. 100 sumowań wyrazów rzędu 1e7): maszyna drukuje sumy `…46.32395` i `…65.58507`. Symulacja 38-bitowa daje: wszystko zaokrąglane `.32425`/`.58517`, wszystko obcinane `.32376`/`.58504`, **obcinanie w dodawaniu i zaokrąglanie w mnożeniu `.32397`/`.58510` (najbliżej)**. Żaden wariant nie trafia dokładnie (wynik jest czuły też na kolejność mnożeń w potędze, PO 1.16). Wniosek słaby: dodawanie może obcinać [wniosek].
 
 **1.2. Wartość po nadmiarze całkowitym** — P1
 G 58, 62: wynik „błędny”, ustawiony wskaźnik nadmiaru; nie wiadomo, czy zawinięcie modulo 2^24 (23 bity + znak), nasycenie czy wartość nieokreślona. Linki: `03#1`, `03` §2.3, §7.1, T29 (`I = 10*8/102`).
