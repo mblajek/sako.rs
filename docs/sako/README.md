@@ -34,6 +34,7 @@ Pozycje oznaczone ✅ są napisane, pozostałe zaplanowane.
 
 | Plik | Temat |
 |---|---|
+| [sako/00-przewodnik.md](00-przewodnik.md) ✅ | przewodnik programisty: minimalny program, ściąga składni, wzorce, błędy |
 | [zrodla.md](zrodla.md) ✅ | źródła, identyfikatory, zakresy źródeł |
 | [historia.md](historia.md) ✅ | historia SAKO i maszyn ZAM |
 | [sako/01-przeglad.md](01-przeglad.md) ✅ | przegląd języka, struktura programu |

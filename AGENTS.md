@@ -27,6 +27,7 @@ Rozmiary są przybliżone: tokeny ≈ znaki / 3. Cała dokumentacja to około 30
 
 | Zadanie | Pliki |
 |---|---|
+| pisanie programów w SAKO | `docs/sako/00-przewodnik.md` (~5k), `examples/` |
 | zrozumieć język na start | `docs/sako/01-przeglad.md` (~6k) |
 | lekser | `02-leksyka-znaki-kody.md` (~12k), `11-gramatyka.md` §5 |
 | parser | `11-gramatyka.md` (~16k), `04-wyrazenia.md` §2 i §9 (priorytety, minus jednoargumentowy) |
@@ -55,5 +56,6 @@ docs/                 dokumentacja projektu (interpreter.md, implementacje.md)
 docs/sako/            specyfikacja języka SAKO (po polsku)
 docs/zam-41/          maszyna ZAM-41
 docs/en/              (w przyszłości) tłumaczenie angielskie
+examples/             przykładowe programy SAKO (`*.sako.md`, testowane)
 tests/from-books/     programy z podręczników z oczekiwanymi wydrukami
 ```

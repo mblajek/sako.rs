@@ -1,5 +1,7 @@
 # 01. Przegląd języka SAKO (dialekt ZAM-41)
 
+Chcesz pisać programy, a nie czytać specyfikację? Zacznij od [przewodnika programisty](00-przewodnik.md).
+
 Wejście do dokumentacji dla programisty, który chce zrozumieć SAKO i napisać interpreter. Rozdział jest streszczeniem: nie powtarza dowodów, tylko wskazuje, gdzie je znaleźć. Konwencje oznaczeń (`[pewne]`, `[wniosek]`, `[sprzeczność]`, odsyłacze `[G 61]`) są w [../README.md](README.md), identyfikatory źródeł w [zrodla.md](zrodla.md). Opisujemy **ZAM-41** (słowo 24-bitowe, lata 1970–72). Dialekt ZAM-2 jest tylko wspomniany. Mińsk-22 pomijamy.
 
 ## 1. Czym jest SAKO

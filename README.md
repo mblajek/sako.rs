@@ -34,6 +34,8 @@ docker compose run --rm dev cargo test              # testy
 
 ## Użycie
 
+Jak pisać programy w SAKO: [docs/sako/00-przewodnik.md](docs/sako/00-przewodnik.md), gotowe przykłady w [examples/](examples/README.md).
+
 ```
 sako [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S:PLIK]… [--postmortem] kod.sako
 ```
