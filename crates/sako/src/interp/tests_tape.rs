@@ -262,3 +262,96 @@ fn sas_list_forms() {
     assert_eq!(names.len(), 3);
     assert_eq!(raw.len(), 2);
 }
+
+#[test]
+fn memory_reel_store_mount_unmount() {
+    // Magazyn w pamięci: zdjęta szpula wraca na miejsce, założona jest brana z kompletu.
+    let mut m = MemoryReelStore::default();
+    assert_eq!(m.reel_count(0), 0);
+    let mut t = Tape::default();
+    t.open_start("AAAA", 1, 0);
+    m.set(0, vec![Tape::default(), Tape::default()]);
+    assert_eq!(m.reel_count(0), 2);
+    m.unmount(0, 1, &t).unwrap();
+    assert_eq!(m.mount(0, 1).unwrap().blocks.len(), 1);
+    assert!(m.mount(0, 2).is_err() && m.mount(5, 0).is_err());
+}
+
+/// Magazyn z dziennikiem wywołań i opcjonalną awarią zakładania.
+struct LogStore {
+    log: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    fail_mount: Option<usize>,
+}
+
+impl ReelStore for LogStore {
+    fn reel_count(&self, station: usize) -> usize {
+        if station == 2 {
+            3
+        } else {
+            0
+        }
+    }
+    fn mount(&mut self, s: usize, i: usize) -> Result<Tape, String> {
+        self.log.borrow_mut().push(format!("mount {s}.{i}"));
+        if self.fail_mount == Some(i) {
+            return Err("zajęte".into());
+        }
+        Ok(Tape::default())
+    }
+    fn unmount(&mut self, s: usize, i: usize, _: &Tape) -> Result<(), String> {
+        self.log.borrow_mut().push(format!("unmount {s}.{i}"));
+        Ok(())
+    }
+}
+
+#[test]
+fn external_store_zmien_and_release() {
+    let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let p = prog("ZMIEN 2\nZMIEN 2\nKONIEC");
+    let mut it = Interp::new(p).unwrap();
+    let store = LogStore {
+        log: log.clone(),
+        fail_mount: None,
+    };
+    it.set_reel_store(Box::new(store)).unwrap();
+    it.run(&mut StringInput::new(""), &mut String::new())
+        .unwrap();
+    it.release_reels().unwrap();
+    it.release_reels().unwrap(); // drugi raz nic nie robi
+    assert_eq!(
+        *log.borrow(),
+        [
+            "mount 2.0",
+            "unmount 2.0",
+            "mount 2.1",
+            "unmount 2.1",
+            "mount 2.2",
+            "unmount 2.2"
+        ]
+    );
+}
+
+#[test]
+fn external_store_mount_failure_is_runtime_error() {
+    let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let p = prog("ZMIEN 2\nKONIEC");
+    let mut it = Interp::new(p).unwrap();
+    let store = LogStore {
+        log: log.clone(),
+        fail_mount: Some(1),
+    };
+    it.set_reel_store(Box::new(store)).unwrap();
+    let e = it
+        .run(&mut StringInput::new(""), &mut String::new())
+        .unwrap_err();
+    assert!(e.message.contains("zajęte"), "{e}");
+    it.release_reels().unwrap(); // nic nie założone: bez zdejmowania
+    assert_eq!(*log.borrow(), ["mount 2.0", "unmount 2.0", "mount 2.1"]);
+    // błąd przy starcie
+    let mut it = Interp::new(prog("KONIEC")).unwrap();
+    let store = LogStore {
+        log,
+        fail_mount: Some(0),
+    };
+    assert!(it.set_reel_store(Box::new(store)).is_err());
+}

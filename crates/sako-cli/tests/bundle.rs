@@ -111,7 +111,7 @@ fn bundle_embeds_tape_paths_as_defaults() {
     assert!(ok);
     // Bez opcji plik używa wbudowanej ścieżki taśmy (zapisuje ją na końcu)...
     let (_, ok) = run(&mut Command::new(&out), "");
-    assert!(ok && t1.exists());
+    assert!(ok && lock_of(&t1).exists());
     // ...a `-t` nadpisuje tę stację.
     let (_, ok) = run(
         Command::new(&out)
@@ -119,7 +119,7 @@ fn bundle_embeds_tape_paths_as_defaults() {
             .arg(format!("A:{}", t2.display())),
         "",
     );
-    assert!(ok && t2.exists());
+    assert!(ok && lock_of(&t2).exists());
     // Liczba szpul jest wbudowana: `-t A:1:PLIK` daje PLIK.0 i PLIK.1; `-t` przy starcie nadpisuje.
     let base = dir.join("kit.bin");
     let reels: Vec<_> = (0..2).map(|i| dir.join(format!("kit.{i}.bin"))).collect();
@@ -138,7 +138,8 @@ fn bundle_embeds_tape_paths_as_defaults() {
     );
     assert!(ok);
     let (_, ok) = run(&mut Command::new(&out2), "");
-    assert!(ok && reels.iter().all(|r| r.exists()));
+    // Blokowana (plik `.lock`) jest tylko założona szpula 0; szpula 1 czeka na ZMIEN.
+    assert!(ok && lock_of(&reels[0]).exists() && !lock_of(&reels[1]).exists());
     let one = dir.join("kit_one.bin");
     let _ = std::fs::remove_file(&one);
     let (_, ok) = run(
@@ -147,8 +148,13 @@ fn bundle_embeds_tape_paths_as_defaults() {
             .arg(format!("B:{}", one.display())),
         "",
     );
-    assert!(ok && one.exists());
+    assert!(ok && lock_of(&one).exists());
     // -k jest zarezerwowane.
     let (_, ok) = run(Command::new(SAKO).arg("-k").arg(&src), "");
     assert!(!ok);
+}
+
+/// Plik blokady `PLIK.lock` (szpule bez zmian nie są zapisywane, blokada zostaje).
+fn lock_of(p: &std::path::Path) -> std::path::PathBuf {
+    std::path::PathBuf::from(format!("{}.lock", p.display()))
 }

@@ -25,7 +25,10 @@ mod drum;
 mod system;
 mod tape;
 pub use drum::{DEFAULT_DRUM_WORDS, DRUM_OUT_OF_RANGE_IS_ERROR};
-pub use tape::{Tape, TapeBlock, DEFAULT_TAPE_WORDS, TAPE_BLOCK_WORDS, TAPE_ERROR_IS_FATAL};
+pub use tape::{
+    MemoryReelStore, ReelStore, Tape, TapeBlock, DEFAULT_TAPE_WORDS, TAPE_BLOCK_WORDS,
+    TAPE_ERROR_IS_FATAL,
+};
 
 /// Wstawka `JEZYK SAS` jest błędem translacji (`false`: pomijana bez śladu). Interpreter nie
 /// emuluje maszyny [13 §8 pkt 1]; opis w docs/interpreter.md §1.2.
@@ -484,10 +487,15 @@ pub struct Interp<'p> {
     drum: Vec<u32>,
     /// Taśmy magnetyczne stacji 0–7: założona (bieżąca) szpula każdej stacji [09 §2].
     tapes: Vec<Tape>,
-    /// Komplet szpul stacji: `spare[s]` ma tyle miejsc, ile szpul; miejsce bieżącej
-    /// (`reel_cur[s]`) jest puste, bo szpula leży w `tapes[s]`. Pusty wektor = stacja bez
-    /// kompletu (praca w pamięci: `ZMIEN` zakłada pustą szpulę).
-    spare: Vec<Vec<Tape>>,
+    /// Magazyn w pamięci: komplety szpul stacji bez magazynu zewnętrznego; miejsce szpuli
+    /// założonej na stacji jest w nim puste, bo szpula leży w `tapes[s]`.
+    mem_reels: MemoryReelStore,
+    /// Magazyn zewnętrzny (np. pliki w CLI) i liczba szpul kompletu każdej stacji, którą obsługuje
+    /// (0 = stacja w magazynie pamięciowym).
+    ext_reels: Option<Box<dyn ReelStore>>,
+    ext_kit: Vec<usize>,
+    /// Czy szpula `tapes[s]` jest założona z magazynu zewnętrznego (do zwolnienia na końcu).
+    ext_mounted: Vec<bool>,
     reel_cur: Vec<usize>,
     /// `URUCHAMIANIE`: które zdania warunkowe są tłumaczone [10 §2.3].
     conditional: Conditional,
@@ -644,7 +652,10 @@ impl<'p> Interp<'p> {
             cur: 0,
             drum: vec![0; DEFAULT_DRUM_WORDS],
             tapes: vec![Tape::default(); 8],
-            spare: vec![Vec::new(); 8],
+            mem_reels: MemoryReelStore::default(),
+            ext_reels: None,
+            ext_kit: vec![0; 8],
+            ext_mounted: vec![false; 8],
             reel_cur: vec![0; 8],
             conditional: header_conditional(prog)?,
             programs: header_programs(prog),

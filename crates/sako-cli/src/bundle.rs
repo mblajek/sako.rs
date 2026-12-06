@@ -6,11 +6,11 @@
 //! `długość ładunku: u64 | CRC32 ładunku: u32 | wersja formatu: u32 | "SAKOEXE1"`.
 //!
 //! Ładunek (wersja 1):
-//! `flagi: u8` (bit 0 = są dane, bit 1 = POST MORTEM), potem pola, każde jako
+//! `flagi: u8` (bit 0 = są dane, bit 1 = POST MORTEM, bit 2 = jest czas czekania), potem pola, każde jako
 //! `u32 długość + bajty UTF-8`: program, dane (tylko gdy bit 0), klucze (tekst jak `klucze=`
 //! w `sako.ini`, może być pusty), bęben (tekst jak `-b`, pusty = brak), potem taśmy
 //! (pole tekstowe: wiersze `S:N:PLIK` albo `S:PLIK` jak w `-t`, czyli z numerem ostatniej szpuli kompletu;
-//! pusty = brak). Bęben i taśmy to więc ustawienia
+//! pusty = brak), na końcu czas czekania (tylko gdy bit 2; tekst jak `--czekaj`). Bęben i taśmy to więc ustawienia
 //! domyślne (rozmiar i ścieżki plików), nie zawartość plików.
 
 use std::io::{Read, Seek, SeekFrom};
@@ -29,6 +29,8 @@ pub struct Payload {
     /// Taśmy jako teksty `S:N:PLIK` / `S:PLIK` (jak `-t`; `N` = największy numer szpuli, szpule 0..=N).
     pub tapes: Vec<String>,
     pub postmortem: bool,
+    /// Domyślny czas czekania na zajęte pliki w sekundach (tekst jak `--czekaj`); `None` = bez limitu.
+    pub wait: Option<String>,
 }
 
 fn crc32(bytes: &[u8]) -> u32 {
@@ -53,7 +55,11 @@ fn put_str(out: &mut Vec<u8>, s: &str) {
 
 impl Payload {
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = vec![u8::from(self.data.is_some()) | u8::from(self.postmortem) << 1];
+        let mut out = vec![
+            u8::from(self.data.is_some())
+                | u8::from(self.postmortem) << 1
+                | u8::from(self.wait.is_some()) << 2,
+        ];
         put_str(&mut out, &self.program);
         if let Some(d) = &self.data {
             put_str(&mut out, d);
@@ -61,6 +67,9 @@ impl Payload {
         put_str(&mut out, &self.keys);
         put_str(&mut out, &self.drum);
         put_str(&mut out, &self.tapes.join("\n"));
+        if let Some(w) = &self.wait {
+            put_str(&mut out, w);
+        }
         out
     }
 
@@ -87,6 +96,7 @@ impl Payload {
         let keys = field()?;
         let drum = field()?;
         let tapes: Vec<String> = field()?.lines().map(str::to_string).collect();
+        let wait = if flags & 4 != 0 { Some(field()?) } else { None };
         if pos != b.len() {
             return Err(bad());
         }
@@ -97,6 +107,7 @@ impl Payload {
             drum,
             tapes,
             postmortem: flags & 2 != 0,
+            wait,
         })
     }
 }
@@ -166,6 +177,7 @@ mod tests {
             drum: "2k:b.bin".into(),
             tapes: vec!["A:3:a.bin".into(), "3:t.bin".into()],
             postmortem: true,
+            wait: Some("2.5".into()),
         }
     }
 

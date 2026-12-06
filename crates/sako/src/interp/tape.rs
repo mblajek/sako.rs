@@ -275,27 +275,126 @@ impl Tape {
     }
 }
 
+/// Magazyn szpul stacji: skąd `ZMIEN` bierze następną szpulę i dokąd odkłada zdjętą.
+/// Rdzeń nie robi operacji na plikach; CLI dostarcza implementację plikową z blokadami
+/// (docs/interpreter.md §4.5), a [`MemoryReelStore`] jest domyślny (WASM, testy).
+pub trait ReelStore {
+    /// Liczba szpul kompletu stacji (0 = stacja nieobsługiwana przez ten magazyn).
+    fn reel_count(&self, station: usize) -> usize;
+    /// Zakłada szpulę `index` (0-based) na stacji: wczytuje jej aktualną zawartość.
+    fn mount(&mut self, station: usize, index: usize) -> Result<Tape, String>;
+    /// Zdejmuje szpulę `index` ze stacji: zapisuje ją i zwalnia.
+    fn unmount(&mut self, station: usize, index: usize, tape: &Tape) -> Result<(), String>;
+}
+
+/// Magazyn w pamięci: komplety szpul wszystkich stacji; zdjęta szpula wraca na swoje miejsce.
+#[derive(Default)]
+pub struct MemoryReelStore {
+    sets: Vec<Vec<Tape>>,
+}
+
+impl MemoryReelStore {
+    /// Ustawia komplet stacji (pusty = stacja bez kompletu).
+    pub fn set(&mut self, station: usize, reels: Vec<Tape>) {
+        if self.sets.len() <= station {
+            self.sets.resize_with(station + 1, Vec::new);
+        }
+        self.sets[station] = reels;
+    }
+
+    /// Szpula `index` kompletu (bez szpuli założonej: pusta).
+    pub fn reel(&self, station: usize, index: usize) -> Option<&Tape> {
+        self.sets.get(station)?.get(index)
+    }
+}
+
+impl ReelStore for MemoryReelStore {
+    fn reel_count(&self, station: usize) -> usize {
+        self.sets.get(station).map_or(0, Vec::len)
+    }
+
+    fn mount(&mut self, station: usize, index: usize) -> Result<Tape, String> {
+        let slot = self
+            .sets
+            .get_mut(station)
+            .and_then(|s| s.get_mut(index))
+            .ok_or_else(|| format!("brak szpuli {index} na stacji {station}"))?;
+        Ok(std::mem::take(slot))
+    }
+
+    fn unmount(&mut self, station: usize, index: usize, tape: &Tape) -> Result<(), String> {
+        let slot = self
+            .sets
+            .get_mut(station)
+            .and_then(|s| s.get_mut(index))
+            .ok_or_else(|| format!("brak szpuli {index} na stacji {station}"))?;
+        *slot = tape.clone();
+        Ok(())
+    }
+}
+
 impl Interp<'_> {
-    /// Ustawia komplet szpul stacji `station` (0..=7), np. wczytanych z plików; zakłada szpulę 1
-    /// (indeks 0), głowice na początku. Pusty komplet = stacja bez kompletu (praca w pamięci).
+    /// Ustawia komplet szpul stacji `station` (0..=7) w pamięci, np. wczytanych z plików; zakłada
+    /// szpulę 1 (indeks 0), głowice na początku. Pusty komplet = stacja bez kompletu (praca
+    /// w pamięci). Zastępuje też magazyn zewnętrzny tej stacji.
     pub fn set_reels(&mut self, station: usize, reels: Vec<Tape>) {
         if station >= STATIONS {
             return;
         }
-        let mut reels: Vec<Tape> = reels
-            .into_iter()
-            .map(|mut t| {
-                t.head = 0;
-                t
-            })
-            .collect();
+        self.ext_kit[station] = 0;
+        self.ext_mounted[station] = false;
         self.reel_cur[station] = 0;
-        if reels.is_empty() {
-            self.spare[station] = Vec::new();
-            self.tapes[station] = Tape::default();
+        let empty = reels.is_empty();
+        self.mem_reels.set(station, reels);
+        self.tapes[station] = if empty {
+            Tape::default()
         } else {
-            self.tapes[station] = std::mem::take(&mut reels[0]);
-            self.spare[station] = reels;
+            let mut t = self.mem_reels.mount(station, 0).unwrap_or_default();
+            t.head = 0;
+            t
+        };
+    }
+
+    /// Podłącza magazyn zewnętrzny: każda stacja, dla której `reel_count > 0`, dostaje komplet
+    /// z magazynu, a szpula 0 jest zakładana od razu, stacjami rosnąco (A–H); kolejność jest
+    /// stała (unikanie zakleszczeń blokad). Błąd zakładania przerywa i jest zwracany.
+    /// Na końcu programu trzeba wywołać [`Interp::release_reels`].
+    pub fn set_reel_store(&mut self, mut store: Box<dyn ReelStore>) -> Result<(), String> {
+        for st in 0..STATIONS {
+            let n = store.reel_count(st);
+            if n == 0 {
+                continue;
+            }
+            let mut t = store.mount(st, 0)?;
+            t.head = 0;
+            self.tapes[st] = t;
+            self.reel_cur[st] = 0;
+            self.ext_kit[st] = n;
+            self.ext_mounted[st] = true;
+            self.mem_reels.set(st, Vec::new());
+        }
+        self.ext_reels = Some(store);
+        Ok(())
+    }
+
+    /// Zdejmuje szpule założone z magazynu zewnętrznego (zapis i zwolnienie). Wołać po `run`.
+    /// Próbuje wszystkich stacji; zwraca wszystkie błędy.
+    pub fn release_reels(&mut self) -> Result<(), Vec<String>> {
+        let mut errors = Vec::new();
+        if let Some(store) = self.ext_reels.as_mut() {
+            for st in 0..STATIONS {
+                if self.ext_mounted[st] {
+                    self.ext_mounted[st] = false;
+                    if let Err(m) = store.unmount(st, self.reel_cur[st], &self.tapes[st]) {
+                        errors.push(m);
+                    }
+                }
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
         }
     }
 
@@ -310,16 +409,20 @@ impl Interp<'_> {
     }
 
     /// Wszystkie szpule kompletu stacji w kolejności 1…N (bez kompletu: sama bieżąca).
+    /// Dla stacji z magazynem zewnętrznym tylko założona (reszta leży w jego plikach).
     pub fn reels(&self, station: usize) -> Vec<&Tape> {
-        if self.spare[station].is_empty() {
+        let n = self.mem_reels.reel_count(station);
+        if n == 0 || self.ext_kit[station] > 0 {
             return vec![&self.tapes[station]];
         }
-        (0..self.spare[station].len())
+        (0..n)
             .map(|i| {
                 if i == self.reel_cur[station] {
                     &self.tapes[station]
                 } else {
-                    &self.spare[station][i]
+                    self.mem_reels
+                        .reel(station, i)
+                        .unwrap_or(&self.tapes[station])
                 }
             })
             .collect()
@@ -609,20 +712,39 @@ impl Interp<'_> {
         line: u32,
     ) -> Result<(), RunError> {
         let a = self.station(io, station, line)?;
-        io.out.put_str(&format!("ZMIEN SZPULE NA 1 - {a:02}\n"));
-        let n = self.spare[a].len();
+        let ext = self.ext_kit[a] > 0;
+        let n = if ext {
+            self.ext_kit[a]
+        } else {
+            self.mem_reels.reel_count(a)
+        };
         if n == 0 {
             self.tapes[a] = Tape::default();
         } else {
             let cur = self.reel_cur[a];
             let next = (cur + 1) % n;
-            let old = std::mem::take(&mut self.tapes[a]);
-            self.spare[a][cur] = old;
-            self.tapes[a] = std::mem::take(&mut self.spare[a][next]);
+            let fail = |m: String| program_error(line, None, format!("ZMIEN {a}: {m}"));
+            let store: &mut dyn ReelStore = match (ext, self.ext_reels.as_mut()) {
+                (true, Some(s)) => s.as_mut(),
+                _ => &mut self.mem_reels,
+            };
+            if ext && !self.ext_mounted[a] {
+                // poprzednie założenie się nie udało; nie ma czego zdejmować
+            } else {
+                store.unmount(a, cur, &self.tapes[a]).map_err(fail)?;
+            }
+            if ext {
+                self.ext_mounted[a] = false;
+                self.tapes[a] = Tape::default();
+            }
+            self.tapes[a] = store.mount(a, next).map_err(fail)?;
+            self.ext_mounted[a] = ext;
             self.reel_cur[a] = next;
         }
         self.tapes[a].head = 0;
         self.tapes[a].chr = 0;
+        // Komunikat po wymianie szpul (zdjęta już zapisana i zwolniona, nowa założona).
+        io.out.put_str(&format!("ZMIEN SZPULE NA 1 - {a:02}\n"));
         Ok(())
     }
 }

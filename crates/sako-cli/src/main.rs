@@ -1,5 +1,5 @@
 //! Wiersz poleceń interpretera SAKO (docs/interpreter.md §4.5):
-//! `sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--postmortem] kod.sako`.
+//! `sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--postmortem] kod.sako`.
 //! Z `-z PLIK` zamiast uruchomić program buduje samodzielny plik wykonywalny (§8.3).
 //! Planowane: `-k`/`--kompiluj` (zamiast interpretera emulator ZAM-41 ze skompilowanym kodem
 //! maszynowym; ten sam interfejs). Jeszcze niezaimplementowane.
@@ -7,11 +7,16 @@
 //! Wynik programu idzie na stdout, błędy na stderr. Kod wyjścia: 0 = program zakończony,
 //! 1 = błąd programu (składnia, typ, błąd wykonania), 2 = błąd wywołania lub pliku,
 //! 3 = program używa czegoś, czego ten etap interpretera jeszcze nie obsługuje.
+//! Plik zajęty przez inny proces po upływie `--czekaj` przy starcie to błąd pliku (2),
+//! a przy `ZMIEN` błąd wykonania (1).
 
 mod bundle;
+mod files;
 mod ini;
 
-use sako::interp::{ErrorKind, Input, Interp, Output, StringInput, Tape};
+use files::{parse_wait, wait_text, Wait};
+
+use sako::interp::{ErrorKind, Input, Interp, Output, StringInput};
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
 
@@ -28,8 +33,8 @@ impl<R: BufRead> Input for ReaderInput<R> {
     }
 }
 
-/// Wyjście na stdout z buforowaniem; błąd zapisu (np. zamknięty potok) nie przerywa programu.
-struct StdoutOutput(std::io::BufWriter<std::io::Stdout>);
+/// Wyjście na stdout buforowane wierszami (komunikaty widać przed oczekiwaniem na dane); błąd zapisu (np. zamknięty potok) nie przerywa programu.
+struct StdoutOutput(std::io::LineWriter<std::io::Stdout>);
 
 impl Output for StdoutOutput {
     fn put_str(&mut self, s: &str) {
@@ -38,8 +43,9 @@ impl Output for StdoutOutput {
 }
 
 const USAGE: &str =
-    "użycie: sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--postmortem] kod.sako
+    "użycie: sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--postmortem] kod.sako
   -z, --zbuduj PLIK   zamiast uruchamiać, zbuduj samodzielny plik wykonywalny
+      --czekaj S      czekaj najwyżej S s na plik zajęty przez inny proces (0 = nie czekaj)
   (planowane: -k, --kompiluj — kod maszynowy ZAM-41 zamiast interpretera)";
 
 struct Args {
@@ -48,6 +54,7 @@ struct Args {
     drum: Option<String>,
     tapes: Vec<String>,
     postmortem: bool,
+    wait: Option<Wait>,
     build: Option<String>,
     program: String,
 }
@@ -184,7 +191,7 @@ fn parse_tape(spec: &str) -> Result<TapeSpec, String> {
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let (mut data, mut machine, mut program) = (None, None, None);
     let (mut drum, mut postmortem, mut tapes) = (None, false, Vec::new());
-    let mut build = None;
+    let (mut build, mut wait) = (None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -200,6 +207,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "-k" | "--kompiluj" => {
                 return Err("opcja -k/--kompiluj jest jeszcze niezaimplementowana".into())
             }
+            "--czekaj" => wait = Some(parse_wait(it.next().ok_or("brak S po --czekaj")?)?),
             "--postmortem" => postmortem = true,
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with('-') && s.len() > 1 => return Err(format!("nieznana opcja {s}")),
@@ -214,6 +222,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         drum,
         tapes,
         postmortem,
+        wait,
         program: program.ok_or("brak pliku programu")?,
     })
 }
@@ -226,6 +235,8 @@ struct Settings {
     /// Komplety szpul stacji (`-t`, `tasma_a=`…`tasma_h=` w pliku konfiguracji).
     tapes: Vec<TapeSpec>,
     postmortem: bool,
+    /// Czekanie na zajęte pliki (`czekaj=`, `--czekaj`); `None` = bez limitu.
+    wait: Option<Wait>,
 }
 
 /// Wczytuje plik konfiguracji: `-m PLIK`, inaczej `sako.ini` z bieżącego katalogu, jeśli jest.
@@ -251,7 +262,12 @@ fn load_settings(machine: Option<&str>) -> Result<Settings, String> {
             });
         }
     }
+    let wait = config
+        .get("czekaj")
+        .map(|v| parse_wait(v).map_err(|m| format!("{path}: {m}")))
+        .transpose()?;
     Ok(Settings {
+        wait,
         keys,
         drum: config.get("beben").map(str::to_string),
         tapes,
@@ -307,6 +323,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     settings.postmortem |= args.postmortem;
+    settings.wait = args.wait.or(settings.wait);
     let source = match std::fs::read_to_string(&args.program) {
         Ok(t) => t,
         Err(e) => {
@@ -347,6 +364,7 @@ fn make_bundle(args: &Args) -> Result<(), String> {
         settings.drum = args.drum.clone();
     }
     add_tapes(&mut settings, &args.tapes)?;
+    settings.wait = args.wait.or(settings.wait);
     if let Some(d) = &settings.drum {
         parse_drum(d)?;
     }
@@ -357,6 +375,7 @@ fn make_bundle(args: &Args) -> Result<(), String> {
         drum: settings.drum.unwrap_or_default(),
         tapes: settings.tapes.iter().map(TapeSpec::to_text).collect(),
         postmortem: settings.postmortem || args.postmortem,
+        wait: settings.wait.and_then(wait_text),
     };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut f = std::fs::File::open(&exe).map_err(|e| format!("{}: {e}", exe.display()))?;
@@ -383,13 +402,14 @@ fn make_bundle(args: &Args) -> Result<(), String> {
 }
 
 /// Uruchomienie osadzonego programu. Argumenty (§8.3) nadpisują ustawienia domyślne:
-/// `-d PLIK` (dane zamiast osadzonych), `-b N[:PLIK]`, `-t S[:N]:PLIK`, `--postmortem`.
+/// `-d PLIK` (dane zamiast osadzonych), `-b N[:PLIK]`, `-t S[:N]:PLIK`, `--czekaj S`, `--postmortem`.
 fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
     let mut settings = Settings {
         keys: p.keys,
         drum: Some(p.drum).filter(|d| !d.is_empty()),
         tapes: p.tapes.iter().filter_map(|t| parse_tape(t).ok()).collect(),
         postmortem: p.postmortem,
+        wait: p.wait.as_deref().and_then(|w| parse_wait(w).ok()),
     };
     let mut tape_specs = Vec::new();
     let mut data_file = None;
@@ -414,10 +434,21 @@ fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
                 };
                 tape_specs.push(v);
             }
+            "--czekaj" => match it.next().map(|v| parse_wait(v)) {
+                Some(Ok(w)) => settings.wait = Some(w),
+                Some(Err(m)) => {
+                    eprintln!("sako: {m}");
+                    return ExitCode::from(2);
+                }
+                None => {
+                    eprintln!("sako: brak wartości po {a}");
+                    return ExitCode::from(2);
+                }
+            },
             "--postmortem" => settings.postmortem = true,
             _ => {
                 eprintln!(
-                    "sako: nieznany argument {a}; dozwolone: -d PLIK, -b N[:PLIK], -t S[:N]:PLIK, --postmortem"
+                    "sako: nieznany argument {a}; dozwolone: -d PLIK, -b N[:PLIK], -t S[:N]:PLIK, --czekaj S, --postmortem"
                 );
                 return ExitCode::from(2);
             }
@@ -464,30 +495,31 @@ fn execute(
         }
         None => None,
     };
+    let wait = settings.wait.unwrap_or(Wait::Forever);
+    // Kolejność blokad stała: bęben, potem stacje A–H (unikanie zakleszczeń) [§4.5].
+    // Plik krótszy niż N jest dopełniany zerami; nieistniejący = bęben pusty.
+    let mut drum_file = None;
     if let Some(d) = &drum_spec {
         interp.set_drum_size(d.words);
         if let Some(f) = &d.file {
-            // Plik krótszy niż N jest dopełniany zerami; nieistniejący = bęben pusty [§4.5].
-            if let Ok(bytes) = std::fs::read(f) {
-                interp.set_drum_contents(&drum_from_bytes(&bytes));
+            match files::open_locked(f, wait) {
+                Ok((h, bytes)) => {
+                    interp.set_drum_contents(&drum_from_bytes(&bytes));
+                    drum_file = Some((h, bytes, interp.drum().to_vec()));
+                }
+                Err(m) => {
+                    eprintln!("sako: {m}");
+                    return ExitCode::from(2);
+                }
             }
         }
     }
-    for t in &settings.tapes {
-        // Nieistniejący lub pusty plik = pusta szpula [§4.5].
-        let mut reels = Vec::new();
-        for i in 0..t.reel_count() {
-            let f = t.reel_path(i);
-            reels.push(match std::fs::read(&f).map(|b| Tape::from_bytes(&b)) {
-                Ok(Ok(t)) => t,
-                Ok(Err(m)) => {
-                    eprintln!("sako: {f}: {m}");
-                    return ExitCode::from(2);
-                }
-                Err(_) => Tape::default(),
-            });
+    if !settings.tapes.is_empty() {
+        let store = files::FileReelStore::new(&settings.tapes, wait);
+        if let Err(m) = interp.set_reel_store(Box::new(store)) {
+            eprintln!("sako: {m}");
+            return ExitCode::from(2);
         }
-        interp.set_reels(t.station, reels);
     }
     interp.set_postmortem(settings.postmortem);
 
@@ -516,31 +548,36 @@ fn execute(
         Box::new(ReaderInput(std::io::BufReader::new(std::io::stdin())))
     };
 
-    let mut out = StdoutOutput(std::io::BufWriter::new(std::io::stdout()));
+    let mut out = StdoutOutput(std::io::LineWriter::new(std::io::stdout()));
     let res = interp.run(input.as_mut(), &mut out);
     let _ = out.0.flush();
-    // Bęben trwały: na końcu zapis pierwszych N słów; reszta pliku zostaje nietknięta [§4.5].
-    if let Some(DrumSpec { file: Some(f), .. }) = &drum_spec {
-        let mut bytes = std::fs::read(f).unwrap_or_default();
-        let new = drum_to_bytes(interp.drum());
-        if bytes.len() < new.len() {
-            bytes.resize(new.len(), 0);
-        }
-        bytes[..new.len()].copy_from_slice(&new);
-        if let Err(e) = std::fs::write(f, bytes) {
-            eprintln!("sako: {f}: {e}");
-            return ExitCode::from(2);
-        }
-    }
-    // Taśmy: na końcu zapis wszystkich szpul kompletu, każdej do jej pliku.
-    for t in &settings.tapes {
-        for (i, reel) in interp.reels(t.station).into_iter().enumerate() {
-            let path = t.reel_path(i);
-            if let Err(e) = std::fs::write(&path, reel.to_bytes()) {
-                eprintln!("sako: {path}: {e}");
-                return ExitCode::from(2);
+    // Bęben trwały: na końcu zapis pierwszych N słów (reszta pliku ponad N słów zostaje
+    // nietknięta [§4.5]), tylko gdy bęben się zmienił. Zapis także po błędzie wykonania.
+    // Błąd jednego pliku nie przerywa zapisu pozostałych; wypisujemy wszystkie błędy.
+    let mut write_errors = Vec::new();
+    if let Some((h, mut bytes, initial)) = drum_file {
+        if interp.drum() == initial.as_slice() {
+            h.unlock();
+        } else {
+            let new = drum_to_bytes(interp.drum());
+            if bytes.len() < new.len() {
+                bytes.resize(new.len(), 0);
+            }
+            bytes[..new.len()].copy_from_slice(&new);
+            if let Err(m) = h.write_unlock(&bytes) {
+                write_errors.push(m);
             }
         }
+    }
+    // Taśmy: zapis zmienionych i zwolnienie szpul założonych na stacjach.
+    if let Err(ms) = interp.release_reels() {
+        write_errors.extend(ms);
+    }
+    for m in &write_errors {
+        eprintln!("sako: {m}");
+    }
+    if !write_errors.is_empty() && res.is_ok() {
+        return ExitCode::from(2);
     }
     match res {
         Ok(_) => ExitCode::SUCCESS,

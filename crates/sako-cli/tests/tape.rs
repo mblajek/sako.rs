@@ -66,13 +66,14 @@ fn tape_set_of_reels_zmien_cycle() {
         .unwrap();
     assert!(o.status.success(), "{o:?}");
     assert!(String::from_utf8_lossy(&o.stdout).contains("ZMIEN SZPULE NA 1 - 00"));
-    for i in 0..3 {
+    // Szpule zakładane dynamicznie: szpula 2 nie była założona, więc nie powstała.
+    for i in 0..2 {
         assert!(reel(i).exists(), "brak szpuli {i}");
     }
+    assert!(!reel(2).exists());
     assert!(!base.exists());
     assert!(std::fs::metadata(reel(0)).unwrap().len() > 4);
     assert!(std::fs::metadata(reel(1)).unwrap().len() > 4);
-    assert_eq!(std::fs::read(reel(2)).unwrap(), b"SKTP");
     // Drugi przebieg: szpula 0 po starcie, ZMIEN -> 1; czyta z obu.
     let read = dir.join("odczyt.sako");
     std::fs::write(
