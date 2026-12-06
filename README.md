@@ -37,14 +37,14 @@ docker compose run --rm dev cargo test              # testy
 Jak pisać programy w SAKO: [docs/sako/00-przewodnik.md](docs/sako/00-przewodnik.md), gotowe przykłady w [examples/](examples/README.md).
 
 ```
-sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S:PLIK]… [--postmortem] kod.sako
+sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--postmortem] kod.sako
 ```
 
 | Opcja | Znaczenie |
 |---|---|
 | `-d`, `--dane PLIK` | Dane dla `CZYTAJ`. Bez tej opcji dane idą ze standardowego wejścia. Jeśli program ma własne dane (po wierszu `DANE`), czyta tylko je. |
 | `-b`, `--beben N` | Pojemność bębna w słowach (`40k` = 40·1024; domyślnie 40k). Bęben istnieje tylko w pamięci. |
-| `-t`, `--tasma S:PLIK` | Stacja taśmowa S (`A`–`H` lub `0`–`7`) w pliku (opcję można powtarzać): wczytywana na starcie (brak pliku = pusta szpula), zapisywana na końcu. Szpule zdjęte przez `ZMIEN` trafiają do `PLIK.1`, `PLIK.2`… Format: docs/interpreter.md §4.5. |
+| `-t`, `--tasma S[:N]:PLIK` | Stacja taśmowa S (`A`–`H` lub `0`–`7`) z kompletem szpul (opcję można powtarzać). `N` (0–99) jak w `BLOK(N)`: szpule o numerach 0…N, więc `-t A:3:plik_a.xxx` to 4 szpule w `plik_a.0.xxx` … `plik_a.3.xxx` (numer przed ostatnim rozszerzeniem; bez rozszerzenia `plik.0`…). Na starcie wczytywane są istniejące pliki (brak = pusta szpula) i zakładana szpula 0, na końcu zapisywane wszystkie. `ZMIEN` przełącza cyklicznie 0 → 1 → … → N → 0. `-t S:PLIK` bez liczby to jedna szpula w `PLIK` (bez numeru). Błędne `N` to błąd wywołania (kod 2). Format: docs/interpreter.md §4.5. |
 | `-b`, `--beben N:PLIK` | Bęben trwały: na starcie wczytany z pliku, na końcu zapisany (słowa 24-bitowe po 3 bajty, big-endian). Brak pliku oznacza bęben pusty. |
 | `--postmortem` | Po zakończeniu wypisuje wartości zmiennych programu głównego (bloki do 15 elementów). |
 | `-m`, `--maszyna PLIK` | Plik konfiguracji maszyny. Bez tej opcji używany jest `sako.ini` z bieżącego katalogu, jeśli istnieje. |
@@ -56,7 +56,7 @@ Wynik programu idzie na standardowe wyjście, komunikaty o błędach na standard
 
 ```ini
 beben = 40k          ; jak -b (opcja wiersza poleceń ma pierwszeństwo)
-tasma_a = tasma.bin  ; jak -t A:tasma.bin (klucze tasma_a … tasma_h)
+tasma_a = 3:tasma.bin  ; jak -t A:3:tasma.bin, też samo PLIK (klucze tasma_a … tasma_h)
 postmortem = tak     ; tak, 1 albo true = jak --postmortem
 klucze = 1,5,7       ; włączone klucze pulpitu (numery 0-23) dla GDY KLUCZ
 ```
@@ -66,11 +66,11 @@ Zdanie `KLUCZE` w czołówce programu ma pierwszeństwo przed `klucze=` z pliku.
 **Samodzielny plik wykonywalny** (`-z`; kopia `sako` z dopisanym programem i ustawieniami; format w `docs/interpreter.md` §8.3):
 
 ```
-sako -z prog -d dane.txt -b 40k -t A:tasma.bin --postmortem prog.sako
+sako -z prog -d dane.txt -b 40k -t A:1:tasma.bin --postmortem prog.sako
 ./prog < dane.txt
 ```
 
-Do pliku trafiają: program, zawartość pliku `-d`, `klucze`, `postmortem` oraz bęben i taśmy jako ustawienia domyślne (rozmiar bębna i ścieżki plików, nie ich zawartość), z `sako.ini`/`-m` i z opcji. Uruchomiony plik przyjmuje `-d PLIK`, `-b N[:PLIK]`, `-t S:PLIK`, `--postmortem`, które nadpisują wbudowane wartości.
+Do pliku trafiają: program, zawartość pliku `-d`, `klucze`, `postmortem` oraz bęben i taśmy jako ustawienia domyślne (rozmiar bębna, ścieżki plików i liczba szpul kompletu, nie zawartość plików), z `sako.ini`/`-m` i z opcji. Uruchomiony plik przyjmuje `-d PLIK`, `-b N[:PLIK]`, `-t S[:N]:PLIK`, `--postmortem`, które nadpisują wbudowane wartości.
 
 **Kody wyjścia:**
 

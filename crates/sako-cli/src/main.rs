@@ -1,5 +1,5 @@
 //! Wiersz poleceń interpretera SAKO (docs/interpreter.md §4.5):
-//! `sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S:PLIK]… [--postmortem] kod.sako`.
+//! `sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--postmortem] kod.sako`.
 //! Z `-z PLIK` zamiast uruchomić program buduje samodzielny plik wykonywalny (§8.3).
 //! Planowane: `-k`/`--kompiluj` (zamiast interpretera emulator ZAM-41 ze skompilowanym kodem
 //! maszynowym; ten sam interfejs). Jeszcze niezaimplementowane.
@@ -38,7 +38,7 @@ impl Output for StdoutOutput {
 }
 
 const USAGE: &str =
-    "użycie: sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S:PLIK]… [--postmortem] kod.sako
+    "użycie: sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--postmortem] kod.sako
   -z, --zbuduj PLIK   zamiast uruchamiać, zbuduj samodzielny plik wykonywalny
   (planowane: -k, --kompiluj — kod maszynowy ZAM-41 zamiast interpretera)";
 
@@ -95,19 +95,90 @@ fn drum_to_bytes(words: &[u32]) -> Vec<u8> {
         .collect()
 }
 
-/// `S:PLIK`, S = `A`–`H` (TMA–TMH) albo `0`–`7` [docs/interpreter.md §4.5].
-fn parse_tape(spec: &str) -> Result<(usize, String), String> {
-    let bad = || format!("zła taśma „{spec}” (oczekiwano S:PLIK, S = A–H lub 0–7)");
-    let (s, f) = spec.split_once(':').ok_or_else(bad)?;
+/// Taśma stacji: komplet szpul w plikach (`-t S:N:PLIK` albo `S:PLIK`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TapeSpec {
+    station: usize,
+    /// Największy numer szpuli `N` (0–99), jak `BLOK(N)`: szpule 0..=N, czyli N+1 szpul;
+    /// `None` = jedna szpula w pliku `file` bez numeru w nazwie.
+    reels: Option<usize>,
+    file: String,
+}
+
+impl TapeSpec {
+    fn reel_count(&self) -> usize {
+        self.reels.map_or(1, |n| n + 1)
+    }
+
+    /// Plik szpuli o numerze `i` (0..=N) [docs/interpreter.md §4.5].
+    fn reel_path(&self, i: usize) -> String {
+        match self.reels {
+            None => self.file.clone(),
+            Some(_) => numbered_name(&self.file, i),
+        }
+    }
+
+    /// Tekst w formacie `-t` (do ładunku pliku wykonywalnego), stacja jako cyfra.
+    fn to_text(&self) -> String {
+        match self.reels {
+            None => format!("{}:{}", self.station, self.file),
+            Some(n) => format!("{}:{n}:{}", self.station, self.file),
+        }
+    }
+}
+
+/// Numer szpuli przed ostatnim rozszerzeniem nazwy pliku: `a.xxx` → `a.2.xxx`, `a` → `a.2`.
+/// Kropka w katalogu ani początkowa kropka nazwy nie jest rozszerzeniem.
+fn numbered_name(file: &str, n: usize) -> String {
+    let name_start = file.rfind(['/', '\\']).map_or(0, |i| i + 1);
+    match file[name_start..].rfind('.').filter(|&d| d > 0) {
+        Some(d) => {
+            let at = name_start + d;
+            format!("{}.{n}{}", &file[..at], &file[at..])
+        }
+        None => format!("{file}.{n}"),
+    }
+}
+
+/// `N:PLIK` albo `PLIK` (część po stacji; także wartość `tasma_x=` w ini).
+fn parse_kit(rest: &str, whole: &str) -> Result<(Option<usize>, String), String> {
+    // Ścieżka z literą dysku Windows (`C:\x`, `C:/x`) to plik, a nie `N:PLIK`.
+    let drive = |n: &str, f: &str| {
+        n.len() == 1 && n.as_bytes()[0].is_ascii_alphabetic() && f.starts_with(['\\', '/'])
+    };
+    let (reels, file) = match rest.split_once(':') {
+        Some((n, f)) if !drive(n, f) => {
+            let v = n
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|v| *v <= 99)
+                .ok_or_else(|| format!("zła liczba szpul „{n}” w „{whole}” (oczekiwano 0–99)"))?;
+            (Some(v), f)
+        }
+        _ => (None, rest),
+    };
+    if file.is_empty() {
+        return Err(format!("brak pliku w „{whole}”"));
+    }
+    Ok((reels, file.to_string()))
+}
+
+/// `S:PLIK` albo `S:N:PLIK`, S = `A`–`H` (TMA–TMH) albo `0`–`7` [docs/interpreter.md §4.5].
+fn parse_tape(spec: &str) -> Result<TapeSpec, String> {
+    let bad = || format!("zła taśma „{spec}” (oczekiwano S:PLIK lub S:N:PLIK, S = A–H lub 0–7)");
+    let (s, rest) = spec.split_once(':').ok_or_else(bad)?;
     let station = match s.trim().to_uppercase().as_bytes() {
         [c @ b'A'..=b'H'] => usize::from(c - b'A'),
         [c @ b'0'..=b'7'] => usize::from(c - b'0'),
         _ => return Err(bad()),
     };
-    if f.is_empty() {
-        return Err(bad());
-    }
-    Ok((station, f.to_string()))
+    let (reels, file) = parse_kit(rest, spec)?;
+    Ok(TapeSpec {
+        station,
+        reels,
+        file,
+    })
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -152,8 +223,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
 struct Settings {
     keys: String,
     drum: Option<String>,
-    /// Stacja → plik taśmy (`-t`, `tasma_a=`…`tasma_h=` w pliku konfiguracji).
-    tapes: Vec<(usize, String)>,
+    /// Komplety szpul stacji (`-t`, `tasma_a=`…`tasma_h=` w pliku konfiguracji).
+    tapes: Vec<TapeSpec>,
     postmortem: bool,
 }
 
@@ -171,7 +242,13 @@ fn load_settings(machine: Option<&str>) -> Result<Settings, String> {
     let mut tapes = Vec::new();
     for (i, c) in ('a'..='h').enumerate() {
         if let Some(f) = config.get(&format!("tasma_{c}")).filter(|f| !f.is_empty()) {
-            tapes.push((i, f.to_string()));
+            let (reels, file) =
+                parse_kit(f, &format!("tasma_{c}={f}")).map_err(|m| format!("{path}: {m}"))?;
+            tapes.push(TapeSpec {
+                station: i,
+                reels,
+                file,
+            });
         }
     }
     Ok(Settings {
@@ -249,9 +326,9 @@ fn main() -> ExitCode {
 /// Dodaje taśmy z opcji `-t`; opcja zastępuje wpis `tasma_x=` tej samej stacji.
 fn add_tapes(settings: &mut Settings, specs: &[String]) -> Result<(), String> {
     for t in specs {
-        let (st, f) = parse_tape(t)?;
-        settings.tapes.retain(|(s, _)| *s != st);
-        settings.tapes.push((st, f));
+        let spec = parse_tape(t)?;
+        settings.tapes.retain(|s| s.station != spec.station);
+        settings.tapes.push(spec);
     }
     Ok(())
 }
@@ -278,11 +355,7 @@ fn make_bundle(args: &Args) -> Result<(), String> {
         data: args.data.as_deref().map(read).transpose()?,
         keys: settings.keys,
         drum: settings.drum.unwrap_or_default(),
-        tapes: settings
-            .tapes
-            .iter()
-            .map(|(st, f)| format!("{st}:{f}"))
-            .collect(),
+        tapes: settings.tapes.iter().map(TapeSpec::to_text).collect(),
         postmortem: settings.postmortem || args.postmortem,
     };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -310,7 +383,7 @@ fn make_bundle(args: &Args) -> Result<(), String> {
 }
 
 /// Uruchomienie osadzonego programu. Argumenty (§8.3) nadpisują ustawienia domyślne:
-/// `-d PLIK` (dane zamiast osadzonych), `-b N[:PLIK]`, `-t S:PLIK`, `--postmortem`.
+/// `-d PLIK` (dane zamiast osadzonych), `-b N[:PLIK]`, `-t S[:N]:PLIK`, `--postmortem`.
 fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
     let mut settings = Settings {
         keys: p.keys,
@@ -344,7 +417,7 @@ fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
             "--postmortem" => settings.postmortem = true,
             _ => {
                 eprintln!(
-                    "sako: nieznany argument {a}; dozwolone: -d PLIK, -b N[:PLIK], -t S:PLIK, --postmortem"
+                    "sako: nieznany argument {a}; dozwolone: -d PLIK, -b N[:PLIK], -t S[:N]:PLIK, --postmortem"
                 );
                 return ExitCode::from(2);
             }
@@ -400,17 +473,21 @@ fn execute(
             }
         }
     }
-    for (st, f) in &settings.tapes {
-        // Nieistniejący lub pusty plik = pusta taśma (nowa szpula) [§4.5].
-        let tape = match std::fs::read(f).map(|b| Tape::from_bytes(&b)) {
-            Ok(Ok(t)) => t,
-            Ok(Err(m)) => {
-                eprintln!("sako: {f}: {m}");
-                return ExitCode::from(2);
-            }
-            Err(_) => Tape::default(),
-        };
-        interp.set_tape(*st, tape);
+    for t in &settings.tapes {
+        // Nieistniejący lub pusty plik = pusta szpula [§4.5].
+        let mut reels = Vec::new();
+        for i in 0..t.reel_count() {
+            let f = t.reel_path(i);
+            reels.push(match std::fs::read(&f).map(|b| Tape::from_bytes(&b)) {
+                Ok(Ok(t)) => t,
+                Ok(Err(m)) => {
+                    eprintln!("sako: {f}: {m}");
+                    return ExitCode::from(2);
+                }
+                Err(_) => Tape::default(),
+            });
+        }
+        interp.set_reels(t.station, reels);
     }
     interp.set_postmortem(settings.postmortem);
 
@@ -455,14 +532,11 @@ fn execute(
             return ExitCode::from(2);
         }
     }
-    // Taśmy: na końcu zapis bieżącej szpuli; zdjęte `ZMIEN` szpule idą do PLIK.1, PLIK.2…
-    for (st, f) in &settings.tapes {
-        let reels = interp.retired_reels(*st).iter().enumerate();
-        let files = reels
-            .map(|(i, t)| (format!("{f}.{}", i + 1), t))
-            .chain([(f.clone(), interp.tape(*st))]);
-        for (path, t) in files {
-            if let Err(e) = std::fs::write(&path, t.to_bytes()) {
+    // Taśmy: na końcu zapis wszystkich szpul kompletu, każdej do jej pliku.
+    for t in &settings.tapes {
+        for (i, reel) in interp.reels(t.station).into_iter().enumerate() {
+            let path = t.reel_path(i);
+            if let Err(e) = std::fs::write(&path, reel.to_bytes()) {
                 eprintln!("sako: {path}: {e}");
                 return ExitCode::from(2);
             }
@@ -510,16 +584,57 @@ mod tests {
         assert!(parse_args(&a(&["-k", "p.sako"])).is_err());
     }
 
-    // docs/interpreter.md §4.5: `k` = 1024, `N:PLIK` = bęben trwały.
+    // docs/interpreter.md §4.5: `S:PLIK` (jedna szpula) i `S:N:PLIK` (szpule 0..=N).
     #[test]
     fn tape_spec() {
-        assert_eq!(parse_tape("A:t.bin"), Ok((0, "t.bin".to_string())));
-        assert_eq!(parse_tape("h:x"), Ok((7, "x".to_string())));
-        assert_eq!(parse_tape("3:x"), Ok((3, "x".to_string())));
+        let t = |st, reels, f: &str| {
+            Ok(TapeSpec {
+                station: st,
+                reels,
+                file: f.to_string(),
+            })
+        };
+        assert_eq!(parse_tape("A:t.bin"), t(0, None, "t.bin"));
+        assert_eq!(parse_tape("h:x"), t(7, None, "x"));
+        assert_eq!(parse_tape("3:x"), t(3, None, "x"));
+        assert_eq!(parse_tape("A:C:\\t.bin"), t(0, None, "C:\\t.bin"));
+        assert_eq!(parse_tape("A:2:C:/t.bin"), t(0, Some(2), "C:/t.bin"));
+        assert_eq!(parse_tape("A:3:t.bin"), t(0, Some(3), "t.bin"));
+        assert_eq!(parse_tape("A:0:t.bin"), t(0, Some(0), "t.bin"));
+        assert_eq!(parse_tape("B:99:x"), t(1, Some(99), "x"));
         assert!(parse_tape("I:x").is_err() && parse_tape("8:x").is_err());
         assert!(parse_tape("A").is_err() && parse_tape("A:").is_err());
-        let r = parse_args(&a(&["-t", "B:b.bin", "p.sako"])).unwrap();
-        assert_eq!(r.tapes, ["B:b.bin"]);
+        for bad in ["A:-1:x", "A:100:x", "A:abc:x", "A::x", "A:3:"] {
+            assert!(parse_tape(bad).is_err(), "{bad}");
+        }
+        let r = parse_args(&a(&["-t", "B:2:b.bin", "p.sako"])).unwrap();
+        assert_eq!(r.tapes, ["B:2:b.bin"]);
+        assert!(parse_args(&a(&["-t", "B:100:b.bin", "p.sako"])).is_err());
+        let spec = parse_tape("C:3:x.y").unwrap();
+        assert_eq!(parse_tape(&spec.to_text()), Ok(spec));
+    }
+
+    #[test]
+    fn reel_file_names() {
+        assert_eq!(numbered_name("plik_a.xxx", 3), "plik_a.3.xxx");
+        assert_eq!(numbered_name("a.tar.gz", 2), "a.tar.2.gz");
+        assert_eq!(numbered_name("plik", 1), "plik.1");
+        assert_eq!(numbered_name("kat.d/plik", 2), "kat.d/plik.2");
+        assert_eq!(numbered_name("kat.d/plik.bin", 2), "kat.d/plik.2.bin");
+        assert_eq!(numbered_name(".ukryty", 2), ".ukryty.2");
+        let one = parse_tape("A:plik.xxx").unwrap();
+        assert_eq!((one.reel_count(), one.reel_path(0)), (1, "plik.xxx".into()));
+        let set = parse_tape("A:3:plik.xxx").unwrap();
+        assert_eq!(
+            (set.reel_count(), set.reel_path(0)),
+            (4, "plik.0.xxx".into())
+        );
+        assert_eq!(set.reel_path(3), "plik.3.xxx");
+        let zero = parse_tape("A:0:plik.xxx").unwrap();
+        assert_eq!(
+            (zero.reel_count(), zero.reel_path(0)),
+            (1, "plik.0.xxx".into())
+        );
     }
 
     #[test]

@@ -120,6 +120,34 @@ fn bundle_embeds_tape_paths_as_defaults() {
         "",
     );
     assert!(ok && t2.exists());
+    // Liczba szpul jest wbudowana: `-t A:1:PLIK` daje PLIK.0 i PLIK.1; `-t` przy starcie nadpisuje.
+    let base = dir.join("kit.bin");
+    let reels: Vec<_> = (0..2).map(|i| dir.join(format!("kit.{i}.bin"))).collect();
+    for r in &reels {
+        let _ = std::fs::remove_file(r);
+    }
+    let out2 = dir.join("prog_kit");
+    let (_, ok) = run(
+        Command::new(SAKO)
+            .arg("-z")
+            .arg(&out2)
+            .arg("-t")
+            .arg(format!("B:1:{}", base.display()))
+            .arg(&src),
+        "",
+    );
+    assert!(ok);
+    let (_, ok) = run(&mut Command::new(&out2), "");
+    assert!(ok && reels.iter().all(|r| r.exists()));
+    let one = dir.join("kit_one.bin");
+    let _ = std::fs::remove_file(&one);
+    let (_, ok) = run(
+        Command::new(&out2)
+            .arg("-t")
+            .arg(format!("B:{}", one.display())),
+        "",
+    );
+    assert!(ok && one.exists());
     // -k jest zarezerwowane.
     let (_, ok) = run(Command::new(SAKO).arg("-k").arg(&src), "");
     assert!(!ok);

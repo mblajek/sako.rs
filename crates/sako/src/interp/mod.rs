@@ -482,10 +482,13 @@ pub struct Interp<'p> {
     cur: usize,
     /// Bęben: słowa 24-bitowe, trwa między rozdziałami i wykonaniami [09 §1].
     drum: Vec<u32>,
-    /// Taśmy magnetyczne stacji 0–7, zdjęte szpule i kolejki szpul do `ZMIEN` [09 §2].
+    /// Taśmy magnetyczne stacji 0–7: założona (bieżąca) szpula każdej stacji [09 §2].
     tapes: Vec<Tape>,
-    retired: Vec<Vec<Tape>>,
-    reel_queue: Vec<std::collections::VecDeque<Tape>>,
+    /// Komplet szpul stacji: `spare[s]` ma tyle miejsc, ile szpul; miejsce bieżącej
+    /// (`reel_cur[s]`) jest puste, bo szpula leży w `tapes[s]`. Pusty wektor = stacja bez
+    /// kompletu (praca w pamięci: `ZMIEN` zakłada pustą szpulę).
+    spare: Vec<Vec<Tape>>,
+    reel_cur: Vec<usize>,
     /// `URUCHAMIANIE`: które zdania warunkowe są tłumaczone [10 §2.3].
     conditional: Conditional,
     /// Liczba wykonań programu (`PROGRAM` w `PROBLEM`) [10 §1.1].
@@ -641,8 +644,8 @@ impl<'p> Interp<'p> {
             cur: 0,
             drum: vec![0; DEFAULT_DRUM_WORDS],
             tapes: vec![Tape::default(); 8],
-            retired: vec![Vec::new(); 8],
-            reel_queue: vec![Default::default(); 8],
+            spare: vec![Vec::new(); 8],
+            reel_cur: vec![0; 8],
             conditional: header_conditional(prog)?,
             programs: header_programs(prog),
             postmortem: false,

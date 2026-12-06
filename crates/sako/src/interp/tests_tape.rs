@@ -118,8 +118,38 @@ fn t11_zmien_message_and_reel_swap() {
     let (it, out) = run_it(src);
     assert_eq!(out, "ZMIEN SZPULE NA 1 - 00\n");
     assert!(it.tape(0).blocks.is_empty());
-    assert_eq!(it.retired_reels(0).len(), 1);
-    assert_eq!(it.retired_reels(0)[0].blocks.len(), 2);
+    assert_eq!(it.reels(0).len(), 1);
+}
+
+#[test]
+fn zmien_cycles_reels() {
+    // ZMIEN: 1 → 2 → 3 → 1; każda szpula zachowuje zawartość, głowica na początku.
+    let src = "CALKOWITE : A,B\nOTWORZ 0 : AAAA\nZAMKNIJ (S) 0\nZMIEN 0\nOTWORZ 0 : BBBB\n\
+        ZAMKNIJ (S) 0\nZMIEN 0\nZMIEN 0\nA = BTM(0)\nZNAJDZ 0 : AAAA\nB = CHR(0)\nKONIEC";
+    let p = prog(src);
+    let mut it = Interp::new(p).unwrap();
+    it.set_reels(0, vec![Tape::default(), Tape::default(), Tape::default()]);
+    it.run(&mut StringInput::new(""), &mut String::new())
+        .unwrap();
+    // 3 × ZMIEN z kompletu 3: znów szpula 1 (z AAAA)
+    assert_eq!(
+        (it.current_reel(0), it.int_var("A"), it.int_var("B")),
+        (0, Some(0), Some(0))
+    );
+    let r = it.reels(0);
+    assert_eq!(r.len(), 3);
+    assert_eq!(r[1].blocks.len(), 2);
+    assert!(r[2].blocks.is_empty());
+}
+
+#[test]
+fn zmien_single_reel_remounts_same() {
+    let p = prog("OTWORZ 0 : AAAA\nZAMKNIJ (S) 0\nZMIEN 0\nKONIEC");
+    let mut it = Interp::new(p).unwrap();
+    it.set_tape(0, Tape::default());
+    it.run(&mut StringInput::new(""), &mut String::new())
+        .unwrap();
+    assert_eq!((it.current_reel(0), it.tape(0).blocks.len()), (0, 2));
 }
 
 #[test]

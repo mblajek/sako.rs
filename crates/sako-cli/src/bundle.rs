@@ -9,7 +9,8 @@
 //! `flagi: u8` (bit 0 = są dane, bit 1 = POST MORTEM), potem pola, każde jako
 //! `u32 długość + bajty UTF-8`: program, dane (tylko gdy bit 0), klucze (tekst jak `klucze=`
 //! w `sako.ini`, może być pusty), bęben (tekst jak `-b`, pusty = brak), potem taśmy
-//! (pole tekstowe: wiersze `S:PLIK` jak w `-t`, pusty = brak). Bęben i taśmy to więc ustawienia
+//! (pole tekstowe: wiersze `S:N:PLIK` albo `S:PLIK` jak w `-t`, czyli z numerem ostatniej szpuli kompletu;
+//! pusty = brak). Bęben i taśmy to więc ustawienia
 //! domyślne (rozmiar i ścieżki plików), nie zawartość plików.
 
 use std::io::{Read, Seek, SeekFrom};
@@ -25,7 +26,7 @@ pub struct Payload {
     pub data: Option<String>,
     pub keys: String,
     pub drum: String,
-    /// Taśmy jako teksty `S:PLIK` (jak `-t`).
+    /// Taśmy jako teksty `S:N:PLIK` / `S:PLIK` (jak `-t`; `N` = największy numer szpuli, szpule 0..=N).
     pub tapes: Vec<String>,
     pub postmortem: bool,
 }
@@ -163,7 +164,7 @@ mod tests {
             data: Some("1 2 3\n".into()),
             keys: "1,5".into(),
             drum: "2k:b.bin".into(),
-            tapes: vec!["A:a.bin".into(), "3:t.bin".into()],
+            tapes: vec!["A:3:a.bin".into(), "3:t.bin".into()],
             postmortem: true,
         }
     }

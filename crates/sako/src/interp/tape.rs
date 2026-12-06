@@ -1,4 +1,4 @@
-//! Taśmy magnetyczne: `OTWORZ`, `ZAPISZ`, `ZAMKNIJ`, `ZNAJDZ`, `POSUN`, `POBIERZ`, `ZMIEN`
+//! Taśmy magnetyczne (stacja = komplet szpul, `ZMIEN` przełącza cyklicznie): `OTWORZ`, `ZAPISZ`, `ZAMKNIJ`, `ZNAJDZ`, `POSUN`, `POBIERZ`, `ZMIEN`
 //! oraz funkcje `CHR` i `BTM` (docs/sako/09 §2, G 157–173, 307, 389–390).
 //!
 //! Model [09 hints pkt 5–9]: każda ze stacji 0–7 to lista logicznych bloków TM ([`TapeBlock`])
@@ -276,29 +276,58 @@ impl Tape {
 }
 
 impl Interp<'_> {
-    /// Ustawia taśmę stacji `station` (0..=7), np. z pliku; głowica na początku.
-    pub fn set_tape(&mut self, station: usize, mut tape: Tape) {
-        if station < STATIONS {
-            tape.head = 0;
-            self.tapes[station] = tape;
+    /// Ustawia komplet szpul stacji `station` (0..=7), np. wczytanych z plików; zakłada szpulę 1
+    /// (indeks 0), głowice na początku. Pusty komplet = stacja bez kompletu (praca w pamięci).
+    pub fn set_reels(&mut self, station: usize, reels: Vec<Tape>) {
+        if station >= STATIONS {
+            return;
+        }
+        let mut reels: Vec<Tape> = reels
+            .into_iter()
+            .map(|mut t| {
+                t.head = 0;
+                t
+            })
+            .collect();
+        self.reel_cur[station] = 0;
+        if reels.is_empty() {
+            self.spare[station] = Vec::new();
+            self.tapes[station] = Tape::default();
+        } else {
+            self.tapes[station] = std::mem::take(&mut reels[0]);
+            self.spare[station] = reels;
         }
     }
 
-    /// Taśma stacji po wykonaniu programu (np. do zapisu w pliku).
+    /// Komplet jednej szpuli na stacji (skrót do [`Interp::set_reels`]).
+    pub fn set_tape(&mut self, station: usize, tape: Tape) {
+        self.set_reels(station, vec![tape]);
+    }
+
+    /// Szpula założona na stacji (bieżąca), np. do zapisu w pliku.
     pub fn tape(&self, station: usize) -> &Tape {
         &self.tapes[station]
     }
 
-    /// Szpule zdjęte zdaniem `ZMIEN` ze stacji, w kolejności zdjęcia.
-    pub fn retired_reels(&self, station: usize) -> &[Tape] {
-        &self.retired[station]
+    /// Wszystkie szpule kompletu stacji w kolejności 1…N (bez kompletu: sama bieżąca).
+    pub fn reels(&self, station: usize) -> Vec<&Tape> {
+        if self.spare[station].is_empty() {
+            return vec![&self.tapes[station]];
+        }
+        (0..self.spare[station].len())
+            .map(|i| {
+                if i == self.reel_cur[station] {
+                    &self.tapes[station]
+                } else {
+                    &self.spare[station][i]
+                }
+            })
+            .collect()
     }
 
-    /// Kolejka szpul zakładanych kolejnymi `ZMIEN` na stacji (bez kolejki zakłada się pustą).
-    pub fn queue_reel(&mut self, station: usize, tape: Tape) {
-        if station < STATIONS {
-            self.reel_queue[station].push_back(tape);
-        }
+    /// Indeks (od 0) szpuli założonej na stacji.
+    pub fn current_reel(&self, station: usize) -> usize {
+        self.reel_cur[station]
     }
 
     fn station(&mut self, io: &mut Io<'_>, e: &Expr, line: u32) -> Result<usize, RunError> {
@@ -569,8 +598,9 @@ impl Interp<'_> {
         self.tape_signal(a, code, line)
     }
 
-    /// `ZMIEN a`: komunikat `ZMIEN SZPULE NA c - dd`; szpula schodzi na listę zdjętych, zakłada się
-    /// następną z kolejki albo pustą [G 172–173].
+    /// `ZMIEN a`: komunikat `ZMIEN SZPULE NA c - dd`; zakłada następną szpulę kompletu
+    /// cyklicznie 1 → 2 → … → N → 1 (przy N = 1 ponownie tę samą); stacja bez kompletu dostaje
+    /// pustą szpulę [G 172–173].
     // PO 7.3: wiązanie stacji z kanałem i modułem; przyjmujemy kanał 1, moduł = numer stacji.
     pub(super) fn exec_zmien(
         &mut self,
@@ -580,9 +610,18 @@ impl Interp<'_> {
     ) -> Result<(), RunError> {
         let a = self.station(io, station, line)?;
         io.out.put_str(&format!("ZMIEN SZPULE NA 1 - {a:02}\n"));
-        let next = self.reel_queue[a].pop_front().unwrap_or_default();
-        let old = std::mem::replace(&mut self.tapes[a], next);
-        self.retired[a].push(old);
+        let n = self.spare[a].len();
+        if n == 0 {
+            self.tapes[a] = Tape::default();
+        } else {
+            let cur = self.reel_cur[a];
+            let next = (cur + 1) % n;
+            let old = std::mem::take(&mut self.tapes[a]);
+            self.spare[a][cur] = old;
+            self.tapes[a] = std::mem::take(&mut self.spare[a][next]);
+            self.reel_cur[a] = next;
+        }
+        self.tapes[a].head = 0;
         self.tapes[a].chr = 0;
         Ok(())
     }
