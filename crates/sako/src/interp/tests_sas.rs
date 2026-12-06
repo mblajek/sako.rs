@@ -552,3 +552,97 @@ fn bad_sas_text_is_translation_error() {
     let e = err("JEZYK SAS\n  ----------\nJEZYK SAKO\nKONIEC");
     assert_eq!(e.translator_code, Some(14));
 }
+
+// --- Poprawki z przeglądu review4 (work/review4/*.sako) ---
+
+#[test]
+fn review4_1_simple_result_zeroed_in_insert_is_set() {
+    // r5.sako: `PZA R` przy A = 0 daje wartość równą początkowej, a wynik ma być ustawiony.
+    let src = "\
+CALKOWITE : S
+S = 99
+(S) = P(21)
+DRUKUJ (3) : S
+LINIA
+STOP NASTEPNY
+PODPROGRAM: (R) = P(X)
+CALKOWITE : R, X
+JEZYK SAS : R,X
+  PZA R
+JEZYK SAKO
+WROC
+KONIEC";
+    assert_eq!(out(src).trim(), "0");
+}
+
+#[test]
+fn review4_2_insert_ending_at_32768_exits() {
+    // e2.sako: 856 + 31912 = 32768; wyjście przez LR = 0 (15 bitów).
+    let src = "\
+JEZYK SAS
+  SKO L2
+  REZE 31910
+L2) NNR
+JEZYK SAKO
+TEKST :
+DONE
+STOP NASTEPNY
+KONIEC";
+    assert!(out(src).contains("DONE"));
+}
+
+#[test]
+fn review4_2_variables_beyond_address_space_are_error_21() {
+    // e1.sako: zmienna dostaje adres >= 32768; błąd translacji 21 już w planie.
+    let src = "\
+CALKOWITE : S
+S = 1
+JEZYK SAS : S
+  UMA S
+  DOA S
+  PZA S
+  SKO KONI
+  REZE 31908
+KONI)
+JEZYK SAKO
+DRUKUJ (4) : S
+LINIA
+STOP NASTEPNY
+KONIEC";
+    let e = Interp::new(Box::leak(Box::new(
+        crate::parser::parse_program(src).unwrap(),
+    )))
+    .err()
+    .expect("błąd");
+    assert_eq!(e.translator_code, Some(21), "{e}");
+}
+
+#[test]
+fn review4_3_jezyk_sako_inside_comment_does_not_end_insert() {
+    // c1.sako
+    let src = "\
+JEZYK SAS
+/* komentarz
+JEZYK SAKO jest nizej
+*/
+  SKO KONI
+KONI)
+JEZYK SAKO
+TEKST :
+OK
+STOP NASTEPNY
+KONIEC";
+    assert!(out(src).contains("OK"));
+}
+
+#[test]
+fn review4_4_jump_to_undefined_so_words_is_error() {
+    for target in [0, 3, 12, 15, 32, 33] {
+        let src = format!("JEZYK SAS\n  SKO {target}\nJEZYK SAKO\nSTOP NASTEPNY\nKONIEC");
+        let e = err(&src);
+        assert!(
+            e.message.contains("wejście do systemu operacyjnego"),
+            "SKO {target}: {e}"
+        );
+    }
+}

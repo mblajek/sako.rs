@@ -288,6 +288,7 @@ Linki: `02#4`, `02#5`, `12#7`. `[sprzeczność]` G vs W2. Decyzja: G (`=` `:` NL
 Linki: `13#4`, `13#11`, `13#10`. Decyzja: wstawka wykonywana w kolejności jak zdanie; kodowanie wg `zam-41/rozkazy.md`.
 
 **10.2. Maska `=7777` w `SIN` (G 356); `JEZYK SAS` — rozszerza czy zastępuje listę; P06–P31 we wstawce** — P3
+Skutek uboczny listy kumulatywnej (przy `SAS_LIST_CUMULATIVE`): etykieta o nazwie zmiennej z listy dowolnej wcześniejszej wstawki daje błąd 14 także we wstawce odległej od tamtej (`work/review4/c3.sako`).
 Linki: `13#3`, `13#5–7`. Rozstrzygnięcie: obraz G 356.
 
 **10.3. Brak: Część III „Biblioteka” — lista argumentów makrorozkazów numerycznych** — P3 (czytane tylko dla pełnej biblioteki). Link: `13#8`.

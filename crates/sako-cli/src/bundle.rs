@@ -10,7 +10,7 @@
 //! `u32 długość + bajty UTF-8`: program, dane (tylko gdy bit 0), klucze (tekst jak `klucze=`
 //! w `sako.ini`, może być pusty), bęben (tekst jak `-b`, pusty = brak), potem taśmy
 //! (pole tekstowe: wiersze `S:N:PLIK` albo `S:PLIK` jak w `-t`, czyli z numerem ostatniej szpuli kompletu;
-//! pusty = brak), potem czas czekania (tylko gdy bit 2; tekst jak `--czekaj`) i limit (tylko gdy bit 3; tekst jak `--limit`, np. `S:2,K:20k`; stary tekst liczbowy = kroki). Bęben i taśmy to więc ustawienia
+//! pusty = brak), potem czas czekania (tylko gdy bit 2; tekst jak `--czekaj`) i limit (tylko gdy bit 3; tekst jak `--limit`, np. `S:2,K:20k`). Bęben i taśmy to więc ustawienia
 //! domyślne (rozmiar i ścieżki plików), nie zawartość plików.
 
 use std::io::{Read, Seek, SeekFrom};
@@ -31,7 +31,7 @@ pub struct Payload {
     pub postmortem: bool,
     /// Domyślny czas czekania na zajęte pliki w sekundach (tekst jak `--czekaj`); `None` = bez limitu.
     pub wait: Option<String>,
-    /// Limit (tekst jak `--limit`; goła liczba = kroki, `0` = bez limitu); `None` = domyślny.
+    /// Limit (tekst jak `--limit`; bez gołej liczby); `None` = domyślny.
     pub limit: Option<String>,
 }
 

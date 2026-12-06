@@ -598,9 +598,19 @@ impl Source {
         self.take_raw_until(|sig| sig.first() == Some(&'*'))
     }
 
-    /// Wiersze dosłowne do wiersza `JEZYK SAKO` włącznie (wstawka SAS, 13).
+    /// Wiersze dosłowne do wiersza `JEZYK SAKO` włącznie (wstawka SAS, 13). Koniec wstawki wyznacza
+    /// ten sam automat co `sas::lex::split` (`JEZYK SAKO` w komentarzu `/* … */` go nie kończy).
     pub fn take_raw_until_jezyk_sako(&mut self) -> (Vec<RawLine>, bool) {
-        self.take_raw_until(|sig| sig.iter().collect::<String>().starts_with("JEZYKSAKO"))
+        let mut sc = crate::sas::lex::Scanner::new();
+        let mut out = Vec::new();
+        while let Some(l) = self.next_raw() {
+            let done = sc.feed(&l);
+            out.push(l);
+            if done {
+                return (out, true);
+            }
+        }
+        (out, false)
     }
 
     fn take_raw_until(&mut self, stop: impl Fn(&[char]) -> bool) -> (Vec<RawLine>, bool) {

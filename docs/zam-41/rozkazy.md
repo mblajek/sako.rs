@@ -346,7 +346,7 @@ W MNZ b) i DZZ b) wynik to `+0` znormalizowane (u=+0, w=−255). Dla DOZ/ODZ wyn
 
 ### 5.4. NOR, OKZ i normalizacja
 
-- **NOR** (48/49): a) `a=m=0`: `A_0:=M_0, LR+1`. b) `a≠0` lub `m≠0`: znajdź `rob`: `2^rob ≤ |am| < 2^(rob+1)`; `am:=am·2^(46−rob), A_0:=M_0, b:=b+(45−rob), N:=N∨B', LR+2`; jeśli `b=0` to `B_0:=1` (znak −0). Rozkaz normalizuje am (47 bitów) i **koryguje wykładnik w B** o liczbę przesunięć; używany po konwersji liczb całkowitych na zmiennoprzecinkowe [KO 78] `[pewne]` (a) i b) różnią się LR+1/LR+2 — przeskok następnego rozkazu po normalizacji).
+- **NOR** (48/49): a) `a=m=0`: `A_0:=M_0, LR+1`. b) `a≠0` lub `m≠0`: znajdź `rob`: `2^rob ≤ |am| < 2^(rob+1)`; `am:=am·2^(46−rob), A_0:=M_0, b:=b+(45−rob), N:=N∨B', LR+2`; jeśli `b=0` to `B_0:=1` (znak −0). Rozkaz normalizuje am (47 bitów) i **koryguje wykładnik w B** o liczbę przesunięć; używany po konwersji liczb całkowitych na zmiennoprzecinkowe [KO 78] `[pewne]` (a) i b) różnią się LR+1/LR+2 — przeskok następnego rozkazu po normalizacji). (uwaga: druk podaje `46−rob`, emulator przesuwa o `45−rob`; zob. §10 pkt 15)
 - **OKZ** (48/51): `M_1-16:=M_1-16+1; A_1-23:=A_1-23+m'; LR+1`; jeśli `a=0` → `A_0:=M_0`; jeśli `A'=1` → `A_1:=1, A_2-23:=0, M_1-15:=0, b:=b+1` (jeśli `b=0` to `B_0:=0`) [KO 80] `[pewne]`.
 - **WBM / WMB** (§3.1) przenoszą wykładnik między B i M.
 
@@ -456,3 +456,4 @@ Wniosek: lista G to **rozkazy legalne KO + PLA + OWW** (dla użytkownika wstawek
 13. **Wstawki SAS (G)**: czy translator dopuszcza PLA/OWW tylko z odpowiednim F, nie wiadomo.
 14. **ODM**: KO pisze `a:=a−m'`, a DOM `a:=a+m'`. Jeśli `m'` to przeniesienie ze znakiem wyniku `m−pao(x)`, arytmetycznie poprawne jest `a:=a+m'` w obu rozkazach. Emulator (`zam41/cpu.rs`) dodaje `m'` w obu `[wniosek]`; dosłowne `a−m'` miałoby sens tylko przy `m'` jako pożyczce.
 15. **NOR**: przy `am` o 46 bitach modułu (A_1–23, M_1–23) normalizacja z `2^rob ≤ |am| < 2^(rob+1)` wymaga przesunięcia o `45−rob`, czyli tyle, ile korekta `b:=b+(45−rob)`; druk podaje `am·2^(46−rob)`. Emulator przesuwa o `45−rob` `[wniosek: literówka druku]`. Kierunek korekty B (`+`, choć przesunięcie w lewo zmniejsza wykładnik) wzięty dosłownie.
+16. **SUB**: opis KO 85 („skocz i umieść w B: `B:=PAO(2), LR:=x`”) czyta B ze słowa 2, a §7.1 mówi tylko „2: używa SUB”. Nazwa i parowanie z `SLR` (ślad w słowie 1) sugerują, że `SUB` mógłby zapisywać ślad powrotu (tu w B lub w słowie 2), a nie ładować B ze słowa 2; wtedy nie dałoby się wywołać podprogramu z powrotem przez B. Emulator (`zam41/cpu.rs`) realizuje wzór dosłownie `[wniosek]`. Do sprawdzenia w KO 85 i w druku rysunku.

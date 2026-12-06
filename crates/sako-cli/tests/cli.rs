@@ -1,4 +1,4 @@
-//! Testy end-to-end CLI: błędy miękkie, dane (UTF-8, BOM), limity (`--kroki`, `-b`), `-z` i `sako.ini`.
+//! Testy end-to-end CLI: błędy miękkie, dane (UTF-8, BOM), limity (`--limit`, `-b`), `-z` i `sako.ini`.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -93,11 +93,11 @@ fn step_limit_option_ini_and_bundle() {
     let d = dir("steps");
     std::fs::write(d.join("loop.sako"), "1) SKOCZ DO 1\nKONIEC\n").unwrap();
     let p = d.join("loop.sako");
-    let (_, err, code) = run(Command::new(SAKO).args(["--kroki", "1000"]).arg(&p), b"");
+    let (_, err, code) = run(Command::new(SAKO).args(["--limit", "K:1000"]).arg(&p), b"");
     assert_eq!(code, 1);
     assert!(err.contains("limit 1000 kroków"), "{err}");
-    // `kroki=` w sako.ini
-    std::fs::write(d.join("m.ini"), "kroki = 500\n").unwrap();
+    // `limit=` w sako.ini
+    std::fs::write(d.join("m.ini"), "limit = K:500\n").unwrap();
     let (_, err, code) = run(
         Command::new(SAKO).arg("-m").arg(d.join("m.ini")).arg(&p),
         b"",
@@ -109,7 +109,7 @@ fn step_limit_option_ini_and_bundle() {
         Command::new(SAKO)
             .arg("-m")
             .arg(d.join("m.ini"))
-            .args(["--kroki", "700"])
+            .args(["--limit", "K:700"])
             .arg(&p),
         b"",
     );
@@ -120,7 +120,7 @@ fn step_limit_option_ini_and_bundle() {
         Command::new(SAKO)
             .arg("-z")
             .arg(&exe)
-            .args(["--kroki", "300"])
+            .args(["--limit", "K:300"])
             .arg(&p),
         b"",
     );
@@ -128,10 +128,10 @@ fn step_limit_option_ini_and_bundle() {
     let (_, err, code) = run(&mut Command::new(&exe), b"");
     assert_eq!(code, 1);
     assert!(err.contains("limit 300 kroków"), "{err}");
-    let (_, err, _) = run(Command::new(&exe).args(["--kroki", "400"]), b"");
+    let (_, err, _) = run(Command::new(&exe).args(["--limit", "K:400"]), b"");
     assert!(err.contains("limit 400 kroków"), "{err}");
-    // zła wartość
-    let (_, _, code) = run(Command::new(SAKO).args(["--kroki", "x"]).arg(&p), b"");
+    // usunięty alias `--kroki` i stary klucz `kroki=`
+    let (_, _, code) = run(Command::new(SAKO).args(["--kroki", "5"]).arg(&p), b"");
     assert_eq!(code, 2);
 }
 
@@ -257,4 +257,74 @@ fn ini_bom_hash_unknown_key_and_bad_postmortem() {
     );
     assert_eq!(code, 2);
     assert!(err.contains("postmortem"), "{err}");
+}
+
+/// Review IR 1: `SUM` zagnieżdżone liczy kroki, więc `K:` i `S:` je zatrzymują.
+#[test]
+fn limits_stop_nested_sum() {
+    let d = dir("sum");
+    let p = d.join("t06.sako");
+    std::fs::write(
+        &p,
+        "CALKOWITE : I,J,S\nS=SUM(I,8000000,SUM(J,8000000,J))\nDRUKUJ (4) : S\nLINIA\nSTOP NASTEPNY\nKONIEC\n",
+    )
+    .unwrap();
+    let (_, err, code) = run(Command::new(SAKO).args(["--limit", "K:1000"]).arg(&p), b"");
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("limit 1000 kroków"), "{err}");
+    let t = std::time::Instant::now();
+    let (_, err, code) = run(Command::new(SAKO).args(["--limit", "S:0.5"]).arg(&p), b"");
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("przekroczono limit czasu"), "{err}");
+    assert!(t.elapsed().as_secs_f64() < 20.0);
+}
+
+/// Review IR 2: czekanie na wejście nie wlicza się do limitu czasu.
+#[test]
+fn time_limit_ignores_waiting_for_input() {
+    let d = dir("wait_input");
+    let p = d.join("t07.sako");
+    std::fs::write(
+        &p,
+        "CALKOWITE : I,N,S\nCZYTAJ : N\nS=0\n*) S=S+1\nPOWTORZ : I=1(1)N\nDRUKUJ (6) : S\nLINIA\nSTOP NASTEPNY\nKONIEC\n",
+    )
+    .unwrap();
+    let mut child = Command::new(SAKO)
+        .args(["--limit", "S:1"])
+        .arg(&p)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut si = child.stdin.take().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    si.write_all(b"200000\n").unwrap();
+    drop(si);
+    let o = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(0), "{err}");
+}
+
+/// Review IR 4: `limit=5` w ini i `K:3m` / powtórzony rodzaj.
+#[test]
+fn limit_syntax_in_ini_is_strict() {
+    let d = dir("limit_strict");
+    let p = d.join("p.sako");
+    std::fs::write(&p, "KONIEC\n").unwrap();
+    for (ini, ok) in [
+        ("limit = 5\n", false),
+        ("limit = K:3m\n", true),
+        ("limit = S:1,S:2\n", false),
+    ] {
+        std::fs::write(d.join("m.ini"), ini).unwrap();
+        let (_, err, code) = run(
+            Command::new(SAKO).arg("-m").arg(d.join("m.ini")).arg(&p),
+            b"",
+        );
+        assert_eq!(code == 0, ok, "{ini}: {err}");
+        if !ok {
+            assert!(err.contains("zły limit"), "{err}");
+        }
+    }
 }

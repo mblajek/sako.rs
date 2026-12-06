@@ -4,3 +4,6 @@
 
 pub mod cpu;
 pub mod opcodes;
+
+/// Liczba adresów rozkazu: adres ma 15 bitów [ARCH §3.1].
+pub const ADDR_LIMIT: usize = 1 << 15;

@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Limit czasu sprawdzamy co 1024 kroki (tani zegar, a zdanie może być kosztowne).
+const ABORT_CHECK_MASK: u64 = 0x3FF;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Entry {
     /// Kolejne zdanie lub `NASTEPNY`: wszystkie wskaźniki zasięgu.
@@ -86,7 +89,7 @@ impl<'p> Interp<'p> {
             });
         }
         // Limit czasu: gospodarz sprawdzany rzadko, koszt pomijalny.
-        if self.steps & 0xFFFF == 0 {
+        if self.steps & ABORT_CHECK_MASK == 0 {
             if let Some(check) = &self.abort {
                 if let Some(message) = (check.0)() {
                     return Err(RunError {

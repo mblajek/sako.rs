@@ -56,7 +56,7 @@ sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S]
 | `-t`, `--tasma S[:N]:PLIK` | Stacja taśmowa S (`A`–`H` lub `0`–`7`) z kompletem szpul (opcję można powtarzać). `N` (0–99) jak w `BLOK(N)`: szpule o numerach 0…N, więc `-t A:3:plik_a.xxx` to 4 szpule w `plik_a.0.xxx` … `plik_a.3.xxx` (numer przed ostatnim rozszerzeniem; bez rozszerzenia `plik.0`…). Na starcie wczytywane są istniejące pliki (brak = pusta szpula) i zakładana szpula 0. `ZMIEN` przełącza cyklicznie 0 → 1 → … → N → 0. `-t S:PLIK` bez liczby to jedna szpula w `PLIK` (bez numeru). Błędne `N` to błąd wywołania (kod 2). Blokady i zapis: akapit o współbieżności niżej. Format: docs/interpreter.md §4.5. |
 | `-b`, `--beben N:PLIK` | Bęben trwały: na starcie wczytany z pliku, na końcu zapisany (słowa 24-bitowe po 3 bajty, big-endian). Brak pliku oznacza bęben pusty. Plik jest blokowany na czas działania. |
 | `--czekaj S` | Czekanie najwyżej S sekund (może być ułamek) na plik bębna lub szpuli zajęty przez inny proces; `0` = bez czekania. Domyślnie czeka bez limitu. Przekroczenie przy starcie: „plik zajęty: …”, kod 2; przy `ZMIEN`: błąd wykonania (kod 1). |
-| `--limit S:N`, `--limit K:N` | Limit czasu (`S:2` = 2 s, ułamki dozwolone, `S:0.5`) albo kroków (`K:20k` = 20 000; przyrostki `k` = ×1000, `M` = ×1 000 000). Opcję można podać dwa razy (czas i kroki naraz); kończy ten limit, który padnie pierwszy. `0` = bez tego limitu. Domyślnie `S:60`, bez limitu kroków. Po przekroczeniu błąd wykonania (kod 1; w POST MORTEM przyczyna 513). Także `limit=` w `sako.ini`; wbudowywane w plik `-z`. Stare `--kroki N` działa jak `--limit K:N`. |
+| `--limit S:N`, `--limit K:N` | Limit czasu (`S:2` = 2 s, ułamki dozwolone, `S:0.5`) albo kroków (`K:20k` = 20 000; przyrostki `k` = ×1000, `M` = ×1 000 000). Opcję można podać dwa razy (czas i kroki naraz), każdy rodzaj najwyżej raz; kończy ten limit, który padnie pierwszy. `0` = bez tego limitu; goła liczba (`--limit 5`) jest błędem. Czas pracy programu nie obejmuje oczekiwania na wejście ani na blokady plików (`--czekaj`). Domyślnie `S:60`, bez limitu kroków. Po przekroczeniu błąd wykonania (kod 1; w POST MORTEM przyczyna 513). Także `limit=` w `sako.ini`; wbudowywane w plik `-z`. |
 | `--postmortem` | Po zakończeniu wypisuje wartości zmiennych programu głównego (bloki do 15 elementów). |
 | `-m`, `--maszyna PLIK` | Plik konfiguracji maszyny. Bez tej opcji używany jest `sako.ini` z bieżącego katalogu, jeśli istnieje. |
 | `-z`, `--zbuduj PLIK` | Zamiast uruchomić program, buduje samodzielny plik wykonywalny (niżej). Planowane: `-k`, `--kompiluj` (to samo, ale z kodem maszynowym ZAM-41 zamiast interpretera). |
@@ -70,7 +70,7 @@ beben = 40k          ; jak -b (opcja wiersza poleceń ma pierwszeństwo)
 tasma_a = 3:tasma.bin  ; jak -t A:3:tasma.bin, też samo PLIK (klucze tasma_a … tasma_h)
 czekaj = 5           ; jak --czekaj (sekundy; opcja ma pierwszeństwo)
 postmortem = tak     ; tak/1/true/yes/on = jak --postmortem, nie/0/false/no/off = wyłączony; inna wartość to błąd
-limit = S:2,K:20k   ; jak --limit (kilka wartości po przecinku; stary klucz kroki= też działa)
+limit = S:2,K:20k   ; jak --limit (kilka wartości po przecinku)
 klucze = 1,5,7       ; włączone klucze pulpitu (numery 0-23) dla GDY KLUCZ
 ```
 
@@ -92,7 +92,7 @@ Współbieżność (kilka procesów naraz, np. CGI, na tych samych plikach): dos
 | Kod | Znaczenie |
 |---|---|
 | 0 | program zakończony |
-| 1 | błąd programu (błędy miękkie, np. `BC`, `XZ`, nie zmieniają kodu 0; są wypisywane na stderr po zakończeniu jako 64 gwiazdki, kod i wiersz): składnia, błąd translacji, błąd wykonania, przekroczony limit kroków |
+| 1 | błąd programu (błędy miękkie, np. `BC`, `XZ`, nie zmieniają kodu 0; są wypisywane na stderr po zakończeniu jako 64 gwiazdki, kod i wiersz): składnia, błąd translacji, błąd wykonania, przekroczony limit kroków lub czasu |
 | 2 | błąd wywołania lub pliku (zła opcja, brak pliku, zły plik `sako.ini`, plik zajęty po `--czekaj`, błąd zapisu) |
 | 3 | program używa czegoś, czego interpreter nie obsługuje (np. `SDY` we wstawce SAS) |
 

@@ -25,6 +25,10 @@ use std::process::ExitCode;
 /// umie tylko „koniec danych”. Taki błąd to błąd wywołania (kod 2), a nie cichy koniec danych.
 type InputError = std::rc::Rc<std::cell::RefCell<Option<String>>>;
 
+/// Czas spędzony w oczekiwaniu (odczyt wejścia, blokady plików), odejmowany od limitu czasu
+/// `S:` [docs/interpreter.md §4.5]: limit mierzy pracę programu, nie czekanie.
+type Pause = std::rc::Rc<std::cell::Cell<std::time::Duration>>;
+
 /// Wejście z dowolnego `BufRead` (stdin, plik). BOM UTF-8 na początku danych jest usuwany
 /// [docs/interpreter.md §4.1].
 struct ReaderInput<R: BufRead> {
@@ -32,11 +36,13 @@ struct ReaderInput<R: BufRead> {
     first: bool,
     error: InputError,
     name: String,
+    pause: Pause,
 }
 
 impl<R: BufRead> ReaderInput<R> {
-    fn new(reader: R, name: &str, error: InputError) -> Self {
+    fn new(reader: R, name: &str, error: InputError, pause: Pause) -> Self {
         ReaderInput {
+            pause,
             reader,
             first: true,
             error,
@@ -51,7 +57,10 @@ impl<R: BufRead> Input for ReaderInput<R> {
             return None;
         }
         let mut b = Vec::new();
-        match self.reader.read_until(b'\n', &mut b) {
+        let started = std::time::Instant::now();
+        let read = self.reader.read_until(b'\n', &mut b);
+        self.pause.set(self.pause.get() + started.elapsed());
+        match read {
             Ok(0) => None,
             Ok(_) => {
                 if std::mem::take(&mut self.first) {
@@ -282,8 +291,9 @@ impl Limits {
     }
 }
 
-/// Składnia `--limit`: `S:sekundy` (ułamki dozwolone) albo `K:kroki` (przyrostki `k` = ×1000,
-/// `M` = ×1 000 000); kilka wartości po przecinku; `0` = bez tego limitu.
+/// Składnia `--limit`: `S:sekundy` (ułamki dozwolone) albo `K:kroki` (przyrostki `k`/`K` = ×1000,
+/// `m`/`M` = ×1 000 000); oba rodzaje po przecinku, każdy najwyżej raz; `0` = bez tego limitu.
+/// Goła liczba to błąd (nie wiadomo, czy to sekundy, czy kroki).
 fn parse_limit(v: &str) -> Result<Limits, String> {
     let bad = |why: &str| {
         format!(
@@ -293,10 +303,19 @@ fn parse_limit(v: &str) -> Result<Limits, String> {
     let mut l = Limits::default();
     for part in v.split(',') {
         let part = part.trim();
-        let (kind, val) = part.split_once(':').ok_or_else(|| bad("brak S: lub K:"))?;
+        let Some((kind, val)) = part.split_once(':') else {
+            return Err(bad(if part.parse::<f64>().is_ok() {
+                "goła liczba nie wskazuje rodzaju: S:sekundy albo K:kroki, bez limitu to S:0 / K:0"
+            } else {
+                "brak S: lub K:"
+            }));
+        };
         let val = val.trim().replace('_', "");
         match kind.trim().to_uppercase().as_str() {
             "S" => {
+                if l.secs.is_some() {
+                    return Err(bad("S: podano dwa razy"));
+                }
                 let s: f64 = val.parse().map_err(|_| bad("zła liczba sekund"))?;
                 if !s.is_finite() || s < 0.0 {
                     return Err(bad("sekundy muszą być liczbą nieujemną"));
@@ -304,9 +323,12 @@ fn parse_limit(v: &str) -> Result<Limits, String> {
                 l.secs = Some(s);
             }
             "K" => {
+                if l.steps.is_some() {
+                    return Err(bad("K: podano dwa razy"));
+                }
                 let (digits, mult) = match val.chars().last() {
                     Some('k' | 'K') => (&val[..val.len() - 1], 1_000u64),
-                    Some('M') => (&val[..val.len() - 1], 1_000_000),
+                    Some('m' | 'M') => (&val[..val.len() - 1], 1_000_000),
                     _ => (&val[..], 1),
                 };
                 let n: u64 = digits.parse().map_err(|_| bad("zła liczba kroków"))?;
@@ -316,26 +338,6 @@ fn parse_limit(v: &str) -> Result<Limits, String> {
         }
     }
     Ok(l)
-}
-
-/// Stary `--kroki N` / `kroki=` / pole ładunku: sama liczba kroków (`0` = bez limitu).
-fn parse_steps(v: &str) -> Result<Limits, String> {
-    let n = v.trim().replace('_', "").parse::<u64>().map_err(|_| {
-        format!("zły limit kroków „{v}” (oczekiwano liczby całkowitej, 0 = bez limitu)")
-    })?;
-    Ok(Limits {
-        secs: None,
-        steps: Some(n),
-    })
-}
-
-/// Wartość ładunku `-z`: nowa składnia, a goły tekst liczbowy to kroki (zgodność).
-fn parse_limit_or_steps(v: &str) -> Result<Limits, String> {
-    if v.trim().chars().all(|c| c.is_ascii_digit() || c == '_') {
-        parse_steps(v)
-    } else {
-        parse_limit(v)
-    }
 }
 
 /// `tak`/`nie` i warianty; inna wartość to błąd, a nie ciche „nie”.
@@ -372,8 +374,6 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                     it.next().ok_or("brak S:N lub K:N po --limit")?,
                 )?)
             }
-            // Ukryty alias zgodności: `--kroki N` = `--limit K:N`.
-            "--kroki" => limit = limit.or(parse_steps(it.next().ok_or("brak N po --kroki")?)?),
             "--postmortem" => postmortem = true,
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with('-') && s.len() > 1 => return Err(format!("nieznana opcja {s}")),
@@ -404,7 +404,7 @@ struct Settings {
     postmortem: bool,
     /// Czekanie na zajęte pliki (`czekaj=`, `--czekaj`); `None` = bez limitu.
     wait: Option<Wait>,
-    /// Limity (`limit=`, `kroki=`, `--limit`); niepodane = domyślne, `0` = bez limitu.
+    /// Limity (`limit=`, `--limit`); niepodane = domyślne, `0` = bez limitu.
     limit: Limits,
 }
 
@@ -440,7 +440,7 @@ fn load_settings(machine: Option<&str>) -> Result<Settings, String> {
     for (k, _) in &config.values {
         let known = matches!(
             k.as_str(),
-            "klucze" | "beben" | "czekaj" | "postmortem" | "kroki" | "limit"
+            "klucze" | "beben" | "czekaj" | "postmortem" | "limit"
         ) || k
             .strip_prefix("tasma_")
             .is_some_and(|c| matches!(c, "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h"));
@@ -449,9 +449,6 @@ fn load_settings(machine: Option<&str>) -> Result<Settings, String> {
         }
     }
     let mut limit = Limits::default();
-    if let Some(v) = config.get("kroki") {
-        limit = limit.or(parse_steps(v).map_err(|m| format!("{path}: {m}"))?);
-    }
     if let Some(v) = config.get("limit") {
         limit = limit.or(parse_limit(v).map_err(|m| format!("{path}: {m}"))?);
     }
@@ -628,18 +625,34 @@ fn same_file(a: &str, b: &str) -> bool {
 
 /// Uruchomienie osadzonego programu. Argumenty (§8.3) nadpisują ustawienia domyślne:
 /// `-d PLIK` (dane zamiast osadzonych), `-b N[:PLIK]`, `-t S[:N]:PLIK`, `--czekaj S`, `--postmortem`.
-fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
-    let mut settings = Settings {
-        keys: p.keys,
-        drum: Some(p.drum).filter(|d| !d.is_empty()),
-        tapes: p.tapes.iter().filter_map(|t| parse_tape(t).ok()).collect(),
+/// Ustawienia z ładunku pliku wykonywalnego; uszkodzony ładunek to błąd, nie ciche domyślne.
+fn settings_from_payload(p: &bundle::Payload) -> Result<Settings, String> {
+    Ok(Settings {
+        keys: p.keys.clone(),
+        drum: Some(p.drum.clone()).filter(|d| !d.is_empty()),
+        tapes: p
+            .tapes
+            .iter()
+            .map(|t| parse_tape(t))
+            .collect::<Result<_, _>>()?,
         postmortem: p.postmortem,
-        wait: p.wait.as_deref().and_then(|w| parse_wait(w).ok()),
+        wait: p.wait.as_deref().map(parse_wait).transpose()?,
         limit: p
             .limit
             .as_deref()
-            .and_then(|n| parse_limit_or_steps(n).ok())
+            .map(parse_limit)
+            .transpose()?
             .unwrap_or_default(),
+    })
+}
+
+fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
+    let mut settings = match settings_from_payload(&p) {
+        Ok(s) => s,
+        Err(m) => {
+            eprintln!("sako: ładunek pliku jest uszkodzony: {m}");
+            return ExitCode::from(2);
+        }
     };
     let mut tape_specs = Vec::new();
     let mut data_file = None;
@@ -675,13 +688,7 @@ fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--limit" | "--kroki" => match it.next().map(|v| {
-                if a == "--limit" {
-                    parse_limit(v)
-                } else {
-                    parse_steps(v)
-                }
-            }) {
+            "--limit" => match it.next().map(|v| parse_limit(v)) {
                 Some(Ok(l)) => settings.limit = settings.limit.or(l),
                 Some(Err(m)) => {
                     eprintln!("sako: {m}");
@@ -715,8 +722,9 @@ fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
 }
 
 /// Limit czasu mierzony tu, w gospodarzu (rdzeń nie używa `Instant`, bo WASM go nie ma);
-/// licznik rusza przy wywołaniu. `0` = bez limitu, brak = domyślne [`DEFAULT_SECS`].
-fn time_abort(secs: Option<f64>) -> Option<sako::interp::AbortCheck> {
+/// licznik rusza przy wywołaniu, a czas z `pause` (czekanie na wejście i blokady) jest odejmowany.
+/// `0` = bez limitu, brak = domyślne [`DEFAULT_SECS`].
+fn time_abort(secs: Option<f64>, pause: Pause) -> Option<sako::interp::AbortCheck> {
     let secs = secs.unwrap_or(DEFAULT_SECS);
     if secs == 0.0 {
         return None;
@@ -724,7 +732,8 @@ fn time_abort(secs: Option<f64>) -> Option<sako::interp::AbortCheck> {
     let start = std::time::Instant::now();
     let limit = std::time::Duration::try_from_secs_f64(secs).unwrap_or(std::time::Duration::MAX);
     Some(sako::interp::AbortCheck(std::rc::Rc::new(move || {
-        (start.elapsed() >= limit).then(|| format!("przekroczono limit czasu {secs} s"))
+        (start.elapsed().saturating_sub(pause.get()) >= limit)
+            .then(|| format!("przekroczono limit czasu {secs} s"))
     })))
 }
 
@@ -746,6 +755,7 @@ fn execute(
         None => None,
     };
     let wait = settings.wait.unwrap_or(Wait::Forever);
+    let pause = Pause::default();
     // Kolejność blokad stała: bęben, potem stacje A–H (unikanie zakleszczeń) [§4.5].
     // Plik krótszy niż N jest dopełniany zerami; nieistniejący = bęben pusty.
     let mut run = RunSettings {
@@ -753,7 +763,6 @@ fn execute(
             None | Some(0) => u64::MAX,
             Some(n) => n,
         }),
-        abort: time_abort(settings.limit.secs),
         postmortem: settings.postmortem,
         // Czołówka `KLUCZE` ma pierwszeństwo przed plikiem konfiguracji (§4.5).
         keys: settings.keys.clone(),
@@ -778,10 +787,16 @@ fn execute(
             }
         }
     }
+    // Zegar limitu czasu rusza dopiero po założeniu bębna (oczekiwanie na blokadę się nie liczy).
+    run.abort = time_abort(settings.limit.secs, pause.clone());
     let reels: Option<Box<dyn sako::interp::ReelStore>> = if settings.tapes.is_empty() {
         None
     } else {
-        Some(Box::new(files::FileReelStore::new(&settings.tapes, wait)))
+        Some(Box::new(files::FileReelStore::new(
+            &settings.tapes,
+            wait,
+            pause.clone(),
+        )))
     };
 
     let input_error: InputError = Default::default();
@@ -795,12 +810,14 @@ fn execute(
                 std::io::BufReader::new(f),
                 p,
                 input_error.clone(),
+                pause.clone(),
             ))
         } else {
             Box::new(ReaderInput::new(
                 std::io::BufReader::new(std::io::stdin()),
                 "stdin",
                 input_error.clone(),
+                pause.clone(),
             ))
         })
     };
@@ -1022,11 +1039,35 @@ mod limit_tests {
     }
 
     #[test]
-    fn legacy_steps_and_text_roundtrip() {
-        assert_eq!(parse_limit_or_steps("1000"), Ok(lim(None, Some(1000))));
+    fn limit_syntax_strict() {
+        // K:3m jak K:3M; goła liczba i powtórzony rodzaj to jasny błąd
+        assert_eq!(parse_limit("K:3m"), Ok(lim(None, Some(3_000_000))));
+        for bad in ["5", "0", "S:1,S:2", "K:1,K:2k"] {
+            let e = parse_limit(bad).unwrap_err();
+            assert!(e.contains("zły limit"), "{bad}: {e}");
+        }
+        assert!(parse_limit("5").unwrap_err().contains("goła liczba"));
+        assert!(parse_limit("K:1,K:2").unwrap_err().contains("dwa razy"));
+    }
+
+    #[test]
+    fn bad_payload_limit_is_error() {
+        let mut p = bundle::Payload {
+            limit: Some("1000".into()),
+            ..Default::default()
+        };
+        assert!(settings_from_payload(&p).is_err());
+        p.limit = Some("S:2,K:20k".into());
+        assert!(settings_from_payload(&p).is_ok());
+        p.wait = Some("x".into());
+        assert!(settings_from_payload(&p).is_err());
+    }
+
+    #[test]
+    fn limit_text_roundtrip() {
         let l = lim(Some(2.5), Some(20_000));
         assert_eq!(l.to_text().as_deref(), Some("S:2.5,K:20000"));
-        assert_eq!(parse_limit_or_steps("S:2.5,K:20000"), Ok(l));
+        assert_eq!(parse_limit("S:2.5,K:20000"), Ok(l));
         assert_eq!(Limits::default().to_text(), None);
     }
 }

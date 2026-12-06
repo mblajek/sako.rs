@@ -5,7 +5,7 @@
 //! Każde [`Expr`] ma numer ([`Expr::id`]); [`CodeTable::exprs`] ma pod nim jego operacje.
 //! Wyrażenie należy do jednej jednostki, więc sloty i numery z kompilacji są ważne w kontekście
 //! tej jednostki, w którym wyrażenie jest wykonywane. Kolejność obliczeń i błędy są takie same
-//! jak przy chodzeniu po `Item` w czasie wykonania (jedna semantyka, [`Interp::run`]).
+//! jak w kolejności RPN [`Item`] (jedna semantyka; wykonuje je `Interp::eval`).
 
 use super::units::{FuncRef, Syms};
 use super::*;

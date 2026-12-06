@@ -132,10 +132,11 @@ pub struct FileReelStore {
     kits: Vec<Option<crate::TapeSpec>>,
     held: Vec<Option<Mounted>>,
     wait: Wait,
+    pause: crate::Pause,
 }
 
 impl FileReelStore {
-    pub fn new(specs: &[crate::TapeSpec], wait: Wait) -> Self {
+    pub fn new(specs: &[crate::TapeSpec], wait: Wait, pause: crate::Pause) -> Self {
         let mut kits = vec![None; 8];
         for s in specs {
             kits[s.station] = Some(s.clone());
@@ -144,6 +145,7 @@ impl FileReelStore {
             kits,
             held: (0..8).map(|_| None).collect(),
             wait,
+            pause,
         }
     }
 }
@@ -162,7 +164,11 @@ impl ReelStore for FileReelStore {
             .as_ref()
             .ok_or("stacja bez kompletu")?
             .reel_path(index);
-        let (lock, bytes) = open_locked(&path, self.wait)?;
+        // Oczekiwanie na blokadę nie liczy się do limitu czasu programu.
+        let started = Instant::now();
+        let locked = open_locked(&path, self.wait);
+        self.pause.set(self.pause.get() + started.elapsed());
+        let (lock, bytes) = locked?;
         let tape = Tape::from_bytes(&bytes).map_err(|m| format!("{path}: {m}"))?;
         self.held[station] = Some(Mounted {
             lock,

@@ -26,6 +26,18 @@ pub(super) fn parse_powtorz(rest: &[Token], with_od: bool, eof: (u32, u32)) -> R
     };
     let start = match c.kind() {
         Some(Tok::Name) => Expr::single(Item::Var(name_of(c.bump().unwrap()))),
+        // Stała całkowita poza ±8 388 607: błąd translacji 4, jak w wyrażeniach [03 §11.1 T3, G 23, 378].
+        Some(Tok::Number(NumKind::Int))
+            if !super::super::int_literal_fits(&c.peek().unwrap().text) =>
+        {
+            let t = c.bump().unwrap();
+            return Err(ParseError::Translator {
+                code: 4,
+                line: t.line,
+                col: t.col,
+                message: format!("stała całkowita „{}” poza zakresem ±8388607", t.text),
+            });
+        }
         Some(Tok::Number(k)) if k != NumKind::Dotted => {
             let t = c.bump().unwrap();
             Expr::single(Item::Num(Number {

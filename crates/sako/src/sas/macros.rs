@@ -67,7 +67,11 @@ impl Macro {
     /// Słowo znacznika: `OWW` z numerem makra (1…7) w parametrze. Emulator zatrzymuje je jako
     /// `Stop::Illegal`, a gospodarz je rozpoznaje [wniosek, PO 10.9].
     pub fn marker(self) -> u32 {
-        let id = Macro::ALL.iter().position(|m| *m == self).unwrap_or(0) as u32 + 1;
+        let id = Macro::ALL
+            .iter()
+            .position(|m| *m == self)
+            .expect("makro z ALL") as u32
+            + 1;
         opcodes::by_name("OWW").expect("OWW").word | id
     }
 

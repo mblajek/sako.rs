@@ -10,7 +10,6 @@
 //! wyrażenia), dlatego wejście i wyjście są przekazywane jawnie jako [`Io`].
 
 use super::*;
-use std::rc::Rc;
 
 /// Maksymalna liczba rozdziałów programu: błąd translacji 89 [G 381, JL 83].
 pub const MAX_CHAPTERS: usize = 50;

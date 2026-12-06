@@ -5,7 +5,7 @@
 //! Błędy mają numery translatora z G Dodatek G [G 378–380].
 
 mod addr;
-mod lex;
+pub(crate) mod lex;
 mod macros;
 mod number;
 
@@ -55,7 +55,7 @@ const BIT_B: u32 = 1 << 22;
 /// Bit adresowania pośredniego (2^21) [ARCH §3.1].
 const BIT_IND: u32 = 1 << 21;
 /// Adres rozkazu ma 15 bitów [ARCH §3.1].
-const ADDR_LIMIT: i64 = 1 << 15;
+const ADDR_LIMIT: i64 = crate::zam41::ADDR_LIMIT as i64;
 /// Największa liczba w słowie (2^23 − 1) [G 340, 346].
 pub(crate) const MAX_WORD: i64 = (1 << 23) - 1;
 /// Górna granica `REZE n`. [wniosek] G nie podaje limitu; więcej niż pamięć adresowalna

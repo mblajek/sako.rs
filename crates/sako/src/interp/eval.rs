@@ -2,7 +2,6 @@
 
 use super::*;
 
-/// Jak sterowanie wchodzi na zdanie: decyduje, które inicjalizacje zasięgów `POWTORZ` się wykonują.
 impl<'p> Interp<'p> {
     /// Wynik działania ułamkowego: błąd `ZN`/`ZP`/`ZZ` kończy program [03 §7.2].
     pub(super) fn flt(
@@ -252,6 +251,8 @@ impl<'p> Interp<'p> {
         let op = if sp.product { BinOp::Mul } else { BinOp::Add };
         let mut acc: Option<Value> = None;
         for i in (0..=n).rev() {
+            // Każda iteracja to krok: `K:` i `S:` zatrzymują też zagnieżdżone `SUM`/`ILN`.
+            self.count_step(line)?;
             let iv = Value::Int(Int24::from_i64(i64::from(i)).0);
             match sp.var {
                 VarRef::Slot(s) => self.ctx.vars[s as usize] = Some(iv),

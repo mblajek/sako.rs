@@ -14,7 +14,7 @@ pub const INDIRECT_LEVELS: u32 = 6;
 const SIGN: u32 = 1 << 23;
 const MAG: u32 = SIGN - 1;
 const WORD: u32 = 0xFF_FFFF;
-const LR_MASK: u32 = 0x7FFF;
+const LR_MASK: u32 = (crate::zam41::ADDR_LIMIT - 1) as u32;
 const AD_MASK: u32 = 0x3_FFFF;
 
 /// Powód zatrzymania (decyzję podejmuje gospodarz).

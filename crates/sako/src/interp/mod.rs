@@ -177,7 +177,7 @@ pub fn parse_key_list(text: &str) -> Result<Vec<u8>, String> {
 pub const DEFAULT_MAX_STEPS: u64 = 50_000_000;
 
 /// Zewnętrzne przerwanie programu (limit czasu): wywołanie zwrotne gospodarza, sprawdzane co
-/// 2^16 kroków. Zwraca `Some(komunikat)`, gdy program ma się zakończyć przyczyną 513 [10 §3.4].
+/// 1024 kroki. Zwraca `Some(komunikat)`, gdy program ma się zakończyć przyczyną 513 [10 §3.4].
 /// Rdzeń nie mierzy czasu sam (`Instant` nie działa w `wasm32-unknown-unknown`).
 #[derive(Clone)]
 pub struct AbortCheck(pub Rc<dyn Fn() -> Option<String>>);
@@ -223,7 +223,7 @@ pub struct Interp<'p> {
     /// Komunikaty dla konsoli operatora (osobno od wydruku programu).
     console_log: String,
     max_steps: u64,
-    /// Przerwanie z zewnątrz (limit czasu), sprawdzane co 2^16 kroków.
+    /// Przerwanie z zewnątrz (limit czasu), sprawdzane co 1024 kroki.
     abort: Option<AbortCheck>,
     /// Rejestr kluczy: bit `n` = klucz `n` w stanie 1 [G 105].
     keys: u32,

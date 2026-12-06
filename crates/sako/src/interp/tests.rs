@@ -1369,3 +1369,40 @@ fn static_analysis_error_carries_translator_code() {
     let pe = crate::parser::parse_program("A = 99999999").unwrap_err();
     assert_eq!(RunError::from(pe).translator_code, Some(4));
 }
+
+// --- review5 (work/review5/t04.sako, t06.sako) ---
+
+#[test]
+fn review5_1_nested_sum_counts_steps() {
+    // t06b: `SUM` zagnieżdżone liczy iteracje jako kroki, więc limit kroków je zatrzymuje.
+    let src = "CALKOWITE : I,J,S\nS=SUM(I,3000,SUM(J,3000,J))\nDRUKUJ (4) : S\nLINIA\nSTOP NASTEPNY\nKONIEC\n";
+    let prog = crate::parser::parse_program(src).unwrap();
+    let mut it = Interp::new(&prog).unwrap();
+    it.set_max_steps(10_000);
+    let mut o = String::new();
+    let e = it.run(&mut StringInput::new(""), &mut o).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::StepLimit, "{e}");
+}
+
+#[test]
+fn review5_1_abort_check_stops_sum() {
+    let src = "CALKOWITE : I,S\nS=SUM(I,8000000,I)\nSTOP NASTEPNY\nKONIEC\n";
+    let prog = crate::parser::parse_program(src).unwrap();
+    let mut it = Interp::new(&prog).unwrap();
+    it.set_abort_check(Some(AbortCheck(Rc::new(|| Some("przerwano".to_string())))));
+    let mut o = String::new();
+    let e = it.run(&mut StringInput::new(""), &mut o).unwrap_err();
+    assert_eq!(e.message, "przerwano");
+}
+
+#[test]
+fn review5_3_powtorz_start_constant_out_of_range_is_error_4() {
+    let src = "CALKOWITE : I,N\nN=8388607\n*) DRUKUJ (4) : I\nPOWTORZ : I=99999999(1)N\nKONIEC\n";
+    match crate::parser::parse_program(src) {
+        Err(crate::parser::ParseError::Translator { code, .. }) => assert_eq!(code, 4),
+        other => panic!(
+            "oczekiwano błędu translacji 4, jest {:?}",
+            other.map(|_| ())
+        ),
+    }
+}

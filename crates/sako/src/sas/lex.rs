@@ -16,30 +16,44 @@ fn insignificant(c: char) -> bool {
         || kw6::from_char(c).is_some_and(|k| kw6::class(k) == CharClass::Insignificant)
 }
 
-/// Dzieli wiersze na instrukcje. Separatory: `,`, koniec wiersza, komentarz `/* … */`
-/// (także wielowierszowy); wiersz zaczynający się od `:` to komentarz SAKO, nie separator.
-/// Przecinki w `'…'` i w nawiasach makrorozkazu nie dzielą; lista w nawiasach jest
-/// przenoszona końcowym `-` [13 §2.10]. Analiza kończy się na wierszu `JEZYK SAKO`.
-pub(crate) fn split(lines: &[RawLine]) -> Result<Vec<Stmt>, SasError> {
-    let mut out: Vec<Stmt> = Vec::new();
-    let mut cur = String::new();
-    let mut cur_line = 0u32;
-    let mut depth = 0u32;
-    let mut in_comment = false;
-    let mut in_text = false;
-    let mut comment_line = 0u32;
+/// Stan podziału wiersza po wierszu. Jedyna definicja końca wstawki: tym automatem posługują się
+/// `split` i `Source::take_raw_until_jezyk_sako` [13 §2.1–2.2], więc `JEZYK SAKO` w komentarzu
+/// wielowierszowym ani wewnątrz instrukcji nie kończy wstawki.
+pub(crate) struct Scanner {
+    out: Vec<Stmt>,
+    cur: String,
+    cur_line: u32,
+    depth: u32,
+    in_comment: bool,
+    in_text: bool,
+    comment_line: u32,
+}
 
-    fn flush(out: &mut Vec<Stmt>, cur: &mut String, line: u32) {
-        if !cur.is_empty() {
-            out.push(Stmt {
-                line,
-                text: std::mem::take(cur),
+impl Scanner {
+    pub(crate) fn new() -> Self {
+        Scanner {
+            out: Vec::new(),
+            cur: String::new(),
+            cur_line: 0,
+            depth: 0,
+            in_comment: false,
+            in_text: false,
+            comment_line: 0,
+        }
+    }
+
+    fn flush(&mut self) {
+        if !self.cur.is_empty() {
+            self.out.push(Stmt {
+                line: self.cur_line,
+                text: std::mem::take(&mut self.cur),
             });
         }
     }
 
-    for l in lines {
-        if !in_comment && depth == 0 && cur.is_empty() {
+    /// Przetwarza wiersz; `true` = to wiersz `JEZYK SAKO` kończący wstawkę (nie jest przetwarzany).
+    pub(crate) fn feed(&mut self, l: &RawLine) -> bool {
+        if !self.in_comment && self.depth == 0 && self.cur.is_empty() {
             let sig: String = l
                 .text
                 .chars()
@@ -47,40 +61,40 @@ pub(crate) fn split(lines: &[RawLine]) -> Result<Vec<Stmt>, SasError> {
                 .map(|c| c.to_ascii_uppercase())
                 .collect();
             if sig.starts_with(':') {
-                continue;
+                return false;
             }
             if sig.starts_with("JEZYKSAKO") {
-                return Ok(out);
+                return true;
             }
         }
         let c: Vec<char> = l.text.chars().collect();
         let mut i = 0;
         while i < c.len() {
             let ch = c[i];
-            if in_comment {
+            if self.in_comment {
                 if ch == '*' && c.get(i + 1) == Some(&'/') {
-                    in_comment = false;
+                    self.in_comment = false;
                     i += 1;
                 }
                 i += 1;
                 continue;
             }
-            if in_text {
+            if self.in_text {
                 if !insignificant(ch) {
-                    cur.push(ch.to_ascii_uppercase());
+                    self.cur.push(ch.to_ascii_uppercase());
                     if ch == '\'' {
-                        in_text = false;
+                        self.in_text = false;
                     }
                 }
                 i += 1;
                 continue;
             }
             if ch == '/' && c.get(i + 1) == Some(&'*') {
-                if depth == 0 {
-                    flush(&mut out, &mut cur, cur_line);
+                if self.depth == 0 {
+                    self.flush();
                 }
-                in_comment = true;
-                comment_line = l.no;
+                self.in_comment = true;
+                self.comment_line = l.no;
                 i += 2;
                 continue;
             }
@@ -88,44 +102,63 @@ pub(crate) fn split(lines: &[RawLine]) -> Result<Vec<Stmt>, SasError> {
                 i += 1;
                 continue;
             }
-            if ch == ',' && depth == 0 {
-                flush(&mut out, &mut cur, cur_line);
+            if ch == ',' && self.depth == 0 {
+                self.flush();
                 i += 1;
                 continue;
             }
-            if cur.is_empty() {
-                cur_line = l.no;
+            if self.cur.is_empty() {
+                self.cur_line = l.no;
             }
             match ch {
-                '\'' => in_text = true,
-                '(' => depth += 1,
-                ')' => depth = depth.saturating_sub(1),
+                '\'' => self.in_text = true,
+                '(' => self.depth += 1,
+                ')' => self.depth = self.depth.saturating_sub(1),
                 _ => {}
             }
-            cur.push(ch.to_ascii_uppercase());
+            self.cur.push(ch.to_ascii_uppercase());
             i += 1;
         }
         // Koniec wiersza. Tekst nie przechodzi do następnego wiersza (błąd 15 przy analizie).
-        in_text = false;
-        if depth > 0 && !in_comment && cur.ends_with('-') {
-            cur.pop();
-            continue;
+        self.in_text = false;
+        if self.depth > 0 && !self.in_comment && self.cur.ends_with('-') {
+            self.cur.pop();
+            return false;
         }
-        if !in_comment {
-            depth = 0;
-            flush(&mut out, &mut cur, cur_line);
+        if !self.in_comment {
+            self.depth = 0;
+            self.flush();
+        }
+        false
+    }
+
+    pub(crate) fn finish(mut self) -> Result<Vec<Stmt>, SasError> {
+        if self.in_comment {
+            // [wniosek] G nie opisuje; niezamknięty komentarz pochłonąłby resztę programu.
+            return Err(SasError::new(
+                14,
+                self.comment_line,
+                "niezamknięty komentarz /* we wstawce",
+            ));
+        }
+        self.flush();
+        Ok(self.out)
+    }
+}
+
+/// Dzieli wiersze na instrukcje. Separatory: `,`, koniec wiersza, komentarz `/* … */`
+/// (także wielowierszowy); wiersz zaczynający się od `:` to komentarz SAKO, nie separator.
+/// Przecinki w `'…'` i w nawiasach makrorozkazu nie dzielą; lista w nawiasach jest
+/// przenoszona końcowym `-` [13 §2.10]. Analiza kończy się na wierszu `JEZYK SAKO`
+/// (poza komentarzem i poza instrukcją, zob. [`Scanner`]).
+pub(crate) fn split(lines: &[RawLine]) -> Result<Vec<Stmt>, SasError> {
+    let mut sc = Scanner::new();
+    for l in lines {
+        if sc.feed(l) {
+            return Ok(sc.out);
         }
     }
-    if in_comment {
-        // [wniosek] G nie opisuje; niezamknięty komentarz pochłonąłby resztę programu.
-        return Err(SasError::new(
-            14,
-            comment_line,
-            "niezamknięty komentarz /* we wstawce",
-        ));
-    }
-    flush(&mut out, &mut cur, cur_line);
-    Ok(out)
+    sc.finish()
 }
 
 /// Odcina etykietę `IDENT)` z początku instrukcji; zwraca klucz (4 znaki) i resztę [G 339].

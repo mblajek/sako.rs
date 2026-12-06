@@ -31,8 +31,7 @@ pub const SYS_WORDS: usize = 856;
 /// LR = `TRAP_RET` [13 §5.1, §5.2; interpreter §3.7].
 pub const TRAP_RET: usize = 35;
 
-/// Największy adres rozkazu (15 bitów) [ARCH §3.1].
-const ADDR_LIMIT: usize = 1 << 15;
+use crate::zam41::ADDR_LIMIT;
 
 /// Miejsce zmiennej prostej wstawki w pamięci maszyny.
 #[derive(Clone)]
@@ -49,6 +48,8 @@ pub(super) struct PlacedInsert {
     slots: Vec<Slot>,
     /// Adres `F'` ramki podprogramu, w którym leży wstawka (`None` = program główny).
     frame: Option<usize>,
+    /// Nazwy formalne użyte we wstawce (uznawane za ustawione po jej wykonaniu).
+    used_formals: Vec<NameKey>,
 }
 
 /// Klucz funkcji, której adresy zastępcze dostaje ramka [13 §5.1, `E'`/`E"`].
@@ -243,6 +244,14 @@ pub(super) fn plan(
             p.vars.push((n, VarRes::Slot(addr), int));
         }
     }
+    // Zmienne proste muszą się mieścić w 15 bitach adresu rozkazu (błąd 21 już tu, nie przy asemblacji).
+    if next > ADDR_LIMIT {
+        return Err(translator_error(
+            0,
+            21,
+            "kody i zmienne wstawek SAS wykraczają poza 32768 słów (adres rozkazu ma 15 bitów)",
+        ));
+    }
     // Ramki podprogramów z wstawkami: `F'`, `SKO`, po 2 słowa na parametr [13 §5.1].
     let mut frames: HashMap<(usize, usize), usize> = HashMap::default();
     for p in &mut items {
@@ -352,6 +361,12 @@ pub(super) fn assemble(
             .assemble(p.base as u32, &|n| addrs.get(n).copied())
             .map_err(|e| sas_error(p.line, e))?;
         let len = words.len();
+        let used_formals = p
+            .vars
+            .iter()
+            .filter(|(_, r, _)| matches!(r, VarRes::Formal(_)))
+            .map(|(n, _, _)| NameKey::from_text(n))
+            .collect();
         for (a, m) in p.insert.macro_sites(p.base as u32) {
             macros.insert(a as usize, m);
         }
@@ -363,6 +378,7 @@ pub(super) fn assemble(
                 len,
                 slots,
                 frame: p.frame,
+                used_formals,
             },
         );
     }
@@ -396,8 +412,13 @@ impl Interp<'_> {
         let Some(ins) = self.sas_inserts.get(&stmt) else {
             return Err(unsupported(line, "wstawka SAS bez układu pamięci"));
         };
-        let (base, end, slots, frame) =
-            (ins.base, ins.base + ins.len, ins.slots.clone(), ins.frame);
+        let (base, end, slots, frame, used) = (
+            ins.base,
+            ins.base + ins.len,
+            ins.slots.clone(),
+            ins.frame,
+            ins.used_formals.clone(),
+        );
         for s in &slots {
             let v = self.ctx.get_var(s.key).unwrap_or(if s.int {
                 Value::Int(Int24::ZERO)
@@ -428,7 +449,9 @@ impl Interp<'_> {
         for c in &cells {
             let v = self.get_cell(c.addr, c.int);
             let words = [self.mem[c.addr], self.mem[c.addr + 1]];
-            if words != c.entry || self.ctx.get_var(c.key).is_some() {
+            // Zapis rozpoznajemy po użyciu nazwy we wstawce, nie po porównaniu słów (zapis zera
+            // równego wartości początkowej też jest zapisem).
+            if words != c.entry || used.contains(&c.key) || self.ctx.get_var(c.key).is_some() {
                 self.ctx.set_var(c.key, v);
             }
         }
@@ -555,18 +578,28 @@ impl Interp<'_> {
         loop {
             self.count_step(line)?;
             let lr = (self.cpu.lr & 0x7FFF) as usize;
-            if lr == end {
+            // Wstawka kończąca się na 32768: LR jest 15-bitowy, więc „za końcem” to 0.
+            if lr == end % ADDR_LIMIT {
                 return Ok(LoopEnd::End);
             }
             match lr {
-                32 => {
-                    let e = self
-                        .cpu
-                        .flt_error
-                        .unwrap_or(FltError::Overflow { negative: false });
+                // Pułapki 32/33 są osiągalne tylko przez wektory 4/5 (błąd FP zapisany w CPU);
+                // skok wprost to wejście do SO jak każde inne.
+                32 if self.cpu.flt_error.is_some() => {
+                    let e = self.cpu.flt_error.expect("błąd FP");
                     return Err(flt_error(e, line));
                 }
-                33 => return Err(flt_error(FltError::DivideByZero, line)),
+                33 if self.cpu.flt_error.is_some() => {
+                    return Err(flt_error(FltError::DivideByZero, line))
+                }
+                // Słowa 0–3 to dane SO (ULR, ślad SLR, SUB, wskaźniki), 12–15 nie mają określonej
+                // zawartości [rozkazy §7.1]: ich wykonanie to błąd, nie `SKO 0`.
+                0..=3 | 12..=15 | 32 | 33 => {
+                    return Err(unsupported(
+                        line,
+                        format!("wejście do systemu operacyjnego (adres {lr})"),
+                    ))
+                }
                 TRAP_RET => return Ok(LoopEnd::Trap),
                 34..=855 => {
                     return Err(unsupported(
