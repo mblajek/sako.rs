@@ -89,6 +89,11 @@ impl Syms {
         self.block_id.get(&key).copied()
     }
 
+    /// Klucz zmiennej prostej o danym slocie (kompilator: nazwy w listingu).
+    pub(super) fn var_key(&self, slot: u32) -> NameKey {
+        self.var_keys[slot as usize]
+    }
+
     pub(super) fn block_key(&self, id: BlockId) -> NameKey {
         self.block_keys[id as usize]
     }

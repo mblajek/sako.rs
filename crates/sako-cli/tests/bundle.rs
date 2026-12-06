@@ -149,8 +149,11 @@ fn bundle_embeds_tape_paths_as_defaults() {
         "",
     );
     assert!(ok && lock_of(&one).exists());
-    // -k jest zarezerwowane.
-    let (_, ok) = run(Command::new(SAKO).arg("-k").arg(&src), "");
+    // `-z` z `-k` (plik wykonywalny z kodem maszynowym) to etap K5: odmowa.
+    let (_, ok) = run(
+        Command::new(SAKO).arg("-k").arg("-z").arg(&out2).arg(&src),
+        "",
+    );
     assert!(!ok);
 }
 

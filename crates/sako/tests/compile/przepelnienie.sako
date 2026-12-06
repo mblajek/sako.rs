@@ -1,0 +1,15 @@
+p:sako,program,zako;
+t:przepelnienie.
+translacja
+rozdzial:0
+calkowite:a,b,c,d
+ a=8388607
+ b=a+a
+ c=-a-a
+ d=a◊2
+ tekst:
+PO 1.2:
+ drukuj(9):b,c,d
+ linia
+ stop 1
+koniec:0

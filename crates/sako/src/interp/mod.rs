@@ -19,6 +19,7 @@ mod error;
 mod eval;
 mod exec;
 mod io_stmts;
+mod k1;
 mod stmt_walk;
 mod typecheck;
 
@@ -37,6 +38,7 @@ mod units;
 
 pub(crate) use format::fmt_int;
 pub use io::{Input, Output, StringInput};
+pub(crate) use k1::{stmt_label, tekst_of, K1Op, K1Tgt, K1View};
 mod dbl;
 mod drum;
 mod system;

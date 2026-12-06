@@ -1,0 +1,20 @@
+p:sako,program,zako;
+t:collatz.
+translacja
+rozdzial:0
+calkowite:n,k
+ n=27
+ k=0
+1) gdy n=1:4,inaczej 2
+2) gdy mod(n,2)=0:3,inaczej 5
+3) n=div(n,2)
+ skocz do 6
+5) n=3◊n+1
+6) k=k+1
+ skocz do 1
+4) tekst:
+KROKI:
+ drukuj(5):k
+ linia
+ stop 1
+koniec:0

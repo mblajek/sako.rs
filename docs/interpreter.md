@@ -306,7 +306,9 @@ sako -m zam.ini kod.sako
 | `--postmortem` | Włącza POST MORTEM po zakończeniu programu (§5.2). |
 | `-t`, `--tasma S[:N]:PLIK` | Stacja taśmowa S (`A`–`H` = stacje 0–7 albo cyfra 0–7) z kompletem szpul w plikach (§3.6); opcję można powtarzać. `N` (0–99) jest największym numerem szpuli, w analogii do `BLOK(N)` (elementy 0…N): szpule 0…N, czyli N+1 plików. Nazwa pliku szpuli `i` = `PLIK` z `i` przed ostatnim rozszerzeniem (`plik_a.xxx` → `plik_a.2.xxx`; bez rozszerzenia `plik.2`; kropka w katalogu ani początkowa kropka nazwy nie jest rozszerzeniem). `-t A:0:PLIK` = jedna szpula w `PLIK.0`. Na starcie wczytuje istniejące pliki (brak lub pusty plik = pusta szpula) i zakłada szpulę 0; zakłada szpulę 0 (blokady dynamiczne, niżej). `ZMIEN` przełącza cyklicznie 0 → 1 → … → N → 0 (dla jednej szpuli zakłada ją ponownie). `-t S:PLIK` bez liczby = jedna szpula w pliku `PLIK` bez numeru. Złe `N` (spoza 0–99, nie liczba) = błąd wywołania (kod 2). |
 | `-m`, `--maszyna PLIK` | Plik konfiguracji maszyny (INI). Domyślnie `sako.ini` w bieżącym katalogu, jeśli istnieje. |
-| `-z`, `--zbuduj PLIK` | Zamiast uruchomić program, buduje samodzielny plik wykonywalny z wbudowanym programem i ustawieniami (§8.3). Zarezerwowane: `-k`, `--kompiluj` (kod maszynowy ZAM-41 zamiast interpretera). |
+| `-k`, `--kompiluj` | Wykonanie przez kompilator SAKO→ZAM-41 (etap K1, [kompilator.md](kompilator.md) §8): ten sam interfejs, ale w środku kod maszynowy na emulatorze procesora zamiast interpretera. Podzbiór języka; zdanie spoza niego daje błąd „nieobsługiwane przez kompilator (K1)” i kod wyjścia 3. `--limit K:N` liczy wtedy rozkazy emulatora. `RunSettings::compiled` w rdzeniu. Bęben, taśmy, `CZYTAJ` i POST MORTEM: jeszcze nie. |
+| `--sas PLIK` | Zapisuje listing SAS skompilowanego programu (składnia `ope adres [+] [*]`, etykiety `X)`, numer wiersza źródła w `/* … */`); włącza `-k`. |
+| `-z`, `--zbuduj PLIK` | Zamiast uruchomić program, buduje samodzielny plik wykonywalny z wbudowanym programem i ustawieniami (§8.3). `-z` razem z `-k` (plik z kodem maszynowym) to etap K5 i na razie kończy się błędem wywołania (kod 2). |
 
 Plik konfiguracji opisuje „maszynę i pulpit operatora”, czyli to, co w oryginale ustawiał system albo operator:
 
@@ -584,7 +586,7 @@ Zależności w rdzeniu: `num` ← `lexer`/`parser` ← `interp`. Moduł `num` ni
 sako -z PLIK [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--limit S:N|K:N] [--postmortem] kod.sako
 ```
 
-Nazwa opcji opisuje wynik (plik wykonywalny), nie mechanizm. Zarezerwowane, niezaimplementowane: `-k`, `--kompiluj`. Ten sam interfejs, ale w środku emulator ZAM-41 ze skompilowanym kodem maszynowym zamiast interpretera (M9). Osobnego podpolecenia nie ma, więc program o nazwie `bundle` nie wymaga `./bundle`.
+Nazwa opcji opisuje wynik (plik wykonywalny), nie mechanizm. `-k`, `--kompiluj` (M9, etap K1) uruchamia kod maszynowy ZAM-41 na emulatorze zamiast interpretera; połączenie `-z` z `-k` (obraz pamięci w ładunku, znacznik `SAKOEXE2`) jest zarezerwowane na etap K5. Osobnego podpolecenia nie ma, więc program o nazwie `bundle` nie wymaga `./bundle`.
 
 - `-z PLIK` zamiast uruchamiać program buduje plik. Pozostałe opcje jak w §4.5; program jest sprawdzany parserem już przy tworzeniu. Plik wynikowy dostaje prawa 0755 na Uniksie.
 - **Wbudowane ustawienia domyślne** (po scaleniu `sako.ini`/`-m` z opcjami, opcje wygrywają): program (tekst); dane z `-d` (**zawartość** pliku); `klucze` (tekst); `postmortem`; `limit` (tekst w składni `--limit`, np. `S:2,K:20k`; uszkodzony tekst to błąd uruchomienia, kod 2); bęben (**tekst `N[:PLIK]`**, czyli rozmiar i ścieżka, nie zawartość pliku bębna); taśmy (**lista `S:N:PLIK` albo `S:PLIK`** z `-t` i `tasma_a`…`tasma_h`: ścieżki i liczba szpul kompletu, nie zawartość). Pliki bębna i taśm są czytane i zapisywane przy każdym uruchomieniu, jak w zwykłym `sako`, a ścieżki względne liczą się od bieżącego katalogu.

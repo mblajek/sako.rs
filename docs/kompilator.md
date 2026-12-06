@@ -1,6 +1,6 @@
 # Kompilator SAKO → ZAM-41: projekt (M9)
 
-Stan: projekt, przed implementacją. Skróty linków jak w [interpreter.md](interpreter.md): `06`, `08`, `13`, `ARCH` = [zam-41/architektura.md](zam-41/architektura.md), `ROZK` = [zam-41/rozkazy.md](zam-41/rozkazy.md), `PO` = [pytania-otwarte](sako/pytania-otwarte.md).
+Stan: etap K1 zrobiony (szkielet, podzbiór języka, harness różnicowy; §8), K2–K5 w projekcie. Skróty linków jak w [interpreter.md](interpreter.md): `06`, `08`, `13`, `ARCH` = [zam-41/architektura.md](zam-41/architektura.md), `ROZK` = [zam-41/rozkazy.md](zam-41/rozkazy.md), `PO` = [pytania-otwarte](sako/pytania-otwarte.md).
 
 ## 1. Cel
 
@@ -79,8 +79,57 @@ Zmienne proste mają w skompilowanym programie stałe adresy, więc wstawki SAS 
 
 | Etap | Zakres | Odbiór |
 |---|---|---|
-| K1 | szkielet: moduł `compile/`, generator do SAS-owej postaci symbolicznej, konsolidacja i obraz, usługi `RT_n`, `sako -k`, `--sas`; całkowite wyrażenia, przypisanie, `DRUKUJ` całkowite, `TEKST`, `LINIA`, `SPACJA`, `SKOCZ DO`, `GDY`, `STOP`, `KONIEC`; harness różnicowy | pierwsze programy korpusu zgodne |
+| K1 **[zrobiony, §8]** | szkielet: moduł `compile/`, generator do SAS-owej postaci symbolicznej, konsolidacja i obraz, usługi `RT_n`, `sako -k`, `--sas`; całkowite wyrażenia, przypisanie, `DRUKUJ` całkowite, `TEKST`, `LINIA`, `SPACJA`, `SKOCZ DO`, `GDY`, `STOP`, `KONIEC`; harness różnicowy | pierwsze programy korpusu zgodne |
 | K2 | ułamkowe, konwersje, funkcje standardowe (usługi), `POWTORZ` z gwiazdkami, `GDY BYL NADMIAR`, `GDY KLUCZ` | większość programów bez bloków i podprogramów |
 | K3 | bloki, `TABLICA`, `STRUKTURA`, `CZYTAJ`/`DRUKUJ` bloków, przypisanie wielokrotne | JL 2–8 |
 | K4 | podprogramy, funkcje, funkcje formalne, `PODSTAW`, wstawki SAS bez kopiowania | JL 9–11, SB |
 | K5 | rozdziały, bęben, taśmy, `CZYTAJ`, POST MORTEM, plik wykonywalny `-z -k` | cały korpus |
+
+## 8. Stan K1
+
+Kod: `crates/sako/src/compile/` (`mod.rs`, `asm.rs`, `gen.rs`, `rt.rs`), widok analizy interpretera `interp/k1.rs`. CLI: `sako -k prog.sako`, `sako --sas listing.sas prog.sako` (`--sas` włącza `-k`). Rdzeń: `compile::compile(&Program) -> Result<Image, RunError>`, `compile::run(&Image, input, out, &RunConfig) -> Result<Termination, RunError>`, `compile::run_machine` (zwraca też rejestry i pamięć do testów), `runner::run_program` z `RunSettings::compiled = true`, `runner::compile_source` (listing).
+
+**Potok.** `compile` buduje `Interp::new(&program)`, więc błędy analizy statycznej (typy, etykiety, deklaracje) są te same co w interpreterze. Generator czyta z interpretera tylko przez `Interp::k1_view`: postać pośrednią wyrażeń (`Op` jako `K1Op`), sloty zmiennych, cele przypisań, etykiety i zakres programu głównego. Zdanie lub działanie spoza podzbioru to `ErrorKind::Unsupported` z tekstem „nieobsługiwane przez kompilator (K1): …”. Program z podprogramami, kilkoma rozdziałami, `PROBLEM` z wieloma wykonaniami albo `KONIEC : n` wskazującym inny rozdział też jest odrzucany.
+
+**Postać symboliczna** (`asm.rs`): `Program` to ciąg pozycji `Item` (etykieta, znacznik wiersza źródła, rozkaz `ope adres [+] [*]`, słowo parametru z adresem, słowo danych). Adres to symbol z przesunięciem (`Operand`): etykieta, zmienna prosta, stała z puli, miejsce robocze, wejście usługi `RT_n`, adres bezwzględny. `Program::link` układa pamięć i podstawia adresy, `Program::listing` drukuje listing SAS.
+
+**Układ pamięci obrazu:**
+
+| Adresy | Zawartość |
+|---|---|
+| 0–855 | obszar SO jak w interpreterze (`init_so_area`), ale wektory 4 i 5 to `STO 504`/`STO 505` (K1 nie ma działań ułamkowych); wejścia usług w 96–111 |
+| 856… | kod programu głównego, od pierwszego zdania; na końcu `RT_KONIEC` albo `RT_KONIEC_TEKSTU` |
+| za kodem | pula stałych (bez powtórzeń), miejsca robocze (stos wartości pośrednich wyrażeń), zmienne proste (jedno słowo każda, kolejność slotów interpretera, stałe adresy) |
+| dalej | pole bloków: w K1 puste. Układ bloków ma być jak w interpreterze (`shift` = 856 + kod + stałe + miejsca robocze + zmienne), od K3 |
+
+Pamięć programu zaczyna wyzerowana, więc zmienna bez wartości daje 0 jak w interpreterze [G 58].
+
+**Wejścia usług `RT_n`** (adres = 96 + 2n; słowo `RT_n` dostaje ULR od `SSL`, słowo `RT_n + 1` to pułapka gospodarza, w obrazie `STO 508`). Słowa 96–111 leżą w SO poza wejściami P_kl (≤ 31), słowem 35 (pułapka powrotu interpretera), 38 i 57 (SWW) i obszarem rozdzielacza we/wy od 128 [ROZK §7.1]:
+
+| n | Adres | Usługa | Parametry (po `SSL RT_n`) |
+|---|---|---|---|
+| 0 | 96 | `DRUKUJ (a1) x` całkowite | adres `a1`, adres `x` |
+| 1 | 98 | `TEKST` | indeks tekstu w tablicy gospodarza (`Image::texts`) |
+| 2 | 100 | `LINIA n` | adres `n` (0 → CR, inaczej wartość bezwzględna NL) |
+| 3 | 102 | `SPACJA n` | adres `n` |
+| 4 | 104 | `STOP` | 0 = bez etykiety, inaczej indeks + 1 w `Image::stop_labels` |
+| 5 | 106 | `KONIEC` | brak |
+| 6 | 108 | koniec tekstu programu | brak |
+| 7 | 110 | błąd wykonania | indeks opisu w `Image::errors` (komunikat, kod H, wiersz) |
+
+**Konwencja wywołania.** `SSL RT_n`, potem słowa parametrów. Parametr adresowy to słowo z samym adresem (ma postać `SKO adres`, jak parametry ramki [G 355]) i bitami B/P, które gospodarz czyta przez `Cpu::effective_address`; parametr natychmiastowy to liczba. Gospodarz wykrywa LR = `RT_n + 1`, bierze adres rozkazu `SSL` z ULR w słowie `RT_n`, wykonuje usługę i ustawia LR na pierwsze słowo za parametrami (`SSL + 1 + liczba parametrów`). Usługę można później zastąpić podprogramem SAS pod `RT_n` (`WRO RT_n`) bez zmiany kodu wywołującego. Wydruk idzie przez ten sam `Output` i te same funkcje formatowania (`fmt_int`) co w interpreterze. Limit kroków i `AbortCheck` liczą rozkazy emulatora (wejście w pułapkę usługi to też krok); domyślny limit to 4 × limit zdań interpretera.
+
+**Tłumaczenie.** Stos operandów czasu kompilacji (stała, zmienna, miejsce robocze, wartość w A) i najwyżej jedna wartość w A naraz; przed nadpisaniem A wartość jest odkładana `PZA` do miejsca roboczego.
+- `+`, `−`: `UMA l; DOA/ODA r`. Minus jednoargumentowy: stała liczona przy kompilacji, reszta `0 − x` (`ODA`).
+- `×`: `UMM l; MNM r; SZA ok; (ustaw N); ok) PMM w; UMA w`. Wynik to młodsze 23 bity modułu (M), nadmiar (N), gdy starsze bity (A) są niezerowe.
+- `DIV(a,b)`, `MOD(a,b)` natywnie przez `DZD` (dzielna w M, w A sam znak dzielnej); dzielenie przez zero to wynik 0 i nadmiar [G 303]. `/` daje wynik ułamkowy [G 58], więc czeka na K2 (komunikat „nieobsługiwane”).
+- N ustawiane jest jawnie: `UMA MAX; DOA MAX` daje przeniesienie z modułu.
+- `GDY a > b` / `GDY a = b`: obie strony sprowadzone do +0 (`x + 0`, bo `POB` odróżnia −0 od +0, a maszyna daje −0 w `a − a`), `UMB a; POB b` i trzy skoki `SKO` (mniej, więcej, równo). Porównanie nie liczy różnicy, więc nie ma nadmiaru.
+- `DRUKUJ (a1) x, y…`: `a1` i `x` liczone przed każdym wydrukiem jak w interpreterze (§07 8.4); inne postacie (2 i 3 parametry, ułamkowe) to K2.
+- `SKOCZ DO`: `SKO`; `NASTEPNY` to przejście dalej.
+
+**Różnice względem interpretera (znane, PO 1.2).** Nadmiar całkowity: maszyna obcina moduł do 23 bitów ze znakiem (`DOA`: 8 388 607 + 8 388 607 → 8 388 606), interpreter zawija dopełnieniowo do 24 bitów (−8 388 606). Wskaźnik nadmiaru jest ustawiany w obu. Decyzja z §6 pkt 1 (przejście interpretera na obcinanie modułu) nie zapadła; do tego czasu program, w którym to wychodzi, jest na liście znanych RÓŻNYCH harnessu z opisem „PO 1.2”. Zera całkowite: maszyna daje −0 (np. `a − a`), więc wynik i wydruk `0` są takie same, a `GDY` normalizuje zero (§6 pkt 2 ograniczony do reprezentacji wewnętrznej).
+
+**Harness różnicowy** (`crates/sako/tests/compile_diff.rs`): każdy przypadek `tests/from-books` (czytnik `sako-testfile`, dane z pliku), `examples/` i własne `crates/sako/tests/compile/*.sako` idzie przez interpreter i kompilator. Klasy: ZGODNE (ten sam wydruk i rodzaj zakończenia), RÓŻNE, NIEOBSŁUGIWANE (kompilator odmówił); POMINIĘTE to programy, których parser odrzuca albo interpreter nie wykonuje (bez wzorca). Test pada na RÓŻNYCH spoza listy `KNOWN_DIFF` (każdy wpis ma opis przyczyny), na wpisie, który już nie różni, i przy liczbie ZGODNYCH poniżej `MIN_AGREE`. Wynik: **ZGODNE 41, RÓŻNE 2 (oba PO 1.2: `g-calkowite #8` i własny `przepelnienie.sako`), NIEOBSŁUGIWANE 98, POMINIĘTE 22** (razem 163). Najczęstsze przyczyny odmów: `BLOK` (31), `DRUKUJ` z formatem ułamkowym (20), `CZYTAJ` (10), przypisanie do zmiennej ułamkowej (9), podprogramy (7), kilka rozdziałów (5). Korpus `from_books` bez zmian: PASS 127, FAIL 15, UNSUPPORTED 0, PARSE-ERROR 10.
+
+**Najpilniejsze dla K2:** ułamkowe zmienne i stałe (`DOZ`/`ODZ`/`MNZ`/`DZZ`, `/`), `DRUKUJ` z 2 i 3 parametrami (usługa z adresem liczby dwusłowowej), konwersje całkowita ↔ ułamkowa, `POWTORZ` z gwiazdkami, `GDY BYL NADMIAR` (N → wskaźnik), `CZYTAJ` zmiennych prostych (usługa z `Input`) i decyzja PO 1.2.

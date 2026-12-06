@@ -1,8 +1,9 @@
 //! Wiersz poleceń interpretera SAKO (docs/interpreter.md §4.5):
-//! `sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--limit S:N|K:N] [--postmortem] kod.sako`.
+//! `sako [-k] [--sas PLIK] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--limit S:N|K:N] [--postmortem] kod.sako`.
 //! Z `-z PLIK` zamiast uruchomić program buduje samodzielny plik wykonywalny (§8.3).
-//! Planowane: `-k`/`--kompiluj` (zamiast interpretera emulator ZAM-41 ze skompilowanym kodem
-//! maszynowym; ten sam interfejs). Jeszcze niezaimplementowane.
+//! `-k`/`--kompiluj` uruchamia program przez kompilator (kod maszynowy ZAM-41 na emulatorze
+//! zamiast interpretera; docs/kompilator.md, etap K1: podzbiór języka), `--sas PLIK` zapisuje
+//! listing SAS skompilowanego programu (i włącza `-k`).
 //!
 //! Wynik programu idzie na stdout, błędy na stderr. Kod wyjścia: 0 = program zakończony,
 //! 1 = błąd programu (składnia, typ, błąd wykonania), 2 = błąd wywołania lub pliku,
@@ -103,13 +104,15 @@ impl Output for StdoutOutput {
 }
 
 const USAGE: &str =
-    "użycie: sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--limit S:N|K:N] [--postmortem] kod.sako
+    "użycie: sako [-k] [--sas PLIK] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--limit S:N|K:N] [--postmortem] kod.sako
+  -k, --kompiluj      wykonaj kod maszynowy ZAM-41 z kompilatora zamiast interpretera
+                      (etap K1: całkowite, GDY, SKOCZ DO, DRUKUJ, TEKST…; reszta: kod wyjścia 3)
+      --sas PLIK      zapisz listing SAS skompilowanego programu (włącza -k)
   -z, --zbuduj PLIK   zamiast uruchamiać, zbuduj samodzielny plik wykonywalny
       --limit S:N     limit czasu w sekundach, także ułamek (domyślnie S:60, S:0 = bez limitu)
       --limit K:N     limit kroków, przyrostki k, M (np. K:20k; domyślnie bez limitu)
                       opcję można podać dwa razy (S:2 i K:20k); kończy ten limit, który padnie pierwszy
-      --czekaj S      czekaj najwyżej S s na plik zajęty przez inny proces (0 = nie czekaj)
-  (planowane: -k, --kompiluj — kod maszynowy ZAM-41 zamiast interpretera)";
+      --czekaj S      czekaj najwyżej S s na plik zajęty przez inny proces (0 = nie czekaj)";
 
 struct Args {
     data: Option<String>,
@@ -120,6 +123,10 @@ struct Args {
     wait: Option<Wait>,
     limit: Limits,
     build: Option<String>,
+    /// `-k`: kompilator zamiast interpretera.
+    compile: bool,
+    /// `--sas PLIK`: listing SAS.
+    sas: Option<String>,
     program: String,
 }
 
@@ -353,6 +360,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let (mut data, mut machine, mut program) = (None, None, None);
     let (mut drum, mut postmortem, mut tapes) = (None, false, Vec::new());
     let (mut build, mut wait, mut limit) = (None, None, Limits::default());
+    let (mut compile, mut sas) = (false, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -365,8 +373,10 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 tapes.push(t);
             }
             "-z" | "--zbuduj" => build = Some(it.next().ok_or("brak PLIKU po -z")?.clone()),
-            "-k" | "--kompiluj" => {
-                return Err("opcja -k/--kompiluj jest jeszcze niezaimplementowana".into())
+            "-k" | "--kompiluj" => compile = true,
+            "--sas" => {
+                sas = Some(it.next().ok_or("brak PLIKU po --sas")?.clone());
+                compile = true;
             }
             "--czekaj" => wait = Some(parse_wait(it.next().ok_or("brak S po --czekaj")?)?),
             "--limit" => {
@@ -382,6 +392,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         }
     }
     Ok(Args {
+        compile,
+        sas,
         build,
         data,
         machine,
@@ -406,6 +418,10 @@ struct Settings {
     wait: Option<Wait>,
     /// Limity (`limit=`, `--limit`); niepodane = domyślne, `0` = bez limitu.
     limit: Limits,
+    /// `-k`: wykonanie przez kompilator i emulator ZAM-41.
+    compile: bool,
+    /// `--sas`: plik listingu SAS.
+    sas: Option<String>,
 }
 
 /// Wczytuje plik konfiguracji: `-m PLIK`, inaczej `sako.ini` z bieżącego katalogu, jeśli jest.
@@ -470,6 +486,7 @@ fn load_settings(machine: Option<&str>) -> Result<Settings, String> {
         drum: config.get("beben").map(str::to_string),
         tapes,
         postmortem,
+        ..Default::default()
     })
 }
 
@@ -494,6 +511,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if args.build.is_some() && args.compile {
+        eprintln!("sako: -z z -k (plik wykonywalny z kodem maszynowym) to etap K5, jeszcze niezaimplementowany");
+        return ExitCode::from(2);
+    }
     if args.build.is_some() {
         return match make_bundle(&args) {
             Ok(()) => ExitCode::SUCCESS,
@@ -519,6 +540,8 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     settings.postmortem |= args.postmortem;
+    settings.compile = args.compile;
+    settings.sas = args.sas.clone();
     settings.wait = args.wait.or(settings.wait);
     settings.limit = settings.limit.or(args.limit);
     let source = match std::fs::read_to_string(&args.program) {
@@ -643,6 +666,7 @@ fn settings_from_payload(p: &bundle::Payload) -> Result<Settings, String> {
             .map(parse_limit)
             .transpose()?
             .unwrap_or_default(),
+        ..Default::default()
     })
 }
 
@@ -746,6 +770,21 @@ fn execute(
     embedded_data: Option<&str>,
     data_file: Option<&str>,
 ) -> ExitCode {
+    if let Some(path) = &settings.sas {
+        match sako::runner::compile_source(source) {
+            Ok(img) => {
+                if let Err(e) = std::fs::write(path, &img.listing) {
+                    eprintln!("sako: {path}: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            Err(f) if f.phase == Phase::Syntax => {
+                eprintln!("sako: {name}: {}", f.error.message);
+                return ExitCode::from(1);
+            }
+            Err(f) => return report(name, &f.error),
+        }
+    }
     let drum_spec = match settings.drum.as_deref().map(parse_drum) {
         Some(Ok(d)) => Some(d),
         Some(Err(m)) => {
@@ -764,6 +803,7 @@ fn execute(
             Some(n) => n,
         }),
         postmortem: settings.postmortem,
+        compiled: settings.compile,
         // Czołówka `KLUCZE` ma pierwszeństwo przed plikiem konfiguracji (§4.5).
         keys: settings.keys.clone(),
         ..Default::default()
@@ -914,7 +954,11 @@ mod tests {
         let r = parse_args(&a(&["-z", "prog", "p.sako"])).unwrap();
         assert_eq!(r.build.as_deref(), Some("prog"));
         assert!(parse_args(&a(&["-z"])).is_err());
-        assert!(parse_args(&a(&["-k", "p.sako"])).is_err());
+        let k = parse_args(&a(&["-k", "p.sako"])).unwrap();
+        assert!(k.compile && k.sas.is_none());
+        let s = parse_args(&a(&["--sas", "l.sas", "p.sako"])).unwrap();
+        assert!(s.compile && s.sas.as_deref() == Some("l.sas"));
+        assert!(parse_args(&a(&["--sas"])).is_err());
     }
 
     // docs/interpreter.md §4.5: `S:PLIK` (jedna szpula) i `S:N:PLIK` (szpule 0..=N).

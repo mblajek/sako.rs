@@ -3,6 +3,7 @@
 //! Projekt: `docs/interpreter.md`. Specyfikacja języka: `docs/sako/`.
 
 pub mod ast;
+pub mod compile;
 pub mod hcode;
 pub mod interp;
 pub(crate) mod kw6;

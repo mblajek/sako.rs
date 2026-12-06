@@ -1,0 +1,23 @@
+p:sako,program,zako;
+t:nwd.
+translacja
+rozdzial:0
+calkowite:a,b,c,k
+ k=0
+1) a=1071
+ b=462
+2) gdy b=0:4,inaczej 3
+3) c=mod(a,b)
+ a=b
+ b=c
+ skocz do 2
+4) tekst:
+NWD(1071,462) =
+ drukuj(4):a
+ linia
+ spacja 2
+ tekst:
+KONIEC
+ linia 2
+ stop 1
+koniec:0

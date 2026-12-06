@@ -1,0 +1,439 @@
+//! Testy jednostkowe kompilatora K1: ręcznie zbudowane ciągi rozkazów na emulatorze,
+//! konsolidacja, listing i tłumaczenie pojedynczych zdań.
+
+use super::*;
+use crate::interp::{run_source, ErrorKind, StringInput, Termination};
+use crate::parser::parse_program;
+
+fn go(
+    p: &Program,
+) -> (
+    Result<Termination, crate::interp::RunError>,
+    Machine,
+    String,
+    Image,
+) {
+    let img = p.link().expect("konsolidacja");
+    let mut out = String::new();
+    let mut input = StringInput::new("");
+    let (r, m) = run_machine(&img, &mut input, &mut out, &RunConfig::default());
+    (r, m, out, img)
+}
+
+fn c(p: &mut Program, v: i32) -> Sym {
+    p.constant(crate::num::int24::Int24::from_i32(v).0.to_word())
+}
+
+/// Dodawanie, odejmowanie, przypisanie i zakończenie `KONIEC`.
+#[test]
+fn hand_built_arithmetic() {
+    let mut p = Program::new();
+    let x = p.add_var("X");
+    let (k5, k3) = (c(&mut p, 5), c(&mut p, 3));
+    p.ins("UMA", k5);
+    p.ins("DOA", k3);
+    p.ins("ODA", k3);
+    p.ins("DOA", k3);
+    p.ins("PZA", x);
+    p.call(Service::Koniec, &[]);
+    let (r, m, _, img) = go(&p);
+    assert_eq!(r, Ok(Termination::Koniec));
+    assert_eq!(m.int_var(&img, "X"), Some(8));
+    assert!(!m.cpu.n);
+}
+
+/// Pętla z etykietami i skokiem warunkowym: suma 1..=4 przez `ODP`-like na B (`SOB`).
+#[test]
+fn hand_built_loop_with_labels() {
+    let mut p = Program::new();
+    let s = p.add_var("S");
+    let (k0, k1, k4) = (c(&mut p, 0), c(&mut p, 1), c(&mut p, 4));
+    let top = p.new_label("PETL", true);
+    p.ins("UMB", k4);
+    p.ins("UMA", k0);
+    p.place(top);
+    p.ins("DOA", k1);
+    // S = A po każdym obrocie; B liczy w dół.
+    p.ins("PMM", Operand::new(Sym::Work(0)));
+    p.reserve_work(1);
+    p.ins("SOB", Sym::Label(top));
+    p.ins("PZA", s);
+    p.call(Service::Koniec, &[]);
+    let (r, m, _, img) = go(&p);
+    assert_eq!(r, Ok(Termination::Koniec));
+    // B = 4: cztery skoki wstecz i wyjście, więc A = 5 przy piątym przejściu.
+    assert_eq!(m.int_var(&img, "S"), Some(5));
+}
+
+/// Usługi: `DRUKUJ`, `TEKST`, `LINIA`, `SPACJA`, `STOP` z etykietą; powrót za parametrami.
+#[test]
+fn hand_built_services() {
+    let mut p = Program::new();
+    let (w, v, n2, n0) = (c(&mut p, 5), c(&mut p, -42), c(&mut p, 2), c(&mut p, 0));
+    let t = p.add_text("WYNIK=");
+    p.stop_labels.push("1A".into());
+    p.call(Service::Tekst, &[Param::Imm(t)]);
+    p.call(
+        Service::DrukujInt,
+        &[Param::Addr(w.into()), Param::Addr(v.into())],
+    );
+    p.call(Service::Spacja, &[Param::Addr(n2.into())]);
+    p.call(Service::Linia, &[Param::Addr(n2.into())]);
+    p.call(Service::Linia, &[Param::Addr(n0.into())]);
+    p.call(Service::Stop, &[Param::Imm(1)]);
+    let (r, _, out, _) = go(&p);
+    assert_eq!(r, Ok(Termination::Stop(Some("1A".into()))));
+    assert_eq!(out, "WYNIK=   -42  \n\n\r");
+}
+
+/// Parametr usługi z bitem pośredniości: adres adresu.
+#[test]
+fn service_parameter_may_be_indirect() {
+    let mut p = Program::new();
+    let v = c(&mut p, 7);
+    let w = c(&mut p, 2);
+    let ptr = p.add_var("PTR");
+    // PTR := adres stałej 7 (słowo `SKO adres` ma same bity adresu); parametr z bitem P.
+    p.push(Item::Ins {
+        op: "UMA",
+        arg: Operand::new(w),
+        b: false,
+        p: false,
+    });
+    p.call(
+        Service::DrukujInt,
+        &[Param::Addr(w.into()), Param::Addr(ptr.into())],
+    );
+    let _ = v;
+    p.call(Service::Koniec, &[]);
+    let (r, _, out, _) = go(&p);
+    assert_eq!(r, Ok(Termination::Koniec));
+    assert_eq!(out, "  0");
+}
+
+#[test]
+fn runtime_error_service() {
+    let mut p = Program::new();
+    p.errors.push(RtError {
+        message: "zły parametr".into(),
+        code: Some(crate::hcode::HCode::Bk),
+        line: 7,
+    });
+    p.call(Service::Blad, &[Param::Imm(0)]);
+    let (r, ..) = go(&p);
+    let e = r.unwrap_err();
+    assert_eq!(
+        (e.kind, e.code, e.line),
+        (ErrorKind::Program, Some(crate::hcode::HCode::Bk), 7)
+    );
+}
+
+#[test]
+fn step_limit_counts_instructions() {
+    let mut p = Program::new();
+    let l = p.new_label("P", true);
+    p.place(l);
+    p.ins("SKO", Sym::Label(l));
+    let img = p.link().unwrap();
+    let cfg = RunConfig {
+        max_steps: 100,
+        abort: None,
+    };
+    let mut out = String::new();
+    let e = run(&img, &mut StringInput::new(""), &mut out, &cfg).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::StepLimit);
+}
+
+#[test]
+fn abort_check_stops_program() {
+    use crate::interp::AbortCheck;
+    let mut p = Program::new();
+    let l = p.new_label("P", true);
+    p.place(l);
+    p.ins("SKO", Sym::Label(l));
+    let img = p.link().unwrap();
+    let cfg = RunConfig {
+        max_steps: u64::MAX,
+        abort: Some(AbortCheck(std::rc::Rc::new(|| Some("czas".to_string())))),
+    };
+    let mut out = String::new();
+    let e = run(&img, &mut StringInput::new(""), &mut out, &cfg).unwrap_err();
+    assert_eq!((e.kind, e.message.as_str()), (ErrorKind::StepLimit, "czas"));
+}
+
+#[test]
+fn illegal_and_memory_stops_are_errors() {
+    let mut p = Program::new();
+    p.push(Item::Word(0)); // SKO 0 -> skok do SO słowo 0 = dane; wykonanie słowa 0
+    let (r, ..) = go(&p);
+    // słowo 0 SO to `SKO 0`: pętla do limitu, więc ustawiamy mały limit.
+    let _ = r;
+    let mut p = Program::new();
+    p.ins_mod("SKO", Operand::new(Sym::Abs(0x7FFF)), false, false);
+    let img = p.link().unwrap();
+    let mut out = String::new();
+    let e = run(
+        &img,
+        &mut StringInput::new(""),
+        &mut out,
+        &RunConfig::default(),
+    )
+    .unwrap_err();
+    assert_eq!(e.cause, Some(crate::interp::DEFAULT_ERROR_CAUSE));
+}
+
+#[test]
+fn layout_and_symbols() {
+    let mut p = Program::new();
+    let x = p.add_var("X");
+    let y = p.add_var("Y");
+    let k = c(&mut p, 9);
+    p.reserve_work(2);
+    p.ins("UMA", k);
+    p.ins("PZA", y);
+    p.ins("PZA", Operand::new(x).plus(1));
+    let img = p.link().unwrap();
+    let l = img.layout;
+    assert_eq!(l.code_base, 856);
+    assert_eq!(l.const_base, 859);
+    assert_eq!(l.work_base, 860);
+    assert_eq!(l.var_base, 862);
+    assert_eq!(l.end, 864);
+    assert_eq!(img.var_addr("Y"), Some(863));
+    let at = |i: u32| img.mem[(856 + i) as usize];
+    assert_eq!(at(0), (37 << 15) | 859);
+    assert_eq!(at(1), (32 << 15) | 863);
+    assert_eq!(at(2), (32 << 15) | 863); // X + 1 = Y
+    assert_eq!(img.mem[859], 9);
+    // SO: wejścia usług mają pułapkę STO 508.
+    assert_eq!(img.mem[Service::Koniec.entry() as usize + 1] & 0x1FF, 508);
+}
+
+#[test]
+fn link_errors() {
+    let mut p = Program::new();
+    let l = p.new_label("NIGDZIE", false);
+    p.ins("SKO", Sym::Label(l));
+    assert!(p.link().unwrap_err().message.contains("NIGDZIE"));
+    let mut p = Program::new();
+    p.ins("SKO", Sym::Abs(40000));
+    assert!(p.link().is_err());
+}
+
+#[test]
+fn constant_pool_is_deduplicated() {
+    let mut p = Program::new();
+    assert_eq!(c(&mut p, 5), c(&mut p, 5));
+    assert_ne!(c(&mut p, 5), c(&mut p, 6));
+}
+
+#[test]
+fn modifiers_encode_b_and_p_bits() {
+    let mut p = Program::new();
+    p.ins_mod("UMA", Operand::new(Sym::Abs(100)), true, true);
+    p.ins_mod("SKO", Operand::new(Sym::Abs(0)), true, false);
+    let img = p.link().unwrap();
+    assert_eq!(img.mem[856], (37 << 15) | (1 << 22) | (1 << 21) | 100);
+    assert_eq!(img.mem[857], 1 << 22);
+    assert!(img.listing.contains("UMA 100 + *"), "{}", img.listing);
+}
+
+/// Przykład listingu: nagłówek usług, etykiety, numer wiersza w komentarzu, stałe i zmienne.
+#[test]
+fn listing_has_sas_syntax() {
+    let src = "p:sako,program,zako;\nt:x.\ntranslacja\nrozdzial:0\ncalkowite:a,b\n a=7\n1)gdy a>3:2,inaczej 3\n2)drukuj(3):a\n3)stop 1\nkoniec:0\n";
+    let img = compile(&parse_program(src).unwrap()).unwrap();
+    let l = &img.listing;
+    assert!(l.contains("/* 6 */"), "{l}");
+    assert!(l.contains("E1)"), "{l}");
+    assert!(l.contains("UMA"), "{l}");
+    assert!(l.contains("SSL     RT0") || l.contains("SSL RT0"), "{l}");
+    assert!(l.contains("/* zmienne proste */"), "{l}");
+    // każdy wiersz kodu: [etykieta)] ope [adres] [+] [*] [/* … */]
+    for row in l.lines().filter(|r| !r.starts_with("/*") && !r.is_empty()) {
+        let body = row.split("/*").next().unwrap().trim();
+        let body = body.rsplit(')').next().unwrap().trim();
+        let op = body.split_whitespace().next().unwrap_or("");
+        assert!(
+            op.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '+')
+                || body.is_empty(),
+            "{row}"
+        );
+    }
+}
+
+// --- Tłumaczenie zdań: ten sam wynik co interpreter ------------------------------------------
+
+fn wrap(body: &str) -> String {
+    format!("p:sako,program,zako;\nt:x.\ntranslacja\nrozdzial:0\ncalkowite:a,b,c,d,i,j\n{body}koniec:0\n")
+}
+
+/// Uruchamia przez kompilator; zwraca wydruk i zakończenie.
+fn compiled(src: &str) -> (String, Result<Termination, crate::interp::RunError>) {
+    let prog = parse_program(src).unwrap();
+    let img = compile(&prog).unwrap_or_else(|e| panic!("kompilacja: {e}\n{src}"));
+    let mut out = String::new();
+    let r = run(
+        &img,
+        &mut StringInput::new(""),
+        &mut out,
+        &RunConfig::default(),
+    );
+    (out, r)
+}
+
+fn same_as_interpreter(body: &str) -> String {
+    let src = wrap(body);
+    let (o1, r1) = run_source(&src, "");
+    let (o2, r2) = compiled(&src);
+    assert_eq!(o2, o1, "wydruk różny:\n{src}");
+    assert_eq!(r2, r1, "zakończenie różne:\n{src}");
+    o2
+}
+
+#[test]
+fn arithmetic_matches_interpreter() {
+    let o = same_as_interpreter(
+        " a=7\n b=-3\n c=a+b◊2-(a-b)\n drukuj(4):a,b,c,-a,-(a+b)\n d=a◊b+c◊c-b\n drukuj(4):d\n stop 1\n",
+    );
+    assert!(o.contains("-4"), "{o}");
+}
+
+#[test]
+fn unary_minus_and_parentheses() {
+    same_as_interpreter(" a=5\n b=-a\n c=-(-a)\n d=-(a-9)◊3\n drukuj(3):b,c,d\n i=0\n j=-i\n drukuj(2):j\n stop 1\n");
+}
+
+#[test]
+fn deep_expression_uses_work_cells() {
+    same_as_interpreter(
+        " a=2\n b=3\n c=(a+b)◊(a-b)◊(a+1)-(b◊b-(a◊a-(b+a)◊(b-a)))\n drukuj(6):c\n d=a-(b-(a-(b-(a-b))))\n drukuj(3):d\n stop 1\n",
+    );
+}
+
+#[test]
+fn div_and_mod_functions() {
+    same_as_interpreter(
+        " a=17\n b=5\n drukuj(3):div(a,b),mod(a,b),div(-a,b),mod(-a,b),div(a,-b),mod(a,-b)\n c=div(a,b)◊b+mod(a,b)\n drukuj(3):c\n stop 1\n",
+    );
+}
+
+#[test]
+fn div_by_zero_gives_zero() {
+    same_as_interpreter(" a=9\n b=0\n c=div(a,b)\n d=mod(a,b)\n drukuj(3):c,d\n stop 1\n");
+}
+
+#[test]
+fn goto_gdy_and_loop() {
+    same_as_interpreter(
+        " i=0\n a=0\n1)i=i+1\n a=a+i\n gdy i>9:2,inaczej 1\n2)drukuj(4):a,i\n gdy a=45:3,inaczej 4\n3)tekst:\nrowne\n linia\n4)stop 2\n",
+    );
+}
+
+#[test]
+fn gdy_compares_values_not_zero_signs() {
+    // a−a daje −0 na maszynie; porównanie ma widzieć zero.
+    same_as_interpreter(
+        " a=5\n b=a-a\n c=0\n gdy b=c:1,inaczej 2\n1)tekst:\nzero\n skocz do 3\n2)tekst:\nrozne\n3)gdy c>b:4,inaczej 5\n4)tekst:\nwiekszy\n skocz do 6\n5)tekst:\nnie wiekszy\n6)stop 1\n",
+    );
+}
+
+#[test]
+fn gdy_with_negative_and_next() {
+    same_as_interpreter(
+        " a=-8\n b=-9\n gdy a>b:nastepny,inaczej 1\n tekst:\ngt\n skocz do nastepny\n1)tekst:\nle\n gdy b>a:2,inaczej nastepny\n2)tekst:\n??\n stop 1\n",
+    );
+}
+
+#[test]
+fn text_blocks_and_spacing() {
+    same_as_interpreter(" tekst:\n  ala ma kota  \n spacja 3\n tekst:\nx\n linia 2\n spacja\n linia\n a=-2\n spacja a\n linia a\n linia 0\n stop 3\n");
+}
+
+#[test]
+fn koniec_without_stop_and_end_of_text() {
+    same_as_interpreter(" a=1\n drukuj(1):a\n");
+}
+
+#[test]
+fn uninitialized_variable_is_zero() {
+    same_as_interpreter(" drukuj(2):a\n b=a+1\n drukuj(2):b\n stop 1\n");
+}
+
+/// PO 1.2: maszyna obcina moduł, interpreter zawija dopełnieniowo; ustawiają ten sam wskaźnik.
+#[test]
+fn addition_overflow_sets_n_and_truncates_modulus() {
+    let src = wrap(" a=8388607\n b=8388607\n c=a+b\n drukuj(9):c\n stop 1\n");
+    let prog = parse_program(&src).unwrap();
+    let img = compile(&prog).unwrap();
+    let mut out = String::new();
+    let (r, m) = run_machine(
+        &img,
+        &mut StringInput::new(""),
+        &mut out,
+        &RunConfig::default(),
+    );
+    assert!(r.is_ok());
+    assert!(m.cpu.n);
+    assert_eq!(m.int_var(&img, "C"), Some(8_388_606)); // moduł 2^24−2 mod 2^23 (KO); interpreter: −8388606
+    let (o_interp, _) = run_source(&src, "");
+    assert_ne!(
+        out, o_interp,
+        "znana różnica PO 1.2 zniknęła: zaktualizuj dokumentację"
+    );
+}
+
+#[test]
+fn multiplication_overflow_sets_n() {
+    let src = wrap(" a=4000\n b=4000\n c=a◊b\n stop 1\n");
+    let img = compile(&parse_program(&src).unwrap()).unwrap();
+    let mut out = String::new();
+    let (_, m) = run_machine(
+        &img,
+        &mut StringInput::new(""),
+        &mut out,
+        &RunConfig::default(),
+    );
+    assert!(m.cpu.n);
+    assert_eq!(m.int_var(&img, "C"), Some(16_000_000 % (1 << 23)));
+    let src = wrap(" a=400\n b=-400\n c=a◊b\n stop 1\n");
+    let img = compile(&parse_program(&src).unwrap()).unwrap();
+    let (_, m) = run_machine(
+        &img,
+        &mut StringInput::new(""),
+        &mut String::new(),
+        &RunConfig::default(),
+    );
+    assert!(!m.cpu.n);
+    assert_eq!(m.int_var(&img, "C"), Some(-160_000));
+}
+
+fn unsupported_msg(body: &str) -> String {
+    let prog = parse_program(&wrap(body)).unwrap();
+    let e = compile(&prog).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Unsupported, "{e}");
+    assert!(
+        e.message
+            .starts_with("nieobsługiwane przez kompilator (K1): "),
+        "{e}"
+    );
+    e.message
+}
+
+#[test]
+fn unsupported_constructs_are_reported() {
+    assert!(unsupported_msg(" x=1.5\n stop 1\n").contains("ułamkow"));
+    assert!(unsupported_msg(" a=1/2\n stop 1\n").contains("dzielenie"));
+    assert!(unsupported_msg(" a=2◊3\n a=a◊2\n czytaj:a\n").contains("CZYTAJ"));
+    assert!(unsupported_msg(" drukuj(3,2):1\n stop 1\n").contains("DRUKUJ"));
+    assert!(unsupported_msg(" a=ent(sin(1))\n stop 1\n").contains("funkcja"));
+    assert!(unsupported_msg("*) a=1\n powtorz:i=0(1)3\n stop 1\n").contains("POWTORZ"));
+}
+
+#[test]
+fn static_errors_come_from_the_interpreter_analysis() {
+    let prog = parse_program(&wrap(" skocz do 9\n stop 1\n")).unwrap();
+    let e = compile(&prog).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Program);
+}

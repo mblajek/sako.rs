@@ -1,0 +1,16 @@
+p:sako,program,zako;
+t:suma.
+translacja
+rozdzial:0
+calkowite:i,s
+ i=1
+ s=0
+1) s=s+i◊i
+ i=i+1
+ gdy i>5:2,inaczej 1
+2) tekst:
+SUMA KWADRATOW =
+ drukuj(3):s
+ linia
+ stop 1
+koniec:0

@@ -23,6 +23,9 @@ pub struct RunSettings {
     pub postmortem: bool,
     /// Klucze (czołówka `KLUCZE` ma pierwszeństwo), tekst jak w `parse_key_list`.
     pub keys: String,
+    /// Zamiast interpretera: kompilator K1 i emulator ZAM-41 (docs/kompilator.md). Limit kroków
+    /// to wtedy rozkazy emulatora; bęben, taśmy i POST MORTEM nie są jeszcze obsługiwane.
+    pub compiled: bool,
 }
 
 /// Faza, w której zakończył się błędem (do komunikatów i JSON-a).
@@ -124,6 +127,9 @@ where
             })
         }
     };
+    if settings.compiled {
+        return run_compiled(&program, settings, input, out);
+    }
     let mut interp = match Interp::new(&program) {
         Ok(i) => i,
         Err(error) => {
@@ -179,6 +185,64 @@ where
             .as_ref()
             .map(|_| interp.drum().to_vec()),
         release_errors,
+    }
+}
+
+/// Kompiluje program na kod ZAM-41 (faza `Translation`); błąd to `Unsupported`, gdy program
+/// wychodzi poza zakres kompilatora.
+pub fn compile_program(program: &crate::ast::Program) -> Result<crate::compile::Image, RunFailure> {
+    crate::compile::compile(program).map_err(|error| RunFailure {
+        phase: Phase::Translation,
+        error,
+    })
+}
+
+/// Tłumaczy tekst programu na obraz (parser i kompilator); do listingu `--sas`.
+pub fn compile_source(source: &str) -> Result<crate::compile::Image, RunFailure> {
+    let program = parse_program(source).map_err(|e| RunFailure {
+        phase: Phase::Syntax,
+        error: e.into(),
+    })?;
+    compile_program(&program)
+}
+
+/// Ścieżka `compiled`: kompilacja i wykonanie obrazu na emulatorze.
+fn run_compiled<'a, F>(
+    program: &crate::ast::Program,
+    settings: &RunSettings,
+    input: F,
+    out: &mut dyn Output,
+) -> RunOutcome
+where
+    F: FnOnce() -> Result<Box<dyn Input + 'a>, String>,
+{
+    let image = match compile_program(program) {
+        Ok(i) => i,
+        Err(f) => return failed(f),
+    };
+    let mut input: Box<dyn Input + 'a> = match &program.data {
+        Some(d) => Box::new(StringInput::new(d)),
+        None => match input() {
+            Ok(i) => i,
+            Err(m) => return failed(call_error(m)),
+        },
+    };
+    let cfg = crate::compile::RunConfig {
+        max_steps: settings
+            .max_steps
+            .unwrap_or(crate::compile::rt::DEFAULT_MAX_STEPS),
+        abort: settings.abort.clone(),
+    };
+    let res = crate::compile::run(&image, input.as_mut(), out, &cfg);
+    RunOutcome {
+        result: res.map_err(|error| RunFailure {
+            phase: Phase::Execution,
+            error,
+        }),
+        soft_errors: Vec::new(),
+        console: String::new(),
+        drum: None,
+        release_errors: Vec::new(),
     }
 }
 
