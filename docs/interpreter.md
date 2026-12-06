@@ -1,0 +1,432 @@
+# Interpreter SAKO: szkic projektu
+
+Dokument projektowy interpretera SAKO (główny dialekt: **ZAM-41**, **ZAM-2** jako drugi tryb). To nie implementacja: kod występuje tylko jako szkice typów i sygnatur. Wszystkie reguły języka pochodzą z rozdziałów `docs/sako/02…13` i `docs/zam-41/`, a tu są tylko linkowane. Oznaczenia: **[założenie]** to decyzja już podjęta (przyjęta przez autora projektu), **[propozycja]** to decyzja projektowa do zatwierdzenia, **[wniosek]** to wynika ze źródeł pośrednio. Pozostałe oznaczenia pewności jak w [README](sako/README.md).
+
+Skróty linków: `02`=[leksyka](sako/02-leksyka-znaki-kody.md), `03`=[liczby](sako/03-liczby-i-arytmetyka.md), `04`=[wyrażenia](sako/04-wyrazenia.md), `05`=[zdania](sako/05-zdania.md), `06`=[deklaracje](sako/06-deklaracje-i-pamiec.md), `07`=[we/wy](sako/07-wejscie-wyjscie.md), `08`=[podprogramy](sako/08-podprogramy-i-rozdzialy.md), `09`=[bęben/taśmy](sako/09-beben-tasmy.md), `10`=[system](sako/10-system-translator.md), `11`=[gramatyka](sako/11-gramatyka.md), `12`=[dialekty](sako/12-dialekty.md), `13`=[SAS](sako/13-wstawki-sas.md), `ARCH`=[architektura ZAM-41](zam-41/architektura.md), `PO`=[pytania-otwarte](sako/pytania-otwarte.md).
+
+---
+
+## 0. Założenia (decyzje podjęte)
+
+1. **[założenie] Język implementacji: Rust.** Jeden rdzeń (`no_std`-przyjazny tam, gdzie się da, bez zależności od systemu plików) kompilowany natywnie (CLI) i do **WASM** (przeglądarka, playground). Wejście/wyjście przez abstrakcje (§4.4), nie przez `std::fs`/`std::io` w rdzeniu.
+2. **[założenie] Tryb „samodzielnego pliku wykonywalnego”** jak w QuickJS ([bellard.org/quickjs](https://bellard.org/quickjs/)): binarka interpretera z dołączonym tekstem programu. Warianty i wybór: §8.3.
+3. **[założenie] Interpreter, nie kompilator** do kodu maszynowego. Później możliwe: kompilator SAKO→SAS, asembler i emulator ZAM-41 ([zam-41/](zam-41/)). Interpreter ma wtedy być **wzorcem (oracle) do testów różnicowych**, więc jego semantyka musi być bitowo wierna (§3), a nie „mniej więcej poprawna”.
+4. **[założenie] Arytmetyka bit-wierna** względem ZAM-41: całkowite 24-bitowe znak-moduł z nadmiarem; ułamkowe 2 słowa (mantysa 38 bitów znak-moduł, cecha 8 bitów + znak, normalizacja, zero = `…4000.0377`) [03 §1–3]. **`f64` nie służy do obliczeń wynikowych.**
+5. **[założenie] Formatowanie `DRUKUJ` dokładnie wg algorytmu z [07 §8.2–8.3](sako/07-wejscie-wyjscie.md)** (obcięcie/zaokrąglenie do 12 cyfr znaczących, potem połówka w górę do `a2` miejsc itd.).
+6. **[założenie] Testy:** korpus [tests/from-books/](../tests/from-books/README.md): wydruki JL porównywane po normalizacji spacji, fragmenty G ściśle (znak po znaku, `␣`).
+7. **[założenie] Brak kontroli zakresu indeksów jak w oryginale** [06 §10.1, G 70], ale z opcjonalnym trybem „bezpiecznym”.
+8. **[założenie] Mińsk-22 poza zakresem**.
+
+---
+
+## 1. Cele i niecele
+
+### 1.1. Cele
+
+- **Wierność wartości i wydruków** dla programów poprawnych: ten sam tekst wydrukowany znak po znaku co ZAM-41 (z dokładnością do wiarygodności korpusu, [tests/from-books/README.md](../tests/from-books/README.md)).
+- Pełny rdzeń języka ZAM-41: zdania z [05](sako/05-zdania.md), deklaracje [06](sako/06-deklaracje-i-pamiec.md), we/wy [07](sako/07-wejscie-wyjscie.md), podprogramy i rozdziały [08](sako/08-podprogramy-i-rozdzialy.md), bęben i taśmy [09](sako/09-beben-tasmy.md), funkcje standardowe [04 §5, Dodatek B].
+- **Wierność modelu pamięci**: płaska tablica słów 24-bitowych, aliasowanie bloków całkowitych i ułamkowych (§3.4), bo część przykładów G na nim polega [06 §10.1].
+- Diagnostyka w stylu oryginału: błędy wykonania `****…** KK` [10 §3, G 386–390], błędy translacji z numerami Dodatku G [G 377–382], opcjonalny POST MORTEM.
+- Ten sam rdzeń w CLI, w WASM i jako plik wykonywalny z osadzonym programem.
+- Konfigurowalne przełączniki dialektu i decyzje P1 (§6), tak by nowy dowód ze źródeł zmieniał jedną stałą, nie architekturę.
+
+### 1.2. Niecele (na start)
+
+- **Brak SAS na start.** Zdania `JEZYK SAS … JEZYK SAKO` [13] są **rozpoznawane leksykalnie** (wiersze surowe, [02 §10 pkt 5]), ale ich wykonanie to błąd wykonania „wstawka SAS nieobsługiwana” z numerem wiersza i etykietą. Wyjątki [propozycja]: whitelist wstawek, które da się zastąpić wywołaniem hosta (np. wstawka-funkcja matematyczna z biblioteki), dopiero po M6. Zachowanie przy wstawce jest sterowane opcją `sas = error | skip | warn-skip` (domyślnie `error`).
+- Brak emulacji maszyny (rozkazy [zam-41/rozkazy.md](zam-41/rozkazy.md), przerwania, kanały, czasy). Interpreter nie ma adresów kodu; adresy danych są tylko tam, gdzie program je widzi (bloki, `ADR`).
+- Brak odtworzenia SO-141/JOM poza tym, co sensowne dla programu (§5). Wieloprogramowość, `LIKWIDUJ STOP` interaktywne, czas procesora (`POZOSTALO CZASU`) pomijane lub udawane.
+- Brak M22. ZAM-2 dopiero po ZAM-41 (§6, M7).
+- Brak optymalizacji; wydajność ważna tylko na tyle, by korpus i pętle rzędu 10^7 iteracji szły w sekundach.
+
+---
+
+## 2. Architektura
+
+Potok: **tekst → wiersze → leksemy → AST → analiza statyczna → program wykonywalny → maszyna wirtualna**.
+
+```
+źródło ──► Preprocess (wiersze, znaki KW6, przeniesienia ,-)
+       ──► Lexer (sterowany zwrotami; konteksty surowe)
+       ──► Parser (zdania; wyrażenia)
+       ──► Analyzer (tablica symboli, etykiety, POWTORZ, podprogramy, rozdziały, przydział pamięci)
+       ──► Program (kod pośredni dla rozdziału)
+       ──► Machine (pamięć słów, bęben, taśmy, IO, diagnostyka)
+```
+
+### 2.1. Przygotowanie wiersza i leksyka [02]
+
+- Wejście jako UTF-8; wewnętrznie klasyfikacja znaków wg tabeli KW6 (I/N/ND, [02 §1.1, §7]). Mapowanie glifów: `◊`, `×`, `*`/`*` (mnożenie vs potęga, [02 §1.4]), `]` i `>` (większe; pary równoważne), `[`/`≡`. `x` jako mnożenie wyłącznie opcją `mul_x` (zmienna `X` istnieje; JL pisze `2 x Z`) [02 §10 pkt 1]. **[propozycja]** domyślnie `mul_x = auto`: `x` między dwoma operandami, gdy `X` nie jest zadeklarowaną/użytą nazwą jednoliterową — dopiero po M1, w M1 wyłączone.
+- **Wielkość liter:** składana do wielkich już w preprocesorze, poza kontekstami surowymi (`TEKST`, dane) [02 §10]; korpus JL jest małymi literami [tests/from-books/README.md].
+- **Wiersz:** ucięcie na NL; liczenie znaków istotnych (limit 120, błąd translacji 1; spacje nie liczą się — decyzja PO 9.1); wiersze komentarza (`:` lub `K)` jako pierwsze znaki istotne); wiersz pusty pomijany; przeniesienie przy `,-` na końcu [02 §10 pkt 2–4]. Numer wiersza fizycznego zachowany do komunikatów.
+- **Prefiks wiersza:** `{ '*' | alnum+ ')' }*` — etykiety (4 pierwsze znaki znaczące, [02 §10 pkt 6]) i gwiazdki `POWTORZ`. `K)` odróżnia się od etykiety tym, że etykieta zaczyna się cyfrą.
+- **Konteksty surowe** (nie klasyfikować znaków): wiersz po `TEKST`, `n` wierszy po `TEKST WIERSZY n`, dane `TABLICA`/`TABLICA OKTALNA` do wiersza z `*`, wstawki `JEZYK SAS`, czołówki. Lekser jest więc **sterowany przez parser** (parser mówi „następny wiersz jest surowy”) albo działa wiersz po wierszu z maszyną stanów [02 §10 pkt 5; 11 §5]. **[propozycja]**: parser zdaniowy odbiera od preprocesora strumień *wierszy*, a nie tokenów; lekser tokenizuje jeden wiersz, a konsumpcję wierszy surowych wykonuje parser przez `lines.next_raw()`.
+- **Zwroty ze spacjami:** spacje nieistotne wszędzie poza kontekstami surowymi; po usunięciu spacji dopasowuje się **najdłuższy zwrot** z tabeli [02 §6.2] (`SKOCZDO`, `GDYBYLNADMIAR`, `TABLICAOKTALNA`, `TEKSTWIERSZY`, `IDZDOROZDZIALU`); skracanie zwrotów niedozwolone [02 §11 pkt 8]. Warianty `LINIA/LINII`, `SPACJA/SPACJI`.
+- **Nazwy:** po usunięciu spacji, znaczą 4 pierwsze znaki (zmienne, bloki, etykiety), 3 (funkcje definiowane, podprogramy, funkcje języka) [G 32; 04 §9.1]; brak słów zastrzeżonych — kolizje nazwa/zwrot rozstrzyga składnia (§2.2).
+- **Liczby:** literały dziesiętne całkowite (≤ 8 388 607), ułamkowe (z `.`/`E`), oktalne (`77.77.00.1`, [03 §4]); konwersja literałów dziesiętnych → Float48 **dokładna** (arytmetyka całkowita dużej precyzji, §3.2) z zaokrągleniem sterowanym P1.1.
+
+```rust
+enum Tok { Num(NumLit), Name(NameBuf /*po spacjach, pełna*/), Op(char), LParen, RParen, Comma, Colon, Eq, ... }
+struct Line { phys_no: u32, labels: Vec<Label>, stars: u8, body: String /*bez spacji*/, raw: String }
+```
+
+### 2.2. Parser [11 §5; 05; 04 §9]
+
+- **Zdanie jako jednostka wierszowa.** Dla każdego wiersza: (1) po prefiksie wiersza spróbować dopasować **zwrot + pełną składnię zdania**; (2) jeśli się nie uda, **przypisanie** (`lewa = prawa`, `lewa [ logiczne`, formuła operacyjna `( … ) = F(…)`, przypisanie wielokrotne) [11 §5 „Kolizje nazwa↔zwrot”]. To rozwiązuje `GDYA = B : 1, INACZEJ 2` (zwrot) vs `STOP = 3`, `LINIA = 1` (przypisanie): decyduje to, co stoi po zwrocie (`=` zamiast `:`/etykiety).
+- **Lookahead przypisania:** skan wiersza po zbilansowanym nawiasie lewej strony do `=`/`[` (LL(*), tani).
+- **Wyrażenia arytmetyczne:** zejście rekurencyjne wg gramatyki z [04 §9.1] (ZAM-41, G): `wyr ::= [±] suma`, `suma ::= różnica {+ różnica}`, `różnica ::= iloraz {- iloraz}`, `iloraz ::= iloczyn {/ iloczyn}`, `iloczyn ::= potęga {◊ potęga}`, `potęga ::= pierwotne {* pierwotne}`. Przełączniki dialektu (§6): `unary_minus` (znak obejmuje całe wyrażenie vs wiąże pierwszy iloraz), `plus_minus_levels`, `mul_div_levels` (G: dwa poziomy; PO 2.2). Parser budowany z **tabeli priorytetów w konfiguracji**, nie na sztywno; test jednostkowy z drzewami dla `- 2 - 3`, `a+b-c`, `A◊B/C◊D` w obu trybach [04 §2.4, PO 2.1–2.2].
+- **`NAZWA(...)`: indeks czy funkcja** — predykat semantyczny z tablicy symboli (deklaracje `BLOK`/`TABLICA`/`STRUKTURA` vs `PODPROGRAM`/funkcje języka) [04 §9.1]. Wymaga **dwóch przejść**: najpierw zebranie deklaracji rozdziału, potem parsowanie wyrażeń; **[propozycja]** parser zdań zostawia wyrażenia jako nieroztrzygnięte drzewo `Call|Index(name, args)` i rozstrzyga je analizator (§2.3).
+- **Wyrażenia logiczne** (oktalne/bulowskie) [04 §9.3], **warunki** `GDY a > b`, `a = b` z typami mieszanymi, listy `DRUKUJ/CZYTAJ`, `POWTORZ OD … ` [05 §6].
+- Błędy parsera → numery z Dodatku G tam, gdzie reguła jest jednoznaczna (§5.3); pozostałe jako „błąd składni (domyślny kod)”.
+
+### 2.3. Analiza statyczna [05, 06, 08, 10]
+
+Wykonywana **per rozdział** (jednostka kompilacji = program główny + podprogramy rozdziału, [08 §11 pkt 1]):
+
+1. **Tablica symboli:** zmienne proste (przydział przy pierwszym wystąpieniu, [06 §10.1 pkt 3]), `CALKOWITE` (w kolejności tekstu, deklaracja przed użyciem), bloki/tablice/struktury, funkcje, podprogramy, nazwy z kolizjami (błędy 77, 78, 101…).
+2. **Typowanie statyczne wyrażeń** (c/u) [04 §9.2]: stała z kropką/`E` = u; `/` zawsze u; `+ - ◊ *` c tylko przy dwóch c. Wynik: węzły AST opatrzone typem i **jawnymi konwersjami** (c→u bez straty; u→c zaokrąglenie + nadmiar) [03 §6].
+3. **Etykiety:** słownik etykiet rozdziału (4 znaki), unikalność w obrębie rozdziału/podprogramu (PO 3.4), rozwiązanie `SKOCZ DO`, `GDY …: e1, INACZEJ e2`, `SKOCZ WEDLUG`, `STOP etykieta`. Skok do nieistniejącej etykiety → błąd translacji.
+4. **`POWTORZ` i gwiazdki:** parowanie `*)` z `POWTORZ` **pozycyjne (stos)**, `OD e1` ignorowane (ZAM-41, [05 §13 pkt 3; G 92]). Pętla rozwijana do kodu pośredniego wg definicji przez `GDY` + `SKOCZ DO` [G 93, 96]: `i = j`, ciało, `GDY i = l`, `i = i + k` (całkowite) i wariant ułamkowy `ABS(k/2) > ABS(i-l)` [05 §13 pkt 1–2]. Położenie `*)` względem etykiety rozstrzyga, czy skok pod etykietę wykonuje inicjalizację (`*) 3)` nie; `3)*)` i `* 3)` tak) — implementować jako jawne „punkty wejścia” w kodzie pośrednim. Błędy 10, 26, 31, 75, 95 [05 §13].
+5. **Podprogramy:** nagłówek `PODPROGRAM : (wyniki) = NAZ(formalne)`, ramka statyczna (§3.5), funkcje formalne, `n ( ) = a`, `WROC` [08].
+6. **Rozdziały:** numeracja, `KONIEC [:] n` wybiera rozdział startowy, rozdział 0 = tekst przed pierwszym `ROZDZIAL` [08 §11 pkt 11]. `KONIEC ROZDZIALU` i skale ZAM-2 (`USTAW SKALE`) w ZAM-41 pomijane [G 326–327].
+7. **Przydział pamięci** wg [06 §6] (kolejność: pierwszy zadeklarowany najwyżej, stos malejący, §3.4).
+
+### 2.4. Reprezentacja programu: AST vs kod pośredni
+
+| Opcja | Plusy | Minusy |
+|---|---|---|
+| **A. Drzewiasty interpreter po AST** | najprostszy; łatwa diagnostyka | `GDY`/`SKOCZ DO`/skok do etykiety wewnątrz pętli (`3)*)`) wymagają mechanizmu „skocz do zdania” w drzewie; wolniejszy |
+| **B. Płaski kod pośredni (lista zdań z indeksami skoków) + AST wyrażeń** | SAKO jest językiem **zdań liniowych z etykietami**: naturalny `pc`; skoki, `SKOCZ WEDLUG`, `POWTORZ` (po rozwinięciu), podprogramy i rozdziały to ten sam mechanizm | dodatkowy etap „lowering” |
+| C. Bytecode stosowy | szybkość, serializacja | koszt bez realnej potrzeby |
+
+**[propozycja] B:** `Vec<Stmt>` na rozdział, wyrażenia jako drzewa (`Expr`) wykonywane rekurencyjnie, skoki jako indeksy. To też najlepsza podstawa pod późniejszy kompilator do SAS: jedna lista zdań ≈ jedna lista instrukcji do wygenerowania, a ten sam `Stmt` jest jednostką logowania śladu (porównywalnego z przyszłym emulatorem).
+
+```rust
+enum Stmt {
+    Assign { lhs: LValue, rhs: Expr, ty: Ty },          // arytmetyczne
+    AssignLogic { lhs: LValue, rhs: LExpr },
+    AssignMulti { targets: Vec<MultiTarget>, rhs: Expr },
+    Goto(StmtIdx), GotoIdx(Box<Expr>, Vec<StmtIdx>),    // SKOCZ WEDLUG
+    If { rel: Rel, a: Expr, b: Expr, then_: Target, else_: Target },
+    IfOverflow { then_: Target, else_: Target }, IfKey { n: u8, then_: Target, else_: Target },
+    Print(Vec<PrintItem>), Read(Vec<ReadItem>), Text(String), Line(Expr), Space(Expr), /*…*/
+    Call { sub: SubId, args: Vec<Arg>, results: Vec<Lhs> }, Return,
+    EnterChapter(Expr), Stop(Label), End,
+    Sas(RawLines),                                       // §1.2
+}
+```
+
+### 2.5. Wykonanie
+
+`Machine::step()` w pętli `pc`; stan: `pc`, pamięć słów (§3.4), wskaźnik nadmiaru (`overflow_flag`), wskaźniki zmiennoprzecinkowe, rejestr kluczy, stos wywołań (tylko adresy powrotu, bez ramek), bieżący rozdział, stan we/wy. Błędy wykonania „miękkie” (kontynuuj z wartością zastępczą z tabeli kodów, [10 §3.2]) i „twarde” (przyczyna zakończenia) jako dwa warianty `Result<_, RtError>` / `Continue(value)` [04 §9.2]. Limit kroków i przerwanie z zewnątrz (WASM nie może blokować na zawsze) — `run(max_steps) -> Yield | Done` [§4.4].
+
+---
+
+## 3. Model danych i pamięci
+
+### 3.1. Int24 [03 §1–2, G 27; KO 61]
+
+Całkowita: znak-moduł, 24 bity (bit 23 = znak, 23 bity modułu), zakres ±8 388 607, **dwa zera** (`00000000`, `40000000` oktalnie) [03 §2]. Typ `Int24(u32)` przechowuje surowy wzorzec 24 bitów (nie `i32`), żeby `-0` dało się odróżnić i aliasować w pamięci.
+
+```rust
+#[derive(Copy, Clone, Eq, PartialEq)] struct Int24(u32);     // 24 bity
+impl Int24 { fn from_i32(v:i32)->(Int24,Ovf); fn to_i32(self)->i32; fn neg(self)->Self; fn is_zero(self)->bool;
+             fn add(self,o:Self)->(Self,Ovf); fn sub(..); fn mul(..); fn divr(..)->Flt48 /* / zawsze ułamkowe */; fn div_int(..); fn modulo(..) }
+```
+
+- **Nadmiar**: wynik poza ±(2^23−1) ustawia lepki wskaźnik; `GDY BYL NADMIAR` odczytuje i zeruje [05 §7; G 103]. Wartość po nadmiarze — **[wniosek]** zawinięcie modulo 2^24 w reprezentacji znak-moduł (moduł mod 2^23, zachowany znak — dokładny wariant P1.2, §6) z flagą `Overflow`. Przełącznik `int_overflow_value = wrap_mod23 | wrap_twos | saturate`.
+- `MOD`/`DIV` przez 0: nadmiar i wynik 0 [03 §12 pkt 9]. Potęga całkowita: powtarzane mnożenie z flagą [04 §9.2].
+- Operacje bitowe (oktalne, wyrażenia logiczne, przesunięcia `*`) na 24 bitach [04 §5; 03 §4].
+
+### 3.2. Float48 [03 §3, G 28–29, 31; KO 63]
+
+Dwa słowa 24-bitowe: słowo 1 = znak mantysy (bit 23) + 23 starsze bity mantysy; słowo 2 = `[znak cechy:1][15 młodszych bitów mantysy][cecha:8]`. Mantysa 38 bitów (znak-moduł), cecha `|c| ≤ 255` ze znakiem; wartość `±m·2^c`. **Zero = słowo 1 zerowe, słowo 2 = `4000.0377`** (oktalnie: cecha −255 z bitem znaku cechy). Liczba znormalizowana: najstarszy bit mantysy = 1 (dokładne ustalenie bitu „twardego”: [03 §3], rys. 4 G 31; wątpliwość znaku w PO 1.8).
+
+```rust
+#[derive(Copy, Clone)] struct Flt48 { w1: u32, w2: u32 }      // pamięciowy układ bit-w-bit
+struct Unpacked { neg: bool, mant: u64 /*38 bitów, znormalizowana*/, exp: i16 /*-255..255*/ }
+impl Flt48 { fn unpack(self)->Result<Unpacked,NotNormalized>; fn pack(u:Unpacked)->Self; const ZERO: Self;
+             fn add(self,o:Self,m:&Mode)->(Self,FFlags); fn mul(..); fn div(..); fn from_int(Int24)->Self; fn to_int(self,m:&Mode)->(Int24,Ovf); fn cmp(..) }
+```
+
+- **Wszystkie działania na liczbach całkowitych** (`u64`/`u128`): iloczyn mantys 38×38 → 76 bitów w `u128`, iloraz przez dzielenie `u128`, dodawanie z wyrównaniem (guard/sticky), normalizacja, zaokrąglenie wg `mant_round = nearest_half_up | nearest_even | truncate` (P1.1). **[propozycja]** domyślnie: zaokrąglenie do najbliższej, połówka od zera (hipoteza PO 1.1), a w trybie „sprzętowym” (`hw_kw`) wg KO `pao_z` po przepisaniu [zam-41/rozkazy.md DOZ/MNZ], jeśli się uda odtworzyć.
+- **Nadmiar/niedomiar**: cecha > 255 → nadmiar: z `NIWELUJ NADMIARY : TAK` wynik = ±(1−2^−38)·2^255, bez niwelowania komunikat `ZN/ZP`; cecha < −255 → niedomiar: zero z `NIWELUJ: TAK`, inaczej komunikat (PO 1.6) [03 §7; 10 §2]. Dzielenie przez 0 → `ZZ` (PO 1.5).
+- **Zero**: jedno kanoniczne `+0` po każdej operacji; porównania `GDY` traktują ±0 jako równe, dla `>` fałsz [05 §13 pkt 5; PO 1.7]. Nie-znormalizowane słowa w pamięci (np. niezainicjowane, aliasy bloków) → przy `unpack` błąd „AL/PC/AX” zależnie od funkcji (PO 5.1), tryb domyślny: traktuj wzorzec dosłownie, zgłoś ostrzeżenie.
+- **Konwersje:** c→u dokładnie; u→c: zaokrąglenie do całości (połówka — P1.3, domyślnie od zera), potem kontrola 23 bitów z flagą nadmiaru [03 §6.3; 12 §5 `round_frac_to_int`]. `ENT` — obcięcie ku zeru (P1.4) [03 §6.4].
+- **Literały dziesiętne:** dokładne przeliczenie (`10^k` jako liczby dużej precyzji; małe `BigUint` na `u128` lub tablicy `u64`) i zaokrąglenie do 38 bitów. Test 0,1 (PO 1.1) i tabela G 29.
+- **Dwuprecyzja** (`DOD`, `MND`, `DZD`, `CZD`, `DRD`, `ABD`, [03 §8]): poza rdzeniem, M8 (PO 1.12).
+
+### 3.3. Funkcje elementarne (`SIN`, `COS`, `EXP`, `LN`, `PWK`, `ARC`, …) — problem
+
+Oryginalna biblioteka SAKO (Część III „Biblioteka”, nieznana, PO „Czego szukać” pkt 1) zwracała wartości z jakimś **błędem własnym** funkcji, nie „poprawnie zaokrągloną” wartością. Odtworzenie bitów wymagałoby jej algorytmów. Dlatego:
+
+- **[propozycja] Tryb domyślny `funcs = correct`:** wynik **poprawnie zaokrąglony do 38 bitów mantysy** (z funkcji obliczonej z zapasem precyzji), nie algorytm biblioteki ZAM-41. Rozbieżności z wydrukami w ostatniej cyfrze są wtedy możliwe — liczone jako różnica ≤ 1 ulp w testach JL (patrz §7.3).
+- **Zakaz użycia `f64::sin` itp. jako wyniku**: `f64` ma 53 bity, więc wynik po zaokrągleniu do 38 bitów obciążony jest ryzykiem **podwójnego zaokrąglenia** (przypadek, gdy dokładna wartość leży blisko połowy między dwiema liczbami 38-bitowymi, a `f64` ją przesunął). Dla 53−38 = 15 bitów zapasu błąd jest rzadki (~2^−15 przypadków), ale niezerowy i niereprodukowalny między platformami (libm przeglądarki vs natywna).
+- **Rozwiązanie:** własne obliczenia w arytmetyce stałoprzecinkowej `u128`/„double-double” z ≥ 64 bitami zapasu (szeregi Taylora/CORDIC z redukcją argumentu, stałe π, ln 2 z bitową precyzją), a następnie jedno zaokrąglenie do 38 bitów. `f64` wolno użyć **pomocniczo**: jako przybliżenie startowe i w testach (oracle z tolerancją), nigdy jako wynik przy `funcs = correct`.
+- Tryb opcjonalny `funcs = klib` (po znalezieniu biblioteki, M9+): dokładny algorytm oryginału — interfejs `trait Elementary { fn sin(&self, x:Flt48)->(Flt48,Err) … }` pozwala podmienić.
+- Błędy dziedziny (`AL`, `AX`, `LN`, `EX`, `AP`, `AS` [10 §3.2; 04 §9.2]) są zgłaszane wg tabeli kodów, niezależnie od trybu.
+
+### 3.4. Bloki, struktury, pamięć [06]
+
+- **Pamięć = `Vec<u32>` słów 24-bitowych** (adres = indeks słowa) [06 §10.1 pkt 1]. Całkowita = 1 słowo, ułamkowa = 2 kolejne. Zmienne proste i bloki są przydzielone w jednej płaskiej tablicy, co zapewnia aliasy: `K(4)` niszczące `J(0)`, `L(2,2) ≡ K(2)`, `K(7)` ↔ `I(2)` + połowa `N(0)` [G 70; 06 §10.1].
+- **Rozmiar bloku:** `BLOK (n1,…,nm)` ma `∏(ni+1)` elementów (**n+1**, od 0) [06 §10.2]. **Kolejność w wierszach (row-major):** `poz = (…((I1·d2 + I2)·d3 + I3)…)·dm + Im`, `adres = baza + poz·(1|2)`. `STRUKTURA` zmienia tylko wymiary `d_j` dla pary (zdanie, nazwa); kontekst wymiarów przypisany do odcinków tekstu (ostatnie wykonanie zdania `STRUKTURA`) [06 §5, §10.2].
+- **Kolejność przydziału (zgodność aliasów):** stos **malejący**: pierwszy zadeklarowany blok najwyżej, kolejne niżej [06 §6.3; 08 §11 pkt 10; PO 5.4 — niepewne]. Zmienne proste przy pierwszym wystąpieniu, wewnątrz tej samej płaskiej przestrzeni. Dokładne adresy absolutne (luki 7032/7028, POST MORTEM) są P3 — adresy bazowe konfigurowalne (`mem_base`, `mem_top`), domyślnie wartości z przykładów G 288/JL [wniosek].
+- **Brak kontroli indeksów** domyślnie; tryb `safe` (opcja): dla każdego dostępu do elementu `poz ∈ [0, ∏d_j)` dla zadeklarowanych wymiarów, inaczej błąd wykonania „INDEKS POZA BLOKIEM” (własny kod, bez numeru z Dodatku H); w trybie `safe` aliasowanie poza blok daje błąd, więc część przykładów G (T-aliasy) **musi** iść w trybie `compat` [06 §10.2; PO 5.3]. Statyczne stałe indeksy poza zakresem → błąd translacji (24/27/30) zawsze.
+- **Niezainicjowana pamięć:** domyślnie zera (P1.5.1); opcja `uninit = zero | pattern | warn` (wzorzec `…` i ostrzeżenie przy odczycie niezapisanego słowa — przez bitmapę „dotknięć”).
+- **`TABLICA`/`TABLICA OKTALNA`:** dane inicjowane **przy każdym wejściu do rozdziału** [G 215; 06 §10.3].
+- **`ADR`**: zwraca adres słowa w płaskiej przestrzeni — dosłownie zgodny z `mem_base`.
+
+### 3.5. Podprogramy: ramki statyczne [08 §11]
+
+- Każdy podprogram ma **jedną statyczną ramkę** (parametry formalne + lokalne zmienne) w przestrzeni pamięci; adres powrotu na osobnym stosie `Vec<RetAddr>` (bez zagnieżdżania ramek) [08 §11 pkt 3].
+- **Brak rekurencji**: wykrycie wywołania, gdy ramka jest „aktywna” → błąd wykonania „REKURENCJA NIEDOZWOLONA” (PO 6.1; opcja `recursion = error | allow-stack`, w trybie `allow-stack` ramki są kopiowane — odstępstwo, nie wzorzec).
+- Parametry formalne **trwają** (nie są czyszczone po `WROC`; `PODSTAW` aktualizuje tylko niepuste) [08 §11 pkt 4]. Kolejność wywołania: argumenty lewo→prawo, wpis do formalnych, bloki przez nazwę (referencja = adres początku pola), zmienne wynikowe proste kopiowane po `WROC` [08 §11 pkt 5–6].
+- Funkcje formalne: wskaźnik `SubId` + zapamiętane parametry [08 §11 pkt 7]. Typy parametrów nie są sprawdzane w trybie `compat` (efekt bitowy); w `strict` — błąd [08 §11 pkt 8; PO 6.2].
+- Wartość funkcji w „rejestrze wyniku” `n ( ) = a`; typ wartości = typ wyrażenia [08 §5].
+
+### 3.6. Rozdziały i bęben [08 §6; 09]
+
+- **Rozdział** = osobna jednostka kodu + dane inicjalne (`TABLICA`), współdzielone pamięć bloków. `IDZ DO ROZDZIALU e` ładuje kod rozdziału; **nie zeruje** i **nie dotyka** pamięci danych, w której leżą bloki (przydział tym samym algorytmem od tego samego adresu, [G 216; 08 §11 pkt 10]). Po powrocie do wcześniej wykonywanego rozdziału: regeneracja `TABLICA` i brak wartości formalnych (G 215). Tablica `Vec<Chapter>`, `chapter_no ≤ 32000`.
+- **Bęben:** `Vec<u32>` słów krótkich, indeksowany od 0; ułamkowa = 2 słowa, blok = rozmiar w słowach [09 hints pkt 1]. Pojemność parametr (domyślnie 40 000, wg `BEB = 42384` w JL) [09 hints pkt 3]. Adres poza pojemnością → błąd własny (oryginał milczy). Trwa między rozdziałami; w obrębie jednego uruchomienia w pamięci, opcjonalnie plik (`--drum plik.bin`) [09 hints pkt 4].
+- **Taśmy magnetyczne** [09 hints pkt 5–10]: każda stacja 0–7 = abstrakcja `trait Tape { fn open(...); fn read_block(); fn write_block(); fn rewind(); fn find(name4,section); fn chr(&self)->u8; fn btm(&self)->u32 }`; implementacje: **plik** (CLI), **bufor w pamięci/IndexedDB-like** (WASM). Format rekordów logicznych: `MEP{nazwa[4], sekcja, ważność}`, `DANE{≤1024 słów}`, `MEK`, `MKS`, `MKZ`. Rozmiar bloku 1024 (PO 7.3). Wartości `CHR`/`BTM` wg G 389–390. M6+ (poza rdzeniem).
+
+---
+
+## 4. Wejście i wyjście
+
+### 4.1. Kodowanie znaków [02 §7; 07 §8]
+
+- Wewnętrznie **KW6** (kody 0–63, A=21, `0`=48, SP=1, NL=58) wszędzie tam, gdzie program widzi kody: bloki `CALKOWITE` z znakami, `CZYTAJ WIERSZ`, `DRUKUJ WIERSZ` [07 §8.4; 02 §10 pkt 9]. Tablica `KW6 <-> char` w module `kw6.rs` (wiersze 12 i 61 niepewne, PO 9.4 — oznaczone `?`).
+- Na zewnątrz **UTF-8**: strumień wyjściowy tłumaczony KW6→Unicode (`◊` → `◊` lub `*`/`x` wg opcji `out_glyphs`); znaki spoza KW6 w `TEKST` i komentarzach przechodzą bez klasyfikacji [02 §10; PO 4.7]. NL = `\n` (opcja `eol=crlf`); `LINIA 0` = `\r` [07 §8.1].
+- Wejście: UTF-8 → KW6 z błędem dla znaków niemapowalnych w kontekstach klasyfikowanych (tekst surowy zachowuje bajty).
+
+### 4.2. Zdania we/wy [07]
+
+- **`DRUKUJ`**: lista rozwijana do ciągu zdań z jednym elementem, parametry `a1…a3` obliczane przed każdym wydrukiem [07 §8.4]. Formatowanie **dokładnie wg algorytmu §8.2** (`fmt_int`, `fmt_real`, sufiks wykładniczy 4 znaki, spacje przed znakiem, `a1 = 0`, `a3`, przepełnienie → `E+k`). Konwersja Flt48 → `x` w formacie dziesiętnym: liczba całkowita dokładna (`mant·2^c` jako `BigUint`/`u128`), zaokrąglenie **do 12 cyfr znaczących połówka w górę**, potem do `a2` miejsc — **arytmetyka dziesiętna dokładna, nie `f64`** (patrz 07 §8.3: naiwne `round()` na `double` łamie `-3.15 → -3.2`, `9.995 → 10.00`). Wariant (b) „konwersja binarno-dziesiętna maszyny” zarezerwowany dla emulatora [07 §8.3].
+- `DRUKUJ OKTALNIE` (8 cyfr całkowita, 16 ułamkowa, `dd.dd.dd.dd`), `DRUKUJ WIERSZ`, `TEKST` (następny wiersz źródła, przycięcie znaków nieistotnych), `TEKST WIERSZY n`, `LINIA n`, `SPACJA n`, `STRONA` [07 §8.4].
+- **`CZYTAJ`**: tokenizer danych w dwóch trybach — zmienna prosta (pierwsza liczba, reszta wiersza pomijana), blok (do wiersza `*`, sprawdzenie liczby danych); komentarz od litery do `=`, `:` lub NL; koniec danych → przyczyna zakończenia 62 (PO 4.7) [07 §8.4; PO 4.5].
+- **`SEL`/`DOL`/`ODL`** (zmiana urządzenia): jedno wyjście (PO 4.8) z oznaczeniem urządzenia opcją `--out N=plik`.
+
+### 4.3. Źródło programu a dane
+
+Program i dane na jednym wejściu (jak taśma ZAM-41: czołówka, program, dane po `DANE`/pustych wierszach, [testy w tests/from-books/programy/](../tests/from-books/programy/)) albo osobno: `sako prog.sako --input dane.txt` (dane z osobnego pliku). W trybie jednoplikowym separator: wiersz zaczynający się od `DANE` (jak JL).
+
+### 4.4. Strumienie w CLI i w WASM
+
+Rdzeń widzi tylko traity (bez `std::io`):
+
+```rust
+trait Output { fn put(&mut self, bytes: &[u8]); fn flush(&mut self) {} }       // KW6→UTF-8 robi warstwa wyżej
+trait Input  { fn next_line(&mut self) -> Option<String>; }                     // None = koniec danych
+trait Host   { fn out(&mut self, dev: u8) -> &mut dyn Output; fn inp(&mut self, dev: u8) -> &mut dyn Input;
+               fn tape(&mut self, n: u8) -> Option<&mut dyn Tape>; fn now_ms(&self)->u64; fn key_register(&self)->u32; }
+```
+
+| | CLI | WASM |
+|---|---|---|
+| Wyjście | `stdout` (lub `--out plik`), buforowane | bufor w pamięci WASM, przekazywany do JS co N kroków/na `flush` |
+| Wejście | `stdin`/plik danych | bufor przekazany z JS; `next_line` zwraca `None` = brak danych (błąd 62, bez blokowania) |
+| Pętla | blokująca | `run(max_steps)` zwraca `Yield`; JS wznawia (nie zawiesza karty), opcja `Worker` |
+| Czas/klucze | `Instant`, `--keys 0b…` | JS |
+| Taśmy/bęben | pliki | pamięć + eksport/import blobów |
+
+WASM: `wasm-bindgen`, API `new Interp(source, opts)`, `step(n)`, `take_output()`, `feed_input(str)`, `snapshot()` (pamięć dla widoku zmiennych). **[propozycja]** brak wątków; brak `std::time` w rdzeniu.
+
+---
+
+## 5. Czołówka i diagnostyka [10]
+
+### 5.1. Które zdania czołówki obsłużyć [10 §1–2, §6]
+
+| Zdanie | Obsługa | Uwagi |
+|---|---|---|
+| `PROBLEM`, `PROGRAM`, `SAKO`, `TYTUL`, `NAZWA`, `PROBLEM : SAKO, PROGRAM, ZAKO` | rozpoznać i **zignorować** (środowisko zewnętrzne); `TYTUL` opcjonalnie do nagłówka | poprawny nagłówek JL: [testy w tests/from-books/programy/](../tests/from-books/programy/) |
+| Wejścia/wyjścia `0 = PCTP (CTP1, DM2C)`, `wy:0 = pdw(…)` | rozpoznać; mapować `0–15` na strumienie `Host` | domyślnie `0 = stdin/stdout` [G 232] |
+| `NIWELUJ NADMIARY : TAK/NIE` | **obsługa pełna** — przełącznik zachowania Float48 (§3.2); domyślnie NIE [10 §6 pkt 2] | CLI `--niweluj` nadpisuje |
+| `KLUCZE : n,m,…` | **obsługa pełna** — 24-bitowy rejestr kluczy (`GDY KLUCZ`) | CLI `--keys 4,7` nadpisuje; PO 3.6 (numeracja bitów) |
+| `LIKWIDUJ STOP` | pominąć (w CLI nie ma operatora) | |
+| `POST MORTEM`, `CHOWAJ SLOWNIKI` | jeden tryb diagnostyczny (§5.2) | |
+| `OPISZ PROGRAM` | opcjonalnie: wypisać opis rozdziału (JL 4, 6, 8) | M5+ |
+| `IGNORUJ BLEDY` | tłumi ostrzeżenia translacji (215, 216, 223, 226) i 71 [PO 8.1] | |
+| `MINIMALIZUJ`, `WYMAGANY BEBEN`, `BEBEN` | `WYMAGANY BEBEN` ustawia pojemność bębna; reszta ignorowana | |
+| `TRANSLACJA`, `ZAPISZ`, `KONIEC`, `POBIERZ` | `TRANSLACJA` = zwykłe wykonanie programu; pozostałe (biblioteka na taśmie) poza M6 | [10 §2.5] |
+| `OGRANICZ`, `INFORMUJ`, `WEOT` (JOM) | ignorować | niezdefiniowane w G (PO 8.3) |
+
+W trybie bez czołówki (czysty program SAKO, domyślnie w playgroundzie): czołówka syntetyczna z opcji CLI (`header = optional`, przełącznik z §6).
+
+### 5.2. Błędy wykonania i POST MORTEM [10 §3, §6; G 286–290, 386–390]
+
+- **Komunikat błędu wykonania:** 64 gwiazdki, dwuliterowy kod (Dodatek H), opcjonalnie nazwa funkcji/numer wiersza, na bieżącym wyjściu programu [10 §6 pkt 4; G 288, 386]. Podział kodów na „kontynuuj” (z wartością zastępczą) i „stop” (przyczyny 0, 2, 3, 62, 77) zgodnie z tabelą §3.2 rozdz. 10 — **tabela w kodzie jako `const KODY: &[(&str, Action, ...)]`** generowana z dokumentu, żeby się nie rozjeżdżała.
+- Błąd stałoprzecinkowy: tylko wskaźnik nadmiaru (`GDY BYL NADMIAR`), bez komunikatu.
+- **Zakończenie programu:** `STOP etykieta` → `PRZYCZYNA ZAKONCZENIA: STOP 1A`; dojście do `KONIEC` bez `STOP` → traktować jak `STOP` z przyczyną (domyślnie ostrzeżenie), PO 3.1; błąd twardy → numer z Dodatku L [G 396–397].
+- **POST MORTEM [wniosek]:** po zakończeniu wypisz przyczynę i wartości zmiennych (nazwa, wartość, dla bloków do 15 elementów, [10 §6 pkt 2–3]). Adresów nie ma sensu odtwarzać dosłownie, bo kod jest poza pamięcią; opcja `--postmortem=addr` drukuje adresy płaskiej przestrzeni wg `mem_base`. Układ wydruku (nagłówek `ZAM 41 - SO 141…`, słownik etykiet) — opcjonalny `--sysprint`, wzorzec: wydruki JL (PO 4.10).
+
+### 5.3. Błędy translacji [10 §3.1; G 377–382]
+
+- **Format czteropolowy** (`ROZDZIAL n`; etykieta/`POCZ`, wiersz względny, `BLAD n`, `GLOW/CZOL/*NAZ`) [10 §6 pkt 5; G 377], drukowany przed wykonaniem; program z błędem składni **nie jest wykonywany** (grupy 2–3 sprowadzone do tego).
+- Numery Dodatku G stosujemy tam, gdzie reguła jest jednoznaczna: 1 (wiersz > 120), 2 (przeniesienie niedozwolone), 10/26/31/75/95 (`POWTORZ`/etykiety), 21–24, 27–30, 33, 36–38, 71, 77, 78, 98, 101 [06 §10.3; 05 §13; 08 §11]. Błędy bez przypisanej reguły (kody 200–251 taśmy/czołówka) — numer najbliższy lub `0`, z opisem tekstowym. Lista numerów jako `enum TransErr` z mapą na teksty z G 378–382.
+
+---
+
+## 6. Przełączniki dialektu i decyzje P1
+
+### 6.1. Przełączniki [12 §5]
+
+Struktura `Config { dialect, … }` ładowana z `--dialect`, z czołówki i z trailera pliku wykonywalnego (§8.3). Wartości domyślne = **ZAM-41**.
+
+| Przełącznik | ZAM-41 (domyślne) | ZAM-2 | Rozdz. |
+|---|---|---|---|
+| `fraction` | zmiennoprzecinkowy 48 b, mantysa 38 b (§3.2) | stały przecinek 35 b ze skalą (stan globalny) | 03 |
+| `int_range` | ±8 388 607 | ≤ 131071 | 03 |
+| `scale_stmts` | pomijaj jako komentarz; `SKL` błąd | wykonuj | 03, 06 |
+| `unary_minus` | obejmuje całe wyrażenie (G 56–57) | wiąże pierwszy iloraz (W2 def. 27) | 04 §2.4a |
+| `plus_minus_levels` | `-` wyżej niż `+` | jeden poziom | 04 §2.4b |
+| `mul_div_levels` | dwa poziomy (`◊` ściślej niż `/`) | dwa poziomy; JL §8.2.9: jeden — [sprzeczność] | 04 |
+| `mul_sign` | `◊`, opcjonalnie `x`, `×`; `*` potęga | `×`, `x`, `*` | 02, 04 |
+| `zero_pow_zero` | `0*0` = 1 | błąd | 03 |
+| `round_frac_to_int` | zaokrąglenie do całości, potem obcięcie | zaokrąglenie | 03 |
+| `overflow` | wskaźnik całkowity + osobne błędy zmiennoprzecinkowe | jeden wskaźnik | 03, 05 |
+| `relations` | `>`/`]`, `=`; zero=zero (`>` fałsz, `=` prawda) | `>`, `=`; przez `A-B` | 04 §6 |
+| `word_bits` | 24/48 | 18/36 | 04 §5 |
+| `keys` | 24 | 36 | 05 |
+| `char_code`, `eol` | KW6, LF | Ferranti/dalekopis, CR | 02 |
+| `line_limit` | 120 znaków istotnych (błąd 1) | brak; wydruk 69 | 02, 07 |
+| `comment_markers` | `K)`, `:` | `K)` | 02 |
+| `print_format` | `(a1[,a2[,a3]])`, wykładnicze `E±dd`, `STRONA` | `(I[.J])`, pole za małe → stop | 07 |
+| `drum_unit` | słowo krótkie (ułamkowa = 2) | słowo długie (1 miejsce) | 09 |
+| `tapes` | `OTWORZ…ZMIEN`, `CHR`, `BTM` | błąd translatora | 09 |
+| `chapters` | numer ≤ 32000; `KONIEC ROZDZIALU` pomijany | numer ≤ 99999; wymagane | 05, 08 |
+| `functions_set` | pełny Dodatek B | podzbiór | 04 |
+| `header` | czołówka opcjonalna w interpreterze (dla zgodności: rozpoznawana) | brak | 10 |
+| `sas_inserts` | błąd/ostrzeżenie (§1.2) | poza zakresem | 13 |
+| `multi_assign`, `F()=` | dozwolone | błąd | 05 |
+
+Plus przełączniki własne interpretera (nie z dialektu): `mem_mode = compat|safe`, `uninit`, `recursion`, `funcs`, `sas`, `mant_round`, `int_overflow_value`, `niweluj`, `out_glyphs`. Zasada [12 §5]: co nie ma w tabeli — jak ZAM-41. ZAM-2 (stały przecinek ze skalą, 18-bitowe całkowite) wymaga **osobnego `Num` backendu** (trait `Arith`), dlatego rdzeń nie zakłada `Flt48` w typach AST — `Expr` jest generyczne po `A: Arith` albo operuje na `enum Value`. **[propozycja]** na start `Value { Int(Int24), Flt(Flt48) }`, a backend ZAM-2 dołożony jako `Value::Fx(...)` (M7), bez refaktoru AST.
+
+### 6.2. Decyzje domyślne dla pytań P1 ([PO](sako/pytania-otwarte.md))
+
+| Pytanie (PO) | Decyzja domyślna | Jak zmienić, gdy znajdą się dowody |
+|---|---|---|
+| **1.1** zaokrąglanie/obcinanie mantysy (stałe `E`, `+ − ◊ /`) | zaokrąglenie do najbliższej, połówka od zera; opcja `hw_kw` odtworzy `pao_z` z KO | `Config::mant_round`; porównanie z JL 106–135 (§7.3); jedna funkcja `round_mant(sticky, guard)` |
+| **1.2** wartość po nadmiarze całkowitym | zawinięcie 24-bitowe + flaga | `int_overflow_value`; testy T29 ([03]); jedna funkcja `wrap(Int)` |
+| **1.3** zaokrąglenie ujemnych połówek c←u (−7.5) | symetrycznie od zera (−8) | `frac_to_int_tie = away | up | even`; przykład JL z ujemnym przypisaniem |
+| **1.4** `ENT`, znak `MOD` dla ujemnych | obcięcie ku zeru; reszta z dzielenia obciętego | `ent_mode = trunc|floor`; wydruk JL z `ENT(-x)` |
+| **2.1** wiązanie minusa i `+/-` | reguła G dosłownie | `unary_minus`, `plus_minus_levels` (§6.1); tabela priorytetów w parserze |
+| **2.2** `◊` vs `/` jeden/dwa poziomy | G (dwa poziomy: `A◊B/C◊D = (A◊B)/(C◊D)`) | `mul_div_levels` |
+| **2.3** kolejność obliczania operandów/indeksów | lewa→prawa; indeksy lewej strony po prawej | `eval_order`; tylko funkcje z efektami (`SEL`, `CZD`) to zauważą |
+| **3.1** dojście do `KONIEC` bez `STOP` | jak `STOP` z komunikatem „KONIEC BEZ STOP” | `end_without_stop = stop|error`; po sprawdzeniu Dodatku L (G 396–397) |
+| **3.2** inicjalizacja `i = j` przy wspólnym `* *)` | zewnętrzna pierwsza (rozwinięcie G 91) | kolejność w `lower_powtorz()` |
+| **4.1** zaokrąglanie `DRUKUJ`, cyfry > 12 | 12 cyfr znaczących połówką w górę (dziesiętnie dokładnie), dalsze zera | `print_digits = 12`, `print_tie`; wariant (b) emulator |
+| **5.1** wartość niezainicjowanych | zera | `uninit` (§3.4); porównanie z post mortem JL |
+| **1.5** `/0` ułamkowe, `NIWELUJ` | `ZZ` zawsze; całkowite: nadmiar, wynik 0 | `div0_mode` |
+| **1.6** niedomiar | `NIWELUJ: TAK` → zero; `NIE` → komunikat | `underflow_mode` |
+| **1.7** zero ułamkowe/`−0` | kanoniczne `+0`, ±0 równe w porównaniach | `zero_canon` |
+| **1.10** zakres literału całkowitego | G (8 388 607) | stała |
+| **2.4** `PWK(x<0)`, `ARC`, `SUM`/`ILN` | `AP`; `ARC ∈ [0,2π)`; `ILN` od 1 | tabela funkcji |
+| **4.2–4.4** druk G (błędy składu) | reguła z 07 §8.2; testy sporne oznaczone `xfail` | lista `xfail` w harnessie (§7.2) |
+| **6.1** rekurencja | błąd | `recursion` |
+| **3.3 / 5.3** `SKOCZ WEDLUG` poza zakresem; indeksy | `0..n`, poza = błąd; indeksy bez kontroli (`compat`) | `mem_mode` |
+
+Każda decyzja jest **jedną stałą/funkcją w module `policy.rs`** z komentarzem odsyłającym do pozycji PO, tak by dowody ze źródeł wymagały zmiany jednego miejsca i ponownego uruchomienia korpusu (zobaczenie różnicy w testach, nie „na oko”).
+
+---
+
+## 7. Testy
+
+### 7.1. Piramida
+
+1. **Jednostkowe — arytmetyka bitowa** [03 §11 „Przypadki testowe”; G 27–29, 31]:
+   - Int24: wzorce `00000000`/`40000000` (±0), `37777777`/`77777777` oktalnie (±8 388 607), nadmiar `I = 10*8/102`-podobne (T29), `MOD`/`DIV` przez 0.
+   - Flt48: tabela transpozycji G 29 (`0,1 → 3146.3146… | 14531400…`), zero `…4000.0377`, 2^255·(1−2^−38), 2^−255; normalizacja; zaokrąglenie 1 ulp; konwersje c↔u.
+   - **Property tests** (`proptest`): `unpack(pack(x)) = x`; `a+b = b+a`; `(a◊b)/b ≈ a` w tolerancji 2 ulp; porównanie z implementacją referencyjną w `BigRational` (zaokrąglenie do 38 bitów) dla losowych par.
+2. **Jednostkowe — parser:** drzewa wyrażeń w trybach `unary_minus`/`plus_minus_levels` [04 §2.4]; rozstrzyganie zwrot/przypisanie (`GDYA=B:1,INACZEJ2` vs `STOP=3`) [11 §5]; zwroty ze spacjami; nazwy 4/3 znaki.
+3. **Formatowanie:** test **ściśle znak po znaku** na testach z G w [tests/from-books/drukuj/](../tests/from-books/drukuj/), [tekst/](../tests/from-books/tekst/) i [wejscie/](../tests/from-books/wejscie/) (porównanie `ścisłe`, spacje na końcu oznaczone `|`) oraz programach G 114–136 w [programy/](../tests/from-books/programy/); przypadki spornych błędów druku (PO 4.2–4.4) jako `xfail` z komentarzem. Dodatkowo testy algorytmu §8.2 rozdz. 07: `-3.15→-3.2` (a2=1), `9.995→10.00`, `24.789→24.79`.
+4. **Korpus programów** [tests/from-books/programy/](../tests/from-books/programy/): 14 programów JL z wydrukami maszynowymi (porównanie po **normalizacji spacji**, token po tokenie; pomijanie nagłówka systemu, słownika etykiet i adresów post mortem), 25 programów SB i 7 krótkich programów G (wydruki „w tekście”, rygorystycznie tylko to, co jest ściśle oznaczone). Dane z sekcji Dane testu.
+5. **Różnicowe (w przyszłości):** wyjście interpretera = wyjście emulatora ZAM-41 na tym samym SAS.
+
+### 7.2. Harness korpusu
+
+`tests/corpus.rs` wczytuje wszystkie `tests/from-books/**/*.sako.md` (format: [tests/from-books/README.md](../tests/from-books/README.md)), uruchamia interpreter dla każdego przypadku i porównuje wydruk według metadanej `porównanie` (`ścisłe` | `spacje-luźne`); `pomiń:` i przyszłe `xfail` w metadanych pliku. Raport: lista zgodnych/niezgodnych z **pierwszą różnicą** i odsyłaczem do pytania otwartego; uruchamiany w CI. Zero fałszywej pewności: test niezgodny wskazujący P1 to *wynik badawczy* (dowód do przełączenia decyzji), nie awaria — stąd `xfail` z numerem PO i skrypt `cargo run --bin corpus -- --sweep policy` uruchamiający korpus dla wszystkich kombinacji przełączników P1 i pokazujący, która kombinacja zgadza się z maszynowymi wydrukami (to realny mechanizm rozstrzygania PO 1.1–1.4).
+
+### 7.3. Tolerancje
+
+- Wydruki JL zawierają funkcje elementarne (`SIN`, `LN`, `EXP`, `PWK`): porównywać z tolerancją ostatniej drukowanej cyfry (±1) dopóki `funcs = correct` (§3.3); pozycje rozbieżne raportować osobno (wskazówka o algorytmie biblioteki).
+- Testy uruchamiać w środowisku z toolchainem Rusta (zob. R9).
+
+---
+
+## 8. Struktura repozytorium i kamienie milowe
+
+### 8.1. Układ (workspace Cargo) [propozycja]
+
+```
+sako-rs/
+  Cargo.toml                 # workspace
+  crates/
+    sako-num/                # Int24, Flt48, dużoprecyzyjne, funkcje elementarne, formatowanie liczb (bez I/O) — czysta, testowalna
+    sako-syntax/             # preprocess, KW6, lexer, parser, AST, błędy translacji (Dodatek G)
+    sako-sema/               # tablica symboli, typowanie, etykiety, POWTORZ→lowering, przydział pamięci, rozdziały
+    sako-vm/                 # Machine, pamięć, bęben, taśmy (traity), diagnostyka (Dodatek H/L), POST MORTEM
+    sako-io/                 # Output/Input/Host, formatowanie DRUKUJ, CZYTAJ, kodowania
+    sako-config/             # Config, dialekty, policy (P1)
+    sako-cli/                # bin `sako`: run, check, bundle, exe-mode
+    sako-wasm/               # wasm-bindgen API + playground (web/)
+  tests/
+    corpus.rs, corpus.toml   # harness
+  docs -> ../docs            # symlink lub submoduł do tych dokumentów
+```
+
+Zależności: `num` ← `syntax` ← `sema` ← `vm`; `io`, `config` przekrojowe; `cli`/`wasm` na szczycie. `sako-num` bez `std` (tylko `alloc`) — dzięki temu WASM mały, a arytmetykę da się później użyć w emulatorze.
+
+### 8.2. Kamienie milowe (S ≈ dni, M ≈ 1–2 tygodnie, L ≈ miesiąc; kolejność nie zakłada zespołu)
+
+| Mk | Zakres | Odbiór (test) | Złożoność |
+|---|---|---|---|
+| **M1** | preprocess (wiersze, przeniesienia, komentarze), lekser, parser wyrażeń i zdań podstawowych (przypisanie, `SKOCZ DO`, `GDY`, `STOP`, `KONIEC`), **Int24**, **`DRUKUJ` całkowite** `(a1)`, `TEKST`, `LINIA`, `SPACJA`; CLI `run`; harness korpusu (tylko pliki całkowitoliczbowe) | fragmenty G `DRUKUJ (n)`, `TEKST`, `LINIA`, `SPACJA` ściśle | **M** |
+| **M2** | **Flt48** (add/mul/div/konwersje, nadmiar/`NIWELUJ`), literały dziesiętne, `DRUKUJ (a1,a2[,a3])` wg §8.2, `ENT`, `ABS`, `MOD`; `CZYTAJ` zmiennych prostych | G-114, tabele G 29; JL-106 (przykład 01) | **L** (bitowa poprawność, rozstrzyganie P1.1) |
+| **M3** | `POWTORZ`/`*)`, `GDY BYL NADMIAR`, `GDY KLUCZ`, `SKOCZ WEDLUG`, `CALKOWITE`, `BLOK`/`TABLICA`/`TABLICA OKTALNA`, `STRUKTURA`, przypisanie wielokrotne, `CZYTAJ`/`DRUKUJ` bloków, płaska pamięć z aliasami; funkcje elementarne `correct`; pętle ułamkowe | JL-110…JL-135 (przykłady 2–8), SB pierwsze 10 | **L** |
+| **M4** | podprogramy (ramki statyczne, funkcje formalne, `PODSTAW`, `WROC`), rozdziały (`IDZ DO ROZDZIALU`), `OPISZ PROGRAM`, POST MORTEM, kody błędów wykonania (Dodatek H), błędy translacji; bęben (`PISZ NA BEBEN`/`CZYTAJ Z BEBNA`) | JL-143 (10), JL-147 (11), JL-139 (09), przykłady z rozdziałami | **L** |
+| **M5** | **WASM + playground** (`sako-wasm`, `web/`: edytor, pole danych, wyjście, krokowanie, widok zmiennych), brak blokowania (`run(max_steps)`) | uruchomienie JL-106 w przeglądarce, ten sam wydruk co CLI (test porównawczy w Playwright) | **M** |
+| **M6** | **Plik wykonywalny z osadzonym programem** (§8.3), taśmy magnetyczne (`OTWORZ`…), wstawki SAS „whitelista” | `sako bundle prog.sako -o prog && ./prog` daje wydruk | **S–M** |
+| M7 | tryb ZAM-2 (`Arith` stałoprzecinkowy ze skalą, W2) | przykłady W2 (brak w korpusie — najpierw przygotować) | **L** |
+| M8 | dwuprecyzja `DOD…ABD`, `CZD/DRD` | G 314–319 | **M** |
+| M9 | kompilator SAKO→SAS + asembler + emulator ZAM-41; interpreter jako oracle | testy różnicowe | **L+** (osobny projekt) |
+
+### 8.3. Samodzielny plik wykonywalny
+
+Dwa warianty:
+
+- **A. Dołączony tekst (trailer).** Binarka `sako` zawiera cały interpreter. `sako bundle prog.sako [--data d.txt] [--config c.toml] -o prog` kopiuje siebie (`std::env::current_exe`) i dopisuje na końcu: `payload` (UTF-8: program, opcjonalnie dane i Config jako TOML) + `nagłówek[ długość: u64 LE | CRC32 | wersja ]` + sygnatura `"SAKOEXE1"`. Przy starcie plik czyta własne ostatnie 20–32 bajtów; jeśli jest sygnatura, uruchamia program z payloadu (argumenty CLI jako dane/opcje po `--`), inaczej zachowuje się jak zwykłe `sako`. **Plusy:** bez toolchaina Rust u użytkownika, jeden plik, niezależne od platformy (Linux/Windows/macOS-bez-podpisu), także w WASM: „plik wykonywalny” = strona HTML z osadzonym programem. **Minusy:** zmiana pliku po podpisaniu kodu (macOS/Windows Authenticode) łamie podpis — rozwiązanie: podpisywanie po `bundle`; antywirusy mogą marudzić (nieistotne tu).
+- **B. `include_str!` / `build.rs` w czasie budowy.** Program wkompilowany w binarkę (`SAKO_PROGRAM=prog.sako cargo build --release`). **Plusy:** nie ma trailera, można sprawdzić program statycznie w `build.rs`, a nawet przetłumaczyć na `Stmt` w czasie kompilacji (prekompilacja do `static`). **Minusy:** wymaga Rusta (i środowiska budowania) przy każdym programie; nie da się z przeglądarki; wolne.
+
+**[propozycja] Wybór: A** (trailer), tak jak w tym stylu pracuje np. `deno compile` / „self-extracting” binarki; wariant B zostawić jako opcję budowy dla dystrybutorów (`--features embed-from-env`) bez zmian rdzenia. Format trailera wersjonowany (`SAKOEXE1`), tak aby późniejsze kompilowane do SAS programy (M9) mogły mieć inny kontener (`SAKOEXE2`).
+
+---
+
+## 9. Ryzyka i otwarte decyzje projektowe
+
+| # | Ryzyko / decyzja | Skutek | Mitygacja |
+|---|---|---|---|
+| R1 | **Zaokrąglanie mantysy i wartości po nadmiarze nieznane** (PO 1.1, 1.2) | cyfry wydruków mogą się różnić w ostatniej pozycji od JL | konfigurowalne polityki + `--sweep policy` na korpusie (§7.2); najsilniejsze źródło dowodów to JL 106–135 |
+| R2 | **Funkcje elementarne bez dostępu do biblioteki ZAM-41** (§3.3) | niezgodność ostatniej cyfry `SIN`, `LN`… | `funcs = correct` + tolerancja ±1; w razie znalezienia Części III — `funcs = klib` |
+| R3 | **Konwersja binarno→dziesiętna przy `DRUKUJ` ≠ maszynowa** (PO 4.1, 07 §8.3 (b)) | różnice dla wartości w „połowie”, cyfr > 12 | zaokrąglenie 12-cyfrowe z P4.1; wariant (b) do emulatora |
+| R4 | **Parser: kolizje nazwa/zwrot, brak słów zastrzeżonych, 4-znakowe nazwy** | błędne rozpoznanie zdań w rzadkich programach | strategia „najpierw zwrot z pełną składnią, potem przypisanie”; testy kolizji [11 §5]; tryb diagnostyczny pokazujący wybraną interpretację |
+| R5 | **Gramatyka ZAM-41 nie jest zapisana w G** (PO 8.5) — wnioskowana z Dodatku D i W2 | nieznane konstrukcje | wersja parsera luźna, nieznane zdania → błąd „NIEZNANE ZDANIE” z kontekstem, nie „po cichu” |
+| R6 | **Aliasowanie pamięci a tryb `safe`** | `safe` odrzuci przykłady G, które celowo łamią granice | domyślnie `compat`; `safe` tylko ostrzega w korpusie |
+| R7 | **Kolejność przydziału zmiennych i adresów** (PO 5.4) | POST MORTEM i `ADR` nie zgodzą się z adresami z wydruków | adresy to P3; oznaczone jako nieporównywane w harnessie |
+| R8 | **WASM: blokowanie, rozmiar, brak wątków** | zawieszanie karty, duży `.wasm` | `run(max_steps)` + `Yield`; `sako-num` w `alloc`; unikanie `std::fmt` floatów (i tak ich nie używamy) |
+| R9 | **Środowisko: brak gotowego toolchainu Rusta** | nie da się zbudować ani testować | przed M1 przygotować środowisko z `cargo`, `wasm32-unknown-unknown`, `wasm-bindgen-cli`, `wasm-pack` |
+| R10 | **Fałszywa pewność wydruków JL** (skośne skany, spacje) | testy ostre fałszywie czerwone/zielone | normalizacja spacji tylko dla JL; ścisłe testy tylko z G (`␣`) [tests/from-books/README.md] |
+| R11 | **Wstawki SAS** w programach (SIN w G 356 itd.) | programy z `JEZYK SAS` nie działają | rozpoznawane, jawny błąd; M6 whitelist; docelowo kompilator/emulator (M9) |
+| R12 | **ZAM-2** wymaga innego modelu liczb i dialektu parsera; brak przykładów w korpusie | duży koszt bez testów | dopiero po M5; wcześniej przygotować korpus W2 (przykłady W2, PDF 59–95) |
+| R13 | **Rozmiar projektu a „oracle”**: jeśli interpreter ma być wzorcem, każda niepewność P1 to potencjalny falszywy wzorzec | błędne testy emulatora | wersjonowane polityki i etykieta w wydruku `--config-dump` (jakie decyzje P1 były aktywne) |
+
+### Otwarte decyzje projektowe (do zatwierdzenia)
+
+1. Reprezentacja programu: B (lista zdań + AST wyrażeń) — §2.4. **[propozycja]**
+2. Czy parser rozstrzyga indeks/funkcję w parsowaniu (dwuprzejściowo), czy w analizie (§2.2). **[propozycja]**: analizator.
+3. Domyślny tryb pamięci: `compat` w CLI; `safe` w playgroundzie dla edukacji? **[propozycja]** `compat` wszędzie, `safe` opcją.
+4. Zaokrąglanie domyślne mantysy (nearest half-up) do czasu dowodów — **[propozycja]**, patrz §6.2.
+5. Środowisko budowania z Rustem i narzędziami WASM (R9).
+6. Format taśm (własny vs KO 117–122) i pojemność bębna (40 000 słów) — tylko gdy ruszy M6.
+7. Czy czołówka ma być wymagana (`header = required`) w trybie ścisłym zgodności z korpusem JL: **[propozycja]** nie wymagana, rozpoznawana.
+8. Strategia wersjonowania polityk P1 w trailerze pliku wykonywalnego i w wydruku (R13).

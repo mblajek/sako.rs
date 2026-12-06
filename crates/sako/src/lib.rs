@@ -1,0 +1,14 @@
+//! Interpreter języka SAKO (System Automatycznego KOdowania), dialekt maszyny ZAM-41.
+//!
+//! Projekt: `docs/interpreter.md`. Specyfikacja języka: `docs/sako/`.
+
+/// Wersja biblioteki.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn version_is_set() {
+        assert!(!super::VERSION.is_empty());
+    }
+}

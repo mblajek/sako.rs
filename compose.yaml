@@ -1,0 +1,15 @@
+# Użycie:  docker compose run --rm dev cargo test
+services:
+  dev:
+    build: .
+    image: sako-rs-dev
+    working_dir: /work
+    volumes:
+      - .:/work
+      - cargo-registry:/usr/local/cargo/registry
+      - target:/work/target
+    command: ["cargo", "test"]
+
+volumes:
+  cargo-registry:
+  target:

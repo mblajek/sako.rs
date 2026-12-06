@@ -1,0 +1,40 @@
+# SB-083-beben-proste
+
+źródło: SB [83–84]
+wynik: brak
+
+`PISZ NA BEBEN OD 100 : A,B,C`, `CZYTAJ Z BEBNA OD 100 : A,B,C`
+
+## Kod
+```
+WYJSCIE:O=PDW(DW,DDW1);
+PROBLEM:SAKO,PROGRAM.
+
+NIWELUJ NADMIARY:TAK
+TRANSLACJA
+
+ROZDZIAL : 1
+CZYTAJ : A,B,C
+PISZ NA BEBEN OD 100 : A,B,C
+IDZ DO ROZDZIALU : 2
+
+ROZDZIAL : 2
+CZYTAJ Z BEBNA OD 100 : A,B,C
+DELTA = B◊B - 4◊A◊C
+X1 = (-B - PWK (DELTA))/(2◊A)
+X2 = (-B + PWK( DELTA))/ (2◊A)
+DRUKUJ (2.3) : X1,X2
+STOP NASTEPNY
+KONIEC:1
+```
+
+## Dane
+```
+DANE :
+1.
+-3.
+2.
+```
+
+## Uwagi
+Wynik jak SB-081
