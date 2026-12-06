@@ -187,6 +187,46 @@ Oryginalna biblioteka SAKO (Część III „Biblioteka”, nieznana, PO „Czego
 
 - **Rozdział** = osobna jednostka kodu + dane inicjalne (`TABLICA`), współdzielone pamięć bloków. `IDZ DO ROZDZIALU e` ładuje kod rozdziału; **nie zeruje** i **nie dotyka** pamięci danych, w której leżą bloki (przydział tym samym algorytmem od tego samego adresu, [G 216; 08 §11 pkt 10]). Po powrocie do wcześniej wykonywanego rozdziału: regeneracja `TABLICA` i brak wartości formalnych (G 215). Tablica `Vec<Chapter>`, `chapter_no ≤ 32000`.
 - **Bęben:** `Vec<u32>` słów krótkich, indeksowany od 0; ułamkowa = 2 słowa, blok = rozmiar w słowach [09 hints pkt 1]. Pojemność parametr (domyślnie 40 000, wg `BEB = 42384` w JL) [09 hints pkt 3]. Adres poza pojemnością → błąd własny (oryginał milczy). Trwa między rozdziałami; w obrębie jednego uruchomienia w pamięci, opcjonalnie plik (`-b N:plik`, blokowany na czas działania, §4.5) [09 hints pkt 4].
+
+### 3.7. Wstawki SAS: asembler i emulator ZAM-41 [13; ARCH; rozkazy]
+
+Wstawka to kod maszynowy, który współdzieli pamięć ze zmiennymi SAKO [13 §1.4, §8 pkt 1c]. Interpreter wykonuje ją na emulowanym procesorze ZAM-41, a pamięcią maszyny jest płaska tablica `Interp::mem` (adres = indeks słowa, rejestr D = 0, F = 0).
+
+**Moduły** (wszystkie w rdzeniu, bez zależności zewnętrznych):
+
+- `zam41/opcodes.rs`: tabela 93 skrótów z G Dodatek E z wartościami słów (wspólna dla asemblera i emulatora). `PMM` = 49 wg KO (G drukuje 50, jak `UMM`).
+- `zam41/cpu.rs`: rejestry A, M, B, LR, N i jeden krok rozkazu wg [rozkazy §2–§5], adres efektywny wg [ARCH §4]. Nie zna interpretera: zatrzymuje się z powodem (`STO`, rozkaz nielegalny, `SDY`, adres poza pamięcią), a decyzję podejmuje gospodarz.
+- `sas/`: parser i asembler wstawki [13 §2]. Najpierw składnia i długość (do przydziału pamięci), potem słowa dla znanego adresu początku i adresów zmiennych. Błędy mają numery translatora z G (12–16, 47, 48, 50, 54).
+- `interp/sas.rs`: układ pamięci, przekazywanie zmiennych, pętla wykonania, mapowanie zatrzymań na błędy SAKO.
+
+**Układ pamięci maszyny** [wniosek z JL 32, 75; rozkazy §7.1]:
+
+| Adresy | Zawartość |
+|---|---|
+| 0–855 | obszar SO. Słowa 0, 1, 2 zapisują `SDY`, `SLR`, `SUB`. Słowa 4 i 5 to wektory błędów zmiennoprzecinkowych: skok do pułapki gospodarza, który zgłasza błąd SAKO `ZN`/`ZP`/`ZZ` jak w zwykłym wyrażeniu (PO 10.5, polityka `SAS_FLOAT_TRAPS_SAKO`; `false` = `STO 504`/`STO 505` jak w gołym SO). Słowa 6–11 = `STO 506`, 16–30 = `STO 511`, 31 = skok do pułapki symbolicznego we/wy (nieobsługiwane). Wykonanie rozkazu spod adresu 32–855 = wejście do SO, błąd. |
+| od 856 | pola kodu wstawek (każda wstawka swoje), potem miejsca zmiennych prostych z list `JEZYK SAS`, potem ramki podprogramów z wstawkami (etap 2) |
+| dalej | bloki i tablice jak w §3.4; wierzchołek pola przesunięty o obszar SO i kody. `ADR` zwraca adres maszynowy. |
+
+Obraz wstawki (kod, stałe, `REZE` wyzerowane) jest ładowany przy wejściu do rozdziału, tak jak `TABLICA` [G 215]: kod może się sam modyfikować i trzymać dane w `REZE` między wykonaniami w obrębie rozdziału.
+
+**Wykonanie zdania wstawki:**
+
+1. Zmienne proste z listy (w bieżącej jednostce) są kopiowane do swoich miejsc: całkowita jedno słowo, ułamkowa dwa [06 §6.1]. Bloki nie są kopiowane, bo leżą w `mem`. Wskaźnik nadmiaru SAKO trafia do N (PO 10.6, polityka `SAS_SHARES_OVERFLOW`).
+2. LR := pierwsze słowo wstawki; kroki procesora liczą się do limitu kroków programu.
+3. Wstawka kończy się, gdy LR = pierwsze słowo za nią (wykonanie „w kolejności”, PO 10.1). Wtedy zmienne wracają z pamięci, N wraca do wskaźnika nadmiaru i program idzie do następnego zdania SAKO. Skok poza pole bieżącej wstawki (z wyjątkiem słów 0–31) jest błędem wykonania (PO 10.7).
+4. `STO x` (x ≤ 399) kończy program z przyczyną x; x ≥ 400 to błąd wykonania z przyczyną x [rozkazy §7.2]. Rozkaz nielegalny (`PLA`, `OWW`, `PDG`, za długi łańcuch adresowania pośredniego) daje przyczynę 512. `SDY` jest na razie nieobsługiwane (błąd z wartością parametru).
+
+Rejestry A, M, B trwają między wstawkami; zdania SAKO ich nie zmieniają [uproszczenie: kodu zdań SAKO nie emulujemy]. `CKA` czyta rejestr kluczy interpretera (klucz n na bicie n słowa, licząc od lewej) [wniosek].
+
+**Nazwy z listy** działają kumulatywnie we wszystkich dalszych wstawkach tekstu programu (PO 10.2, polityka `SAS_LIST_CUMULATIVE`). Nazwa z listy oznacza w bieżącej jednostce: blok (adres elementu zerowego), zmienną formalną podprogramu (miejsce w ramce, etap 2) albo zmienną prostą (typ z `CALKOWITE`). Pozostałe identyfikatory to etykiety, lokalne dla wstawki (4 znaki znaczące). Etykieta na końcu wstawki wskazuje pierwsze słowo za nią, więc `SKO KONI` wychodzi z wstawki (PO 10.7).
+
+**Etapy:**
+
+1. Wstawki w programie głównym, rozdziałach i podprogramach bez nazw formalnych na liście; pełna lista rozkazów legalnych; liczby, oktalne, teksty, `REZE`, etykiety, `*`, modyfikacja B i adresowanie pośrednie.
+2. Ramka podprogramu [13 §5]: `F'`, `SKO * + n`, po dwa słowa na parametr (argumenty, potem wyniki), bloki przez nazwę jako `SKO baza +`, funkcje jako para `SKO F' +`, `SKO F" +` (adresy zastępcze). `WRO` przez `F'` wraca z podprogramu (w `F'` leży ULR pułapki powrotu). Odbiór: przykład `SIN` z G 356.
+3. (do decyzji) makrorozkazy elementarne (`SCT`, `ART`, `ARS`, `EXP`, `LNX`, `PKS`, `PWN`) liczone przez gospodarza [13 §8 pkt 1b] i wybrane `SDY`.
+
+Poza zakresem (błąd translacji z numerem G): pozostałe makrorozkazy (48: biblioteki M-SAS nie ma w korpusie), funkcje S `.xxx` (54).
 - **Taśmy magnetyczne** [09 hints pkt 5–10; zrobione, M6]: stacje 0–7 to `Tape { blocks: Vec<TapeBlock>, head, chr, capacity_words }` w `interp/tape.rs` (bloki logiczne `Mep{nazwa[4], sekcja, ważność}`, `Data(≤1024 słów)`, `Mek`, `Mks`, `Mkz`; numer bloku TM = indeks). API: `Interp::set_tape/set_reels/tape/reels/current_reel`, `Interp::set_reel_store/release_reels` i trait `ReelStore` (magazyn szpul dla `ZMIEN`; domyślnie `MemoryReelStore`), `Tape::to_bytes/from_bytes`. Rdzeń nie robi I/O; pliki bębna i szpul z blokadami obsługuje CLI (§4.5).
 
 ---

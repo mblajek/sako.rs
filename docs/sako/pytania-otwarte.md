@@ -293,7 +293,16 @@ Linki: `13#3`, `13#5–7`. Rozstrzygnięcie: obraz G 356.
 **10.3. Brak: Część III „Biblioteka” — lista argumentów makrorozkazów numerycznych** — P3 (czytane tylko dla pełnej biblioteki). Link: `13#8`.
 
 **10.4. Wykonanie wstawki SAS bez emulatora ZAM-41** — P2
-Interpreter nie ma kodu maszynowego ani pamięci rozkazów, a treść wstawek w G zależy od układu pamięci. Decyzja: program z wstawką to błąd translacji (kod wyjścia 3), `SAS_INSERT_IS_ERROR = false` pomija wstawki. Rozstrzygnięcie: emulator ZAM-41 (M9).
+Interpreter nie ma kodu maszynowego zdań SAKO, a treść wstawek w G zależy od układu pamięci. Decyzja (zmieniona): wstawki wykonuje emulator procesora ZAM-41 na wspólnej pamięci słów (`docs/interpreter.md` §3.7). Kodu zdań SAKO nie emulujemy, więc adresy kodu i zmiennych prostych są umowne (zmienne proste kopiowane do stałych miejsc na czas wstawki). Rozstrzygnięcie: pełny kompilator SAKO→SAS (M9).
+
+**10.5. Wektory błędów zmiennoprzecinkowych (słowa 4 i 5) w programie SAKO** — P2
+KO 231 podaje stan początkowy `STO 504`/`STO 505` dla gołego SO. Program SAKO zgłasza nadmiar jako `ZN`/`ZP`/`ZZ` [G 390] i zna `NIWELUJ NADMIARY`, więc jego system wykonania musiał mieć własną obsługę pod słowami 4 i 5 [wniosek]. Decyzja: `SAS_FLOAT_TRAPS_SAKO = true`, błąd zmiennoprzecinkowy we wstawce zgłasza się tak samo jak w wyrażeniu SAKO; `false` = `STO 504`/`STO 505`. Linki: `zam-41/rozkazy.md` §5.2, §7.1.
+
+**10.6. Wskaźnik nadmiaru SAKO a wskaźnik N maszyny** — P3
+`GDY BYL NADMIAR` [05] bada wskaźnik, który na maszynie jest najpewniej rejestrem N (`PZN` „przeskocz przy zerze nadmiaru”) [wniosek]. Decyzja: `SAS_SHARES_OVERFLOW = true`, N na wejściu do wstawki = wskaźnik SAKO, po wyjściu odwrotnie. Rozstrzygnięcie: kod translatora SAKO (poza korpusem).
+
+**10.7. Etykieta na końcu wstawki; skok poza wstawkę** — P3
+G wymaga etykiet przed instrukcjami [G 339], ale nie zabrania etykiety przed `JEZYK SAKO`; na maszynie wskazywałaby kod następnego zdania. Decyzja: dozwolona, skok na nią kończy wstawkę. Skok w inne miejsce poza wstawką (poza słowami 0–31) to błąd wykonania, bo kodu zdań SAKO nie emulujemy.
 
 ---
 

@@ -12,6 +12,7 @@ pub mod parser;
 pub mod runner;
 pub mod source;
 pub(crate) mod versions;
+pub mod zam41;
 
 /// Wersja biblioteki.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
