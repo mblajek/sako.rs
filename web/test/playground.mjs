@@ -1,11 +1,11 @@
 // Test w przeglądarce: JL-106 w playgroundzie daje ten sam wydruk co CLI (web/test/jl106.expected,
-// wygenerowany: sako -d jl106.dane jl106.sako). Uruchomienie (serwer: cbox serve web 8080):
-//   cbox browser node web/test/playground.mjs
-import { chromium } from "/opt/shot/node_modules/playwright/index.mjs";
+// wygenerowany: sako -d jl106.dane jl106.sako). Uruchomienie przy działającym podglądzie (web/README.md):
+//   node web/test/playground.mjs   (zmienne URL i PLAYWRIGHT opcjonalne)
+const { chromium } = await import(process.env.PLAYWRIGHT || "playwright");
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 
-const url = process.env.URL || "http://web:8080/";
+const url = process.env.URL || "http://localhost:8080/";
 const expected = readFileSync(new URL("./jl106.expected", import.meta.url), "utf8");
 const browser = await chromium.launch({ chromiumSandbox: false });
 const page = await browser.newPage();

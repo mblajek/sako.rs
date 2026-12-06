@@ -4,16 +4,18 @@ Interpreter SAKO w przeglądarce: czysty HTML/CSS/JS, bez frameworków i CDN. Rd
 
 ## Budowanie i uruchomienie
 
-Z katalogu głównego repozytorium (cbox, nie lokalny Rust):
+Z katalogu głównego repozytorium (obraz z `Dockerfile`; lokalny Rust z celem `wasm32-unknown-unknown` też wystarczy: `sh web/build.sh`):
 
-    cbox rust sh web/build.sh        # buduje i kopiuje web/sako.wasm (nie trafia do gita)
-    cbox serve web 8080              # podgląd: http://localhost:8080, z kontenera http://web:8080
+    docker compose run --rm dev sh web/build.sh   # buduje i kopiuje web/sako.wasm (nie trafia do gita)
+    python3 -m http.server -d web 8080            # podgląd: http://localhost:8080 (dowolny serwer plików statycznych)
 
-Strona wymaga serwera HTTP (`fetch` modułu WASM i Web Worker nie działają z `file://`). Przykłady (`examples.js`) generuje `cbox node node web/make-examples.mjs` z `tests/from-books/programy/`.
+Strona wymaga serwera HTTP (`fetch` modułu WASM i Web Worker nie działają z `file://`). Przykłady (`examples.js`) generuje `node web/make-examples.mjs` z `tests/from-books/programy/`.
 
 ## Test w przeglądarce
 
-    cbox browser node web/test/playground.mjs
+    node web/test/playground.mjs
+
+Wymaga Playwrighta z Chromium (`npm i playwright`, `npx playwright install chromium`) i działającego podglądu. Zmienne: `URL` (domyślnie `http://localhost:8080/`), `PLAYWRIGHT` (ścieżka modułu, jeśli nie jest zainstalowany w zwykłym miejscu).
 
 Wybiera przykład JL-106, uruchamia i porównuje wydruk znak w znak z wynikiem CLI (`web/test/jl106.expected`, wygenerowany: `sako -d jl106.dane jl106.sako`). Sprawdza też komunikat błędu translacji z numerem wiersza i przerwanie pętli nieskończonej. `web/test/shots.mjs` robi zrzuty w motywie jasnym i ciemnym.
 

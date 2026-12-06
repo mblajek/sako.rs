@@ -5,10 +5,10 @@ Ten rozdział porównuje dwie współczesne implementacje SAKO z regułami odtwo
 Skróty odsyłaczy:
 
 - **[CA §n]** to lokalna analiza kompilatora (`compiler_analysis.md`, poza repozytorium), sekcja n. Numery `l.NNN` to linie `Simple_SAKO_Compiler/compiler.py` podane w tej analizie.
-- **[ZI §n]** to lokalna analiza interpretera (`zandberg_interpreter.md`, poza repozytorium), sekcja n. Skróty `L:`, `P:`, `I:`, `A:`, `T:` oznaczają `lexer.js`, `parser.js`, `interpreter.js`, `app.js`, `tutorial_content.js` z `extra_sources/sako-zam41-netlify/`.
+- **[ZI §n]** to lokalna analiza interpretera (poza repozytorium), sekcja n. Skróty `L:`, `P:`, `I:`, `A:`, `T:` oznaczają `lexer.js`, `parser.js`, `interpreter.js`, `app.js`, `tutorial_content.js` z `extra_sources/sako-zam41-netlify/`.
 - **[G 61]** i podobne to źródła historyczne ([zrodla.md](sako/zrodla.md)), a linki `[02](sako/02-leksyka-znaki-kody.md)` wskazują rozdział, który je omawia.
 
-Ocena w tabelach ma osobną wartość dla każdej implementacji: **A** to Acrimoris, **Z** to netlify/Zandberg. Używam słów: *zgodne*, *rozbieżne*, *brak* (implementacja tego nie ma) i *częściowo*.
+Ocena w tabelach ma osobną wartość dla każdej implementacji: **A** to Acrimoris, **Z** to interpreter ze strony sako-zam41.netlify.app. Używam słów: *zgodne*, *rozbieżne*, *brak* (implementacja tego nie ma) i *częściowo*.
 
 ---
 
@@ -16,7 +16,7 @@ Ocena w tabelach ma osobną wartość dla każdej implementacji: **A** to Acrimo
 
 | | **A: Simple_SAKO_Compiler** | **Z: sako-zam41.netlify.app** |
 |---|---|---|
-| Autor | Acrimoris (autor też repozytoriów `Everything_about_SAKO`, z których pochodzą nasze źródła) [CA, nagłówek; [zrodla.md](sako/zrodla.md)] | nieznany; w analizie „Zandberg?" (domysł) [ZI, tytuł] |
+| Autor | Acrimoris (autor też repozytoriów `Everything_about_SAKO`, z których pochodzą nasze źródła) [CA, nagłówek; [zrodla.md](sako/zrodla.md)] | nieznany |
 | Język i technika | Python 3 (`compiler.py`, 3161 linii) tłumaczy SAKO na C, potem `gcc`; pomocnicze `drukuj.c`, `doubles.c` [CA §1.1] | JavaScript w przeglądarce: lekser → parser rekurencyjno-zstępujący → interpreter z licznikiem `pc` [ZI §1] |
 | Dialekt | deklaruje „jak najwięcej cech, także z ZAM-2", w kodzie nie rozróżnia dialektów; w praktyce układ ZAM-41 (`KONIEC n`, `GDY BYL NADMIAR`, `GDY KLUCZ`, format `DRUKUJ`) [CA nagłówek, §7] | nazwa wskazuje ZAM-41; składnia mieszana z własnymi wymysłami [ZI §8] |
 | Podstawa | podręczniki z repo „Everything_about_SAKO", jednak „basic understanding… I didn't do any research" (README); `doubles.c` cytuje „Gliwice, strona 306 (314)" [CA nagłówek] | prawdopodobnie PDF „ZAM-41 Język oprogramowania SAKO" (`index.html:84`), wykorzystany „powierzchownie" [ZI §9 pkt 1, 7] |

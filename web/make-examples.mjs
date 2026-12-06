@@ -1,5 +1,5 @@
 // Generuje web/examples.js z programów w tests/from-books/programy/ (sekcje „Kod” i „Dane”).
-// Uruchomienie: cbox node node web/make-examples.mjs
+// Uruchomienie: node web/make-examples.mjs
 import { readFileSync, writeFileSync } from "node:fs";
 
 const dir = "tests/from-books/programy/";
