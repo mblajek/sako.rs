@@ -1,5 +1,8 @@
 //! Wiersz poleceń interpretera SAKO (docs/interpreter.md §4.5):
-//! `sako [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S:PLIK]… [--postmortem] kod.sako`.
+//! `sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S:PLIK]… [--postmortem] kod.sako`.
+//! Z `-z PLIK` zamiast uruchomić program buduje samodzielny plik wykonywalny (§8.3).
+//! Planowane: `-k`/`--kompiluj` (zamiast interpretera emulator ZAM-41 ze skompilowanym kodem
+//! maszynowym; ten sam interfejs). Jeszcze niezaimplementowane.
 //!
 //! Wynik programu idzie na stdout, błędy na stderr. Kod wyjścia: 0 = program zakończony,
 //! 1 = błąd programu (składnia, typ, błąd wykonania), 2 = błąd wywołania lub pliku,
@@ -35,7 +38,9 @@ impl Output for StdoutOutput {
 }
 
 const USAGE: &str =
-    "użycie: sako [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S:PLIK]… [--postmortem] kod.sako";
+    "użycie: sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S:PLIK]… [--postmortem] kod.sako
+  -z, --zbuduj PLIK   zamiast uruchamiać, zbuduj samodzielny plik wykonywalny
+  (planowane: -k, --kompiluj — kod maszynowy ZAM-41 zamiast interpretera)";
 
 struct Args {
     data: Option<String>,
@@ -43,6 +48,7 @@ struct Args {
     drum: Option<String>,
     tapes: Vec<String>,
     postmortem: bool,
+    build: Option<String>,
     program: String,
 }
 
@@ -107,6 +113,7 @@ fn parse_tape(spec: &str) -> Result<(usize, String), String> {
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let (mut data, mut machine, mut program) = (None, None, None);
     let (mut drum, mut postmortem, mut tapes) = (None, false, Vec::new());
+    let mut build = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -118,6 +125,10 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 parse_tape(&t)?;
                 tapes.push(t);
             }
+            "-z" | "--zbuduj" => build = Some(it.next().ok_or("brak PLIKU po -z")?.clone()),
+            "-k" | "--kompiluj" => {
+                return Err("opcja -k/--kompiluj jest jeszcze niezaimplementowana".into())
+            }
             "--postmortem" => postmortem = true,
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with('-') && s.len() > 1 => return Err(format!("nieznana opcja {s}")),
@@ -126,6 +137,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         }
     }
     Ok(Args {
+        build,
         data,
         machine,
         drum,
@@ -183,9 +195,6 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    if argv.first().map(String::as_str) == Some("bundle") {
-        return bundle_command(&argv[1..]);
-    }
     let args = match parse_args(&argv) {
         Ok(a) => a,
         Err(m) => {
@@ -196,6 +205,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if args.build.is_some() {
+        return match make_bundle(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(m) => {
+                eprintln!("sako: -z: {m}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let mut settings = match load_settings(args.machine.as_deref()) {
         Ok(s) => s,
         Err(m) => {
@@ -238,61 +256,34 @@ fn add_tapes(settings: &mut Settings, specs: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-const BUNDLE_USAGE: &str =
-    "użycie: sako bundle kod.sako -o PLIK [-d PLIK] [-m PLIK] [-b N[:PLIK]] [--postmortem]";
-
-/// `sako bundle`: kopia czystej binarki + ładunek (§8.3). Gdy sami jesteśmy bundlem, bierzemy
-/// z siebie tylko część przed ładunkiem, więc ładunki się nie dublują.
-fn bundle_command(argv: &[String]) -> ExitCode {
-    match make_bundle(argv) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(m) => {
-            if m.is_empty() {
-                eprintln!("{BUNDLE_USAGE}");
-            } else {
-                eprintln!("sako: bundle: {m}");
-            }
-            ExitCode::from(2)
-        }
-    }
-}
-
-fn make_bundle(argv: &[String]) -> Result<(), String> {
-    let (mut out, mut data, mut machine, mut drum) = (None, None, None, None);
-    let (mut postmortem, mut program) = (false, None);
-    let mut it = argv.iter();
-    while let Some(a) = it.next() {
-        let mut val = |opt: &str| it.next().cloned().ok_or(format!("brak wartości po {opt}"));
-        match a.as_str() {
-            "-o" | "--wyjscie" => out = Some(val("-o")?),
-            "-d" | "--dane" => data = Some(val("-d")?),
-            "-m" | "--maszyna" => machine = Some(val("-m")?),
-            "-b" | "--beben" => drum = Some(val("-b")?),
-            "--postmortem" => postmortem = true,
-            "-h" | "--help" => return Err(String::new()),
-            s if s.starts_with('-') && s.len() > 1 => return Err(format!("nieznana opcja {s}")),
-            _ if program.is_none() => program = Some(a.clone()),
-            _ => return Err("podano więcej niż jeden plik programu".into()),
-        }
-    }
-    let program = program.ok_or("brak pliku programu")?;
-    let out = out.ok_or("brak -o PLIK")?;
+/// `sako -z PLIK`: kopia czystej binarki + ładunek (§8.3). Gdy sami jesteśmy takim plikiem,
+/// bierzemy z siebie tylko część przed ładunkiem, więc ładunki się nie dublują.
+/// Do pliku trafia to, co dałoby uruchomienie: program, dane z `-d` (zawartość), klucze,
+/// postmortem oraz bęben i taśmy jako ustawienia domyślne (rozmiar/ścieżki, nie zawartość plików).
+fn make_bundle(args: &Args) -> Result<(), String> {
+    let out = args.build.clone().ok_or("brak PLIKU")?;
     let read = |p: &str| std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"));
-    let source = read(&program)?;
-    sako::parser::parse_program(&source).map_err(|e| format!("{program}: {e}"))?;
-    let mut settings = load_settings(machine.as_deref())?;
-    if drum.is_some() {
-        settings.drum = drum;
+    let source = read(&args.program)?;
+    sako::parser::parse_program(&source).map_err(|e| format!("{}: {e}", args.program))?;
+    let mut settings = load_settings(args.machine.as_deref())?;
+    if args.drum.is_some() {
+        settings.drum = args.drum.clone();
     }
+    add_tapes(&mut settings, &args.tapes)?;
     if let Some(d) = &settings.drum {
         parse_drum(d)?;
     }
     let payload = bundle::Payload {
         program: source,
-        data: data.as_deref().map(read).transpose()?,
+        data: args.data.as_deref().map(read).transpose()?,
         keys: settings.keys,
         drum: settings.drum.unwrap_or_default(),
-        postmortem: settings.postmortem || postmortem,
+        tapes: settings
+            .tapes
+            .iter()
+            .map(|(st, f)| format!("{st}:{f}"))
+            .collect(),
+        postmortem: settings.postmortem || args.postmortem,
     };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut f = std::fs::File::open(&exe).map_err(|e| format!("{}: {e}", exe.display()))?;
@@ -318,13 +309,13 @@ fn make_bundle(argv: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Uruchomienie osadzonego programu. Argumenty (§8.3): `-d PLIK` (dane, gdy nie osadzono),
-/// `-b N[:PLIK]` (bęben), `--postmortem`.
+/// Uruchomienie osadzonego programu. Argumenty (§8.3) nadpisują ustawienia domyślne:
+/// `-d PLIK` (dane zamiast osadzonych), `-b N[:PLIK]`, `-t S:PLIK`, `--postmortem`.
 fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
     let mut settings = Settings {
         keys: p.keys,
         drum: Some(p.drum).filter(|d| !d.is_empty()),
-        tapes: Vec::new(),
+        tapes: p.tapes.iter().filter_map(|t| parse_tape(t).ok()).collect(),
         postmortem: p.postmortem,
     };
     let mut tape_specs = Vec::new();
@@ -373,7 +364,7 @@ fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
 }
 
 /// Wspólne wykonanie programu (CLI i plik z osadzonym programem).
-/// Dane: z programu (po `DANE`), potem `embedded_data`, potem plik `data_file`, na końcu stdin (§4.5).
+/// Dane: z programu (po `DANE`), potem plik `data_file` (nadpisuje osadzone), potem `embedded_data`, na końcu stdin (§4.5).
 fn execute(
     name: &str,
     source: &str,
@@ -434,7 +425,7 @@ fn execute(
 
     let mut input: Box<dyn Input> = if let Some(d) = &program.data {
         Box::new(StringInput::new(d))
-    } else if let Some(d) = embedded_data {
+    } else if let (Some(d), None) = (embedded_data, data_file) {
         Box::new(StringInput::new(d))
     } else if let Some(p) = data_file {
         match std::fs::File::open(p) {
@@ -513,6 +504,10 @@ mod tests {
         let r = parse_args(&a(&["-b", "2k:b.bin", "--postmortem", "p.sako"])).unwrap();
         assert_eq!((r.drum.as_deref(), r.postmortem), (Some("2k:b.bin"), true));
         assert!(parse_args(&a(&["-b"])).is_err());
+        let r = parse_args(&a(&["-z", "prog", "p.sako"])).unwrap();
+        assert_eq!(r.build.as_deref(), Some("prog"));
+        assert!(parse_args(&a(&["-z"])).is_err());
+        assert!(parse_args(&a(&["-k", "p.sako"])).is_err());
     }
 
     // docs/interpreter.md §4.5: `k` = 1024, `N:PLIK` = bęben trwały.

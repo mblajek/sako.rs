@@ -1,4 +1,4 @@
-//! Test end-to-end `sako bundle` (docs/interpreter.md §8.3).
+//! Test end-to-end `sako -z` (docs/interpreter.md §8.3).
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -33,14 +33,7 @@ fn bundle_runs_like_plain_sako() {
     )
     .unwrap();
     let out = dir.join("prog");
-    let (_, ok) = run(
-        Command::new(SAKO)
-            .arg("bundle")
-            .arg(&src)
-            .arg("-o")
-            .arg(&out),
-        "",
-    );
+    let (_, ok) = run(Command::new(SAKO).arg("-z").arg(&out).arg(&src), "");
     assert!(ok);
     let input = "A=2\nB=3\n";
     let (expected, ok) = run(Command::new(SAKO).arg(&src), input);
@@ -77,17 +70,57 @@ fn bundle_with_embedded_data_and_bad_args() {
     let out = dir.join("prog_d");
     let (_, ok) = run(
         Command::new(SAKO)
-            .arg("bundle")
-            .arg(&src)
+            .arg("-z")
+            .arg(&out)
             .arg("-d")
             .arg(&data)
-            .arg("-o")
-            .arg(&out),
+            .arg(&src),
         "",
     );
     assert!(ok);
     let (got, ok) = run(&mut Command::new(&out), "");
     assert!(ok && got.contains('7'), "{got:?}");
     let (_, ok) = run(Command::new(&out).arg("--nieznany"), "");
+    assert!(!ok);
+    // `-d` przy uruchomieniu nadpisuje dane osadzone.
+    let other = dir.join("d2.txt");
+    std::fs::write(&other, "A=9\n").unwrap();
+    let (got, ok) = run(Command::new(&out).arg("-d").arg(&other), "");
+    assert!(ok && got.contains('9'), "{got:?}");
+}
+
+#[test]
+fn bundle_embeds_tape_paths_as_defaults() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/bundle-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("prog_t.sako");
+    std::fs::write(&src, "CALKOWITE : A\nA = 1\nDRUKUJ (3) A\nKONIEC\n").unwrap();
+    let (t1, t2) = (dir.join("t1.bin"), dir.join("t2.bin"));
+    let _ = (std::fs::remove_file(&t1), std::fs::remove_file(&t2));
+    let out = dir.join("prog_t");
+    let tape = format!("A:{}", t1.display());
+    let (_, ok) = run(
+        Command::new(SAKO)
+            .args(["-z"])
+            .arg(&out)
+            .arg("-t")
+            .arg(&tape)
+            .arg(&src),
+        "",
+    );
+    assert!(ok);
+    // Bez opcji plik używa wbudowanej ścieżki taśmy (zapisuje ją na końcu)...
+    let (_, ok) = run(&mut Command::new(&out), "");
+    assert!(ok && t1.exists());
+    // ...a `-t` nadpisuje tę stację.
+    let (_, ok) = run(
+        Command::new(&out)
+            .arg("-t")
+            .arg(format!("A:{}", t2.display())),
+        "",
+    );
+    assert!(ok && t2.exists());
+    // -k jest zarezerwowane.
+    let (_, ok) = run(Command::new(SAKO).arg("-k").arg(&src), "");
     assert!(!ok);
 }

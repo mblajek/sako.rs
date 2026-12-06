@@ -8,7 +8,9 @@
 //! Ładunek (wersja 1):
 //! `flagi: u8` (bit 0 = są dane, bit 1 = POST MORTEM), potem pola, każde jako
 //! `u32 długość + bajty UTF-8`: program, dane (tylko gdy bit 0), klucze (tekst jak `klucze=`
-//! w `sako.ini`, może być pusty), bęben (tekst jak `-b`, pusty = brak).
+//! w `sako.ini`, może być pusty), bęben (tekst jak `-b`, pusty = brak), potem taśmy
+//! (pole tekstowe: wiersze `S:PLIK` jak w `-t`, pusty = brak). Bęben i taśmy to więc ustawienia
+//! domyślne (rozmiar i ścieżki plików), nie zawartość plików.
 
 use std::io::{Read, Seek, SeekFrom};
 
@@ -23,6 +25,8 @@ pub struct Payload {
     pub data: Option<String>,
     pub keys: String,
     pub drum: String,
+    /// Taśmy jako teksty `S:PLIK` (jak `-t`).
+    pub tapes: Vec<String>,
     pub postmortem: bool,
 }
 
@@ -55,6 +59,7 @@ impl Payload {
         }
         put_str(&mut out, &self.keys);
         put_str(&mut out, &self.drum);
+        put_str(&mut out, &self.tapes.join("\n"));
         out
     }
 
@@ -80,6 +85,7 @@ impl Payload {
         let data = if flags & 1 != 0 { Some(field()?) } else { None };
         let keys = field()?;
         let drum = field()?;
+        let tapes: Vec<String> = field()?.lines().map(str::to_string).collect();
         if pos != b.len() {
             return Err(bad());
         }
@@ -88,6 +94,7 @@ impl Payload {
             data,
             keys,
             drum,
+            tapes,
             postmortem: flags & 2 != 0,
         })
     }
@@ -156,6 +163,7 @@ mod tests {
             data: Some("1 2 3\n".into()),
             keys: "1,5".into(),
             drum: "2k:b.bin".into(),
+            tapes: vec!["A:a.bin".into(), "3:t.bin".into()],
             postmortem: true,
         }
     }
@@ -213,6 +221,11 @@ mod tests {
         assert!(locate(&mut Cursor::new(f)).is_err());
         // ładunek z poprawnym CRC, ale zepsutą strukturą
         assert!(Payload::decode(&[1, 5, 0, 0, 0, b'a']).is_err());
+        // liczba taśm większa niż pola
+        assert!(
+            Payload::decode(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0])
+                .is_err()
+        );
         assert!(Payload::decode(&[]).is_err());
     }
 }

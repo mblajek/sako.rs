@@ -251,6 +251,7 @@ sako -m zam.ini kod.sako
 | `--postmortem` | Włącza POST MORTEM po zakończeniu programu (§5.2). |
 | `-t`, `--tasma S:PLIK` | Stacja taśmowa S (`A`–`H` = stacje 0–7 albo cyfra 0–7) podłączona do pliku taśmy (§3.6); opcję można powtarzać. Na starcie wczytuje plik (brak lub pusty plik = pusta szpula), na końcu zapisuje bieżącą szpulę. Szpule zdjęte zdaniem `ZMIEN` idą do `PLIK.1`, `PLIK.2`… |
 | `-m`, `--maszyna PLIK` | Plik konfiguracji maszyny (INI). Domyślnie `sako.ini` w bieżącym katalogu, jeśli istnieje. |
+| `-z`, `--zbuduj PLIK` | Zamiast uruchomić program, buduje samodzielny plik wykonywalny z wbudowanym programem i ustawieniami (§8.3). Zarezerwowane: `-k`, `--kompiluj` (kod maszynowy ZAM-41 zamiast interpretera). |
 
 Plik konfiguracji opisuje „maszynę i pulpit operatora”, czyli to, co w oryginale ustawiał system albo operator:
 
@@ -466,7 +467,7 @@ crates/
 tests/from-books/            # programy z książek z oczekiwanymi wydrukami
 ```
 
-Zależności w rdzeniu: `num` ← `lexer`/`parser` ← `interp`. Moduł `num` nie zależy od reszty, więc można go później wydzielić do osobnego crate'a (np. dla emulatora ZAM-41) bez zmian logiki. Czołówka (`system.rs`), konfiguracja maszyny (`ini.rs` w CLI) i polityki (§6.2) nie mają osobnych crate'ów. Analiza statyczna (tablica symboli, etykiety, `POWTORZ`, przydział pamięci) jest częścią `interp`, nie osobnym przejściem `sema`. Pozostałe komponenty z §2 i §8.3 (bundle, taśmy) są planem.
+Zależności w rdzeniu: `num` ← `lexer`/`parser` ← `interp`. Moduł `num` nie zależy od reszty, więc można go później wydzielić do osobnego crate'a (np. dla emulatora ZAM-41) bez zmian logiki. Czołówka (`system.rs`), konfiguracja maszyny (`ini.rs` w CLI) i polityki (§6.2) nie mają osobnych crate'ów. Analiza statyczna (tablica symboli, etykiety, `POWTORZ`, przydział pamięci) jest częścią `interp`, nie osobnym przejściem `sema`. Pozostałe komponenty z §2 i §8.3 (plik wykonywalny, taśmy) są planem.
 
 ### 8.2. Kamienie milowe (S ≈ dni, M ≈ 1–2 tygodnie, L ≈ miesiąc; kolejność nie zakłada zespołu)
 
@@ -477,7 +478,7 @@ Zależności w rdzeniu: `num` ← `lexer`/`parser` ← `interp`. Moduł `num` ni
 | **M3** | `POWTORZ`/`*)`, `GDY BYL NADMIAR`, `GDY KLUCZ`, `SKOCZ WEDLUG`, `CALKOWITE`, `BLOK`/`TABLICA`/`TABLICA OKTALNA`, `STRUKTURA`, przypisanie wielokrotne, `CZYTAJ`/`DRUKUJ` bloków, płaska pamięć z aliasami; funkcje elementarne `correct`; pętle ułamkowe | JL-110…JL-135 (przykłady 2–8), SB pierwsze 10 | **L** |
 | **M4** | podprogramy (ramki statyczne, funkcje formalne, `PODSTAW`, `WROC`), rozdziały (`IDZ DO ROZDZIALU`), `OPISZ PROGRAM`, POST MORTEM, kody błędów wykonania (Dodatek H), błędy translacji; bęben (`PISZ NA BEBEN`/`CZYTAJ Z BEBNA`) | JL-143 (10), JL-147 (11), JL-139 (09), przykłady z rozdziałami | **L** |
 | **M5** | **WASM + playground** (`sako-wasm`, `web/`: edytor, pole danych, wyjście, krokowanie, widok zmiennych), brak blokowania (`run(max_steps)`) | uruchomienie JL-106 w przeglądarce, ten sam wydruk co CLI (test porównawczy w Playwright) | **M** |
-| **M6** | **Plik wykonywalny z osadzonym programem** (§8.3), taśmy magnetyczne (`OTWORZ`…), wstawki SAS „whitelista” | `sako bundle prog.sako -o prog && ./prog` daje wydruk | **S–M** |
+| **M6** | **Plik wykonywalny z osadzonym programem** (§8.3), taśmy magnetyczne (`OTWORZ`…), wstawki SAS „whitelista” | `sako -z prog prog.sako && ./prog` daje wydruk | **S–M** |
 | M7 | tryb ZAM-2 (`Arith` stałoprzecinkowy ze skalą, W2) | przykłady W2 (brak w korpusie — najpierw przygotować) | **L** |
 | M8 | dwuprecyzja `DOD…ABD`, `CZD/DRD` | G 314–319 | **M** |
 | M9 | kompilator SAKO→SAS + asembler + emulator ZAM-41; interpreter jako oracle | testy różnicowe | **L+** (osobny projekt) |
@@ -497,22 +498,25 @@ Zależności w rdzeniu: `num` ← `lexer`/`parser` ← `interp`. Moduł `num` ni
 
 ### 8.3. Samodzielny plik wykonywalny
 
-**Stan: zrobione (M6, część „plik wykonywalny”).** Wybrany wariant: dołączony ładunek (trailer), jak w QuickJS i `deno compile`. Binarka `sako` zawiera cały interpreter; `sako bundle` kopiuje ją i dopisuje na końcu program z ustawieniami.
+**Stan: zrobione (M6, część „plik wykonywalny”).** Wybrany wariant: dołączony ładunek (trailer), jak w QuickJS i `deno compile`. Binarka `sako` zawiera cały interpreter; `sako -z PLIK` kopiuje ją i dopisuje na końcu program z ustawieniami.
 
 ```
-sako bundle kod.sako -o prog [-d PLIK] [-m PLIK] [-b N[:PLIK]] [--postmortem]
+sako -z PLIK [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S:PLIK]… [--postmortem] kod.sako
 ```
 
-- `-o PLIK` jest wymagane. Opcje `-d` (dane osadzone w pliku), `-m` (konfiguracja; domyślnie `sako.ini` z bieżącego katalogu), `-b` i `--postmortem` jak w §4.5. Program jest sprawdzany parserem już przy tworzeniu. Z konfiguracji i opcji do pliku trafiają `klucze`, `beben` (z `-b` wyżej) i `postmortem`. Plik wynikowy dostaje prawa 0755 na Uniksie.
+Nazwa opcji opisuje wynik (plik wykonywalny), nie mechanizm. Zarezerwowane, niezaimplementowane: `-k`, `--kompiluj`. Ten sam interfejs, ale w środku emulator ZAM-41 ze skompilowanym kodem maszynowym zamiast interpretera (M9). Osobnego podpolecenia nie ma, więc program o nazwie `bundle` nie wymaga `./bundle`.
+
+- `-z PLIK` zamiast uruchamiać program buduje plik. Pozostałe opcje jak w §4.5; program jest sprawdzany parserem już przy tworzeniu. Plik wynikowy dostaje prawa 0755 na Uniksie.
+- **Wbudowane ustawienia domyślne** (po scaleniu `sako.ini`/`-m` z opcjami, opcje wygrywają): program (tekst); dane z `-d` (**zawartość** pliku); `klucze` (tekst); `postmortem`; bęben (**tekst `N[:PLIK]`**, czyli rozmiar i ścieżka, nie zawartość pliku bębna); taśmy (**lista `S:PLIK`** z `-t` i `tasma_a`…`tasma_h`, też ścieżki, nie zawartość). Pliki bębna i taśm są czytane i zapisywane przy każdym uruchomieniu, jak w zwykłym `sako`, a ścieżki względne liczą się od bieżącego katalogu.
 - Plik czyta przy starcie swoją stopkę (`current_exe`, odczyt z końca). Jeśli ma znacznik, wykonuje osadzony program; jeśli nie, działa jak zwykłe `sako`. Uszkodzony ładunek (zła suma, długość, wersja) kończy się błędem, kod wyjścia 2.
-- Ładunek jest doklejany do **czystej** binarki: gdy `bundle` uruchomiono z pliku, który ma już ładunek, kopiowana jest tylko część przed nim, więc ładunki się nie dublują.
-- Argumenty pliku z ładunkiem: `-d PLIK` (dane dla `CZYTAJ`, tylko gdy program nie ma `DANE` i nie osadzono danych), `-b N[:PLIK]`, `--postmortem`; inne są błędem. Kolejność źródeł danych: `DANE` w programie, dane osadzone, `-d`, stdin.
+- Ładunek jest doklejany do **czystej** binarki: gdy `-z` uruchomiono z pliku, który ma już ładunek, kopiowana jest tylko część przed nim, więc ładunki się nie dublują.
+- Argumenty pliku z ładunkiem nadpisują wbudowane wartości: `-d PLIK` (dane zamiast osadzonych), `-b N[:PLIK]` (bęben), `-t S:PLIK` (stacja zastępuje wbudowaną o tym numerze, inne zostają), `--postmortem` (włącza); inne argumenty są błędem (w tym `-m`: konfiguracja jest wbudowana przy tworzeniu). Kolejność źródeł danych: `DANE` w programie, `-d`, dane osadzone, stdin.
 
 Format (little-endian; kod w `crates/sako-cli/src/bundle.rs`): `[binarka][ładunek][stopka 24 B]`.
 Stopka: `długość ładunku u64 | CRC32 ładunku u32 | wersja u32 (=1) | "SAKOEXE1"`.
-Ładunek: `flagi u8` (bit 0 = są dane, bit 1 = POST MORTEM), potem pola `u32 długość + UTF-8`: program, dane (tylko przy bicie 0), klucze (jak `klucze=`), bęben (jak `-b`, pusty = brak). Późniejszy kontener dla programów kompilowanych do SAS (M9) dostanie inny znacznik (`SAKOEXE2`).
+Ładunek: `flagi u8` (bit 0 = są dane, bit 1 = POST MORTEM), potem pola `u32 długość + UTF-8`: program, dane (tylko przy bicie 0), klucze (jak `klucze=`), bęben (jak `-b`, pusty = brak), taśmy (wiersze `S:PLIK` jak `-t`, pusty = brak). Późniejszy kontener dla programów kompilowanych do SAS (M9) dostanie inny znacznik (`SAKOEXE2`).
 
-Odrzucony wariant B (`include_str!`/`build.rs`, program wkompilowany przy budowie): wymaga Rusta przy każdym programie i nie działa z przeglądarki. Minus wybranego wariantu: zmiana pliku po podpisaniu kodu (macOS/Windows) łamie podpis, więc podpisywać trzeba po `bundle`.
+Odrzucony wariant B (`include_str!`/`build.rs`, program wkompilowany przy budowie): wymaga Rusta przy każdym programie i nie działa z przeglądarki. Minus wybranego wariantu: zmiana pliku po podpisaniu kodu (macOS/Windows) łamie podpis, więc podpisywać trzeba po `-z`.
 
 ---
 

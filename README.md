@@ -37,7 +37,7 @@ docker compose run --rm dev cargo test              # testy
 Jak pisać programy w SAKO: [docs/sako/00-przewodnik.md](docs/sako/00-przewodnik.md), gotowe przykłady w [examples/](examples/README.md).
 
 ```
-sako [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S:PLIK]… [--postmortem] kod.sako
+sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S:PLIK]… [--postmortem] kod.sako
 ```
 
 | Opcja | Znaczenie |
@@ -48,6 +48,7 @@ sako [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S:PLIK]… [--postmortem] kod.sako
 | `-b`, `--beben N:PLIK` | Bęben trwały: na starcie wczytany z pliku, na końcu zapisany (słowa 24-bitowe po 3 bajty, big-endian). Brak pliku oznacza bęben pusty. |
 | `--postmortem` | Po zakończeniu wypisuje wartości zmiennych programu głównego (bloki do 15 elementów). |
 | `-m`, `--maszyna PLIK` | Plik konfiguracji maszyny. Bez tej opcji używany jest `sako.ini` z bieżącego katalogu, jeśli istnieje. |
+| `-z`, `--zbuduj PLIK` | Zamiast uruchomić program, buduje samodzielny plik wykonywalny (niżej). Planowane: `-k`, `--kompiluj` (to samo, ale z kodem maszynowym ZAM-41 zamiast interpretera). |
 
 Wynik programu idzie na standardowe wyjście, komunikaty o błędach na standardowe wyjście błędów.
 
@@ -62,12 +63,14 @@ klucze = 1,5,7       ; włączone klucze pulpitu (numery 0-23) dla GDY KLUCZ
 
 Zdanie `KLUCZE` w czołówce programu ma pierwszeństwo przed `klucze=` z pliku.
 
-**Samodzielny plik wykonywalny** (kopia `sako` z dopisanym programem, danymi `-d` i ustawieniami; format w `docs/interpreter.md` §8.3):
+**Samodzielny plik wykonywalny** (`-z`; kopia `sako` z dopisanym programem i ustawieniami; format w `docs/interpreter.md` §8.3):
 
 ```
-sako bundle prog.sako -o prog [-d dane.txt] [-b 40k] [--postmortem]
+sako -z prog -d dane.txt -b 40k -t A:tasma.bin --postmortem prog.sako
 ./prog < dane.txt
 ```
+
+Do pliku trafiają: program, zawartość pliku `-d`, `klucze`, `postmortem` oraz bęben i taśmy jako ustawienia domyślne (rozmiar bębna i ścieżki plików, nie ich zawartość), z `sako.ini`/`-m` i z opcji. Uruchomiony plik przyjmuje `-d PLIK`, `-b N[:PLIK]`, `-t S:PLIK`, `--postmortem`, które nadpisują wbudowane wartości.
 
 **Kody wyjścia:**
 
