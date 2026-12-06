@@ -48,7 +48,7 @@ impl<'p> Interp<'p> {
             // Błąd RN: nie istnieje rozdział o tym numerze; stop, przyczyna 2 [G 389, 10 §3.2].
             program_error(
                 line,
-                Some("RN"),
+                Some(HCode::Rn),
                 format!("nie istnieje rozdział o numerze {n} (przyczyna 2)"),
             )
         };
@@ -98,6 +98,7 @@ impl<'p> Interp<'p> {
                 return Err(RunError {
                     kind: ErrorKind::StepLimit,
                     code: None,
+                    translator_code: None,
                     line: prog.sentences[pc].line,
                     message: format!("przekroczono limit {} kroków", self.max_steps),
                 });
@@ -453,7 +454,7 @@ impl<'p> Interp<'p> {
             // Istnienie etykiet sprawdza `check`.
             Target::Label(l) => {
                 *entry = Entry::Jump;
-                self.ctx.labels[&l.key().to_uppercase()]
+                self.ctx.labels[l.key()]
             }
         }
     }

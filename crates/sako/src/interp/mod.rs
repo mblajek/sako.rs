@@ -22,7 +22,7 @@ mod stmt_walk;
 mod typecheck;
 
 use analysis::{analyze_unit, header_keys, overflow_mode, UnitStatic};
-use error::{flt_error, program_error, unsupported};
+use error::{flt_error, program_error, translator_error, unsupported};
 pub use error::{ErrorKind, RunError, SoftError, Termination};
 use io_stmts::{put_lines_verbatim, read_number, trim_insignificant};
 use stmt_walk::{stmt_exprs, stmt_name, stmt_names};
@@ -33,7 +33,7 @@ mod io;
 mod memory;
 mod units;
 
-pub use format::fmt_int;
+pub(crate) use format::fmt_int;
 pub use io::{Input, Output, StringInput};
 mod dbl;
 mod drum;
@@ -49,14 +49,16 @@ pub use tape::{
 /// emuluje maszyny [13 §8 pkt 1]; opis w docs/interpreter.md §1.2.
 // PO 10.4: źródła nie opisują wykonania wstawki poza emulacją ZAM-41.
 pub const SAS_INSERT_IS_ERROR: bool = true;
+pub use crate::hcode::{cause_number, DEFAULT_ERROR_CAUSE};
 use memory::{parse_octal_value, plan_chapter, BlockDecl, UnitIn};
 pub use memory::{IL_IS_FATAL, MAX_POOL_WORDS, OUT_OF_POOL_IS_ERROR};
-pub use system::{cause_number, DEFAULT_ERROR_CAUSE, POST_MORTEM_BLOCK_LIMIT};
+pub use system::POST_MORTEM_BLOCK_LIMIT;
 use system::{header_conditional, header_programs, Conditional};
 use units::{fkey, split, Chapter, Ctx, Flow, Io, Unit, UnitSpan};
 pub use units::{MAX_CHAPTERS, RECURSION_IS_ERROR, STRICT_TYPES, UNSET_VALUE_IS_ERROR};
 
 use crate::ast::*;
+use crate::hcode::HCode;
 use crate::kw6;
 use crate::lexer::NumKind;
 use crate::num::decimal::{
@@ -121,8 +123,11 @@ pub const DECLARE_AFTER_USE_IS_ERROR: bool = true;
 /// Liczba kluczy rejestru kluczy ZAM-41: 0..=23 [G 105, 05 §8].
 pub const KEY_COUNT: u8 = 24;
 
+/// Numer błędu translatora dla złej listy kluczy [G 249, 381].
+pub const KEY_LIST_ERROR: u32 = 206;
+
 /// Lista numerów kluczy `n1,n2,…` (czołówka `KLUCZE`, opcja `klucze=` pliku konfiguracji)
-/// [G 249, 10 §2.4]; każdy numer 0..=23, błąd 206 dla złego numeru.
+/// [G 249, 10 §2.4]; każdy numer 0..=23; zły numer to błąd translatora [`KEY_LIST_ERROR`].
 pub fn parse_key_list(text: &str) -> Result<Vec<u8>, String> {
     let mut keys = Vec::new();
     for part in text.split(',') {
@@ -132,7 +137,7 @@ pub fn parse_key_list(text: &str) -> Result<Vec<u8>, String> {
         }
         match t.parse::<u8>() {
             Ok(n) if n < KEY_COUNT => keys.push(n),
-            _ => return Err(format!("zły numer klucza „{t}” (0..23), błąd 206")),
+            _ => return Err(format!("zły numer klucza „{t}” (0..23)")),
         }
     }
     Ok(keys)
@@ -142,7 +147,7 @@ pub fn parse_key_list(text: &str) -> Result<Vec<u8>, String> {
 pub const DEFAULT_MAX_STEPS: u64 = 50_000_000;
 
 fn key4(n: &Name) -> String {
-    n.key4().to_uppercase()
+    n.key4().to_string()
 }
 
 pub struct Interp<'p> {
@@ -301,12 +306,12 @@ impl<'p> Interp<'p> {
                     args,
                 } = u;
                 if let Some(n) = &name {
-                    by_name.insert(n.key3().to_uppercase(), i);
+                    by_name.insert(n.key3().to_string(), i);
                 }
                 let formal_funcs = args
                     .iter()
                     .filter(|f| f.kind == FormalKind::Func)
-                    .map(|f| f.name.key3().to_uppercase())
+                    .map(|f| f.name.key3().to_string())
                     .collect();
                 units.push(Unit {
                     name: name.map(|n| n.text),
@@ -407,7 +412,7 @@ impl<'p> Interp<'p> {
     }
 
     /// Jedyne miejsce zgłaszania błędu miękkiego: program liczy dalej z wartością zastępczą [10 §3.2].
-    pub(super) fn soft(&mut self, code: &'static str, line: u32) {
+    pub(super) fn soft(&mut self, code: HCode, line: u32) {
         self.soft_errors.push(SoftError { code, line });
     }
 

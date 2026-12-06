@@ -74,15 +74,11 @@ impl<'p> Interp<'p> {
                 Item::Call { func, argc } => {
                     let at = st.len().saturating_sub(*argc);
                     let args: Vec<Option<Ty>> = st.split_off(at);
-                    let key = func.key3().to_uppercase();
+                    let key = func.key3();
                     let bad = |code: u8, what: &str| {
-                        program_error(
-                            line,
-                            None,
-                            format!("błąd translacji {code}: {what} (funkcja {key})"),
-                        )
+                        translator_error(line, u32::from(code), format!("{what} (funkcja {key})"))
                     };
-                    st.push(match key.as_str() {
+                    st.push(match key {
                         "DIV" | "MOD" => {
                             if args.contains(&Some(Ty::Frac)) {
                                 return Err(bad(
@@ -148,56 +144,52 @@ impl<'p> Interp<'p> {
         tys: &[Option<Ty>],
         line: u32,
     ) -> Result<(), RunError> {
-        let k3 = name.key3().to_uppercase();
+        let k3 = name.key3();
         for s in specs {
             match s {
                 ArgSpec::Block(b) if !self.ctx.blocks.contains_key(&key4(b)) => {
-                    return Err(program_error(
+                    return Err(translator_error(
                         line,
-                        None,
-                        format!("błąd translacji 98: brak deklaracji BLOK {b}"),
+                        98,
+                        format!("brak deklaracji BLOK {b}"),
                     ));
                 }
                 // Funkcje języka podstawiane tylko przez wartość [G 188, 302–312].
                 ArgSpec::Func(f) if is_value_only_function(&f.text) => {
-                    return Err(program_error(
+                    return Err(translator_error(
                         line,
-                        None,
-                        format!(
-                            "błąd translacji 20: funkcji języka {f} nie wolno podstawiać przez nazwę [G 188]"
-                        ),
+                        20,
+                        format!("funkcji języka {f} nie wolno podstawiać przez nazwę [G 188]"),
                     ));
                 }
                 ArgSpec::Func(f) if !self.known_func(f) => {
-                    return Err(program_error(
+                    return Err(translator_error(
                         line,
-                        None,
-                        format!("błąd translacji 98: brak deklaracji PODPROGRAM {f}"),
+                        98,
+                        format!("brak deklaracji PODPROGRAM {f}"),
                     ));
                 }
                 _ => {}
             }
         }
-        if self.ctx.formal_funcs.contains(&k3) {
+        if self.ctx.formal_funcs.contains(k3) {
             return Ok(());
         }
         let ch = &self.chapters[self.cur_ch];
-        let Some(&u) = ch.by_name.get(&k3) else {
+        let Some(&u) = ch.by_name.get(k3) else {
             return if is_standard_function(&name.text) {
                 Ok(())
             } else {
-                Err(program_error(
+                Err(translator_error(
                     line,
-                    None,
-                    format!("błąd translacji 98: brak deklaracji BLOK lub PODPROGRAM {name}"),
+                    98,
+                    format!("brak deklaracji BLOK lub PODPROGRAM {name}"),
                 ))
             };
         };
         let unit = &ch.units[u];
         let nargs = unit.args.len();
-        let bad = |code: u32, msg: String| {
-            program_error(line, None, format!("błąd translacji {code}: {msg}"))
-        };
+        let bad = |code: u32, msg: String| translator_error(line, code, msg);
         // Kropki na końcu nie podstawiają niczego (`F(.)` dla funkcji bez argumentów) [G 183, 187].
         let used = specs
             .iter()
@@ -270,9 +262,9 @@ impl<'p> Interp<'p> {
 
     /// Czy nazwa oznacza funkcję formalną, podprogram rozdziału albo funkcję języka.
     pub(super) fn known_func(&self, n: &Name) -> bool {
-        let k3 = n.key3().to_uppercase();
-        self.ctx.formal_funcs.contains(&k3)
-            || self.chapters[self.cur_ch].by_name.contains_key(&k3)
+        let k3 = n.key3();
+        self.ctx.formal_funcs.contains(k3)
+            || self.chapters[self.cur_ch].by_name.contains_key(k3)
             || is_standard_function(&n.text)
     }
 
@@ -293,11 +285,11 @@ impl<'p> Interp<'p> {
             _ => return Ok(()),
         };
         let ch = &self.chapters[self.cur_ch];
-        let Some(&u) = ch.by_name.get(&name.key3().to_uppercase()) else {
+        let Some(&u) = ch.by_name.get(name.key3()) else {
             return Ok(());
         };
         let formal = &ch.units[u].results;
-        let bad = |msg: String| program_error(line, None, format!("błąd translacji 20: {msg}"));
+        let bad = |msg: String| translator_error(line, 20, msg);
         if !results.is_empty() && results.len() != formal.len() {
             return Err(bad(format!(
                 "lista wyników formuły ({}) różna od listy wyników podprogramu {name} ({}) [G 183]",
@@ -313,10 +305,10 @@ impl<'p> Interp<'p> {
                 )));
             }
             if r.kind == FormalKind::Block && !self.ctx.blocks.contains_key(&key4(&r.name)) {
-                return Err(program_error(
+                return Err(translator_error(
                     line,
-                    None,
-                    format!("błąd translacji 98: brak deklaracji BLOK {}", r.name),
+                    98,
+                    format!("brak deklaracji BLOK {}", r.name),
                 ));
             }
         }
@@ -334,10 +326,10 @@ impl<'p> Interp<'p> {
         let at = st.len().saturating_sub(argc);
         let args = st.split_off(at);
         if self.ctx.blocks.contains_key(&key4(name)) && args.contains(&Some(Ty::Frac)) {
-            return Err(program_error(
+            return Err(translator_error(
                 line,
-                None,
-                format!("błąd translacji 30: indeks ułamkowy w {name}"),
+                30,
+                format!("indeks ułamkowy w {name}"),
             ));
         }
         Ok(())
@@ -367,17 +359,17 @@ impl<'p> Interp<'p> {
         if self.ctx.blocks.contains_key(&key4(n)) {
             Ok(())
         } else {
-            Err(program_error(
+            Err(translator_error(
                 line,
-                None,
-                format!("błąd translacji 33: niezadeklarowany BLOK lub STRUKTURA {n}"),
+                33,
+                format!("niezadeklarowany BLOK lub STRUKTURA {n}"),
             ))
         }
     }
 
     pub(super) fn check_target(&self, t: &Target, line: u32) -> Result<(), RunError> {
         if let Target::Label(l) = t {
-            if !self.ctx.labels.contains_key(&l.key().to_uppercase()) {
+            if !self.ctx.labels.contains_key(l.key()) {
                 return Err(program_error(
                     line,
                     None,
@@ -444,10 +436,10 @@ impl<'p> Interp<'p> {
                     ];
                     let known: Vec<Ty> = tys.iter().flatten().copied().collect();
                     if known.windows(2).any(|w| w[0] != w[1]) {
-                        return Err(program_error(
+                        return Err(translator_error(
                             line,
-                            None,
-                            "błąd translacji 31: parametry POWTORZ różnych typów",
+                            31,
+                            "parametry POWTORZ różnych typów",
                         ));
                     }
                 }
@@ -494,12 +486,10 @@ impl<'p> Interp<'p> {
                     for n in names {
                         self.need_block(n, line)?;
                         if !self.ctx.blocks[&key4(n)].int {
-                            return Err(program_error(
+                            return Err(translator_error(
                                 line,
-                                None,
-                                format!(
-                                    "błąd translacji 30: blok {n} jest ułamkowy, a powinien być całkowity"
-                                ),
+                                30,
+                                format!("blok {n} jest ułamkowy, a powinien być całkowity"),
                             ));
                         }
                     }
@@ -509,12 +499,10 @@ impl<'p> Interp<'p> {
                     for it in &value.items {
                         if let LogItem::ShiftVar { name, .. } = it {
                             if !self.is_int_name(name) {
-                                return Err(program_error(
+                                return Err(translator_error(
                                     line,
-                                    None,
-                                    format!(
-                                        "błąd translacji 38: ułamkowa liczba przesunięć ({name})"
-                                    ),
+                                    38,
+                                    format!("ułamkowa liczba przesunięć ({name})"),
                                 ));
                             }
                         }
@@ -593,10 +581,10 @@ impl<'p> Interp<'p> {
                     self.need_int(e, line, "numer rozdziału")?;
                     if let [Item::Num(n)] = &e.items[..] {
                         if n.text.parse::<u64>().is_ok_and(|v| v > 32000) {
-                            return Err(program_error(
+                            return Err(translator_error(
                                 line,
-                                None,
-                                "błąd translacji 35: za duży parametr IDZ DO ROZDZIALU",
+                                35,
+                                "za duży parametr IDZ DO ROZDZIALU",
                             ));
                         }
                     }
@@ -607,12 +595,10 @@ impl<'p> Interp<'p> {
                     for it in &value.items {
                         if let LogItem::ShiftVar { name, .. } = it {
                             if !self.is_int_name(name) {
-                                return Err(program_error(
+                                return Err(translator_error(
                                     line,
-                                    None,
-                                    format!(
-                                        "błąd translacji 38: ułamkowa liczba przesunięć ({name})"
-                                    ),
+                                    38,
+                                    format!("ułamkowa liczba przesunięć ({name})"),
                                 ));
                             }
                         }

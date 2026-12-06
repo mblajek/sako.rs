@@ -4,7 +4,7 @@
 
 use crate::interp::{
     parse_key_list, Input, Interp, Output, ReelStore, RunError, SoftError, StringInput,
-    Termination, MAX_DRUM_WORDS,
+    Termination, KEY_LIST_ERROR, MAX_DRUM_WORDS,
 };
 use crate::parser::parse_program;
 
@@ -74,6 +74,7 @@ fn call_error(message: String) -> RunFailure {
         error: RunError {
             kind: crate::interp::ErrorKind::Program,
             code: None,
+            translator_code: None,
             line: 0,
             message,
         },
@@ -105,7 +106,11 @@ where
 {
     let keys = match parse_key_list(&settings.keys) {
         Ok(k) => k,
-        Err(m) => return failed(call_error(format!("klucze: {m}"))),
+        Err(m) => {
+            let mut f = call_error(format!("klucze: {m} (błąd {KEY_LIST_ERROR})"));
+            f.error.translator_code = Some(KEY_LIST_ERROR);
+            return failed(f);
+        }
     };
     let program = match parse_program(source) {
         Ok(p) => p,

@@ -40,7 +40,7 @@ impl<'p> Interp<'p> {
                     Ok(r) => self.overflow.absorb(r),
                     // Ujemny wykładnik: błąd UW, wynik = podstawa, liczy dalej [03 §6.1, G 389].
                     Err(PowError::NegativeExponent) => {
-                        self.soft("UW", line);
+                        self.soft(HCode::Uw, line);
                         x
                     }
                 },
@@ -53,7 +53,7 @@ impl<'p> Interp<'p> {
                 Value::Int(e) => match a.to_flt().pow_int(e, mode) {
                     Ok(r) => self.flt(r, line),
                     Err(PowError::NegativeExponent) => {
-                        self.soft("UW", line);
+                        self.soft(HCode::Uw, line);
                         Ok(Value::Flt(a.to_flt()))
                     }
                 },
@@ -161,10 +161,10 @@ impl<'p> Interp<'p> {
                 Item::Pos { .. } => {}
                 Item::Call { func, argc } => {
                     // `ELM(A)`, `ADR(A)`: argumentem jest nazwa bloku, nie wartość [G 308–309].
-                    let k3 = func.key3().to_uppercase();
+                    let k3 = func.key3();
                     if *argc == 1 && pi > 0 && (k3 == "ELM" || k3 == "ADR") {
                         if let Item::Var(n) = &items[pi - 1] {
-                            if let Some(v) = self.elm_adr(&k3, n) {
+                            if let Some(v) = self.elm_adr(k3, n) {
                                 st.pop();
                                 st.push(v);
                                 continue;
@@ -216,7 +216,7 @@ impl<'p> Interp<'p> {
             let Item::Call { func, argc: 3 } = it else {
                 continue;
             };
-            let k3 = func.key3().to_uppercase();
+            let k3 = func.key3();
             if (k3 != "SUM" && k3 != "ILN") || self.ctx.blocks.contains_key(&key4(func)) {
                 continue;
             }
@@ -361,8 +361,8 @@ impl<'p> Interp<'p> {
         args: &[Value],
         line: u32,
     ) -> Result<Value, RunError> {
-        let key = func.key3().to_uppercase();
-        let want = match key.as_str() {
+        let key = func.key3();
+        let want = match key {
             "ABS" | "ENT" => Some(1),
             "SIN" | "COS" | "TG" | "ASN" | "ACS" | "ATG" | "PWK" | "PWS" | "LN" | "EXP" => Some(1),
             "DIV" | "MOD" | "SGN" | "ARC" => Some(2),
@@ -381,7 +381,7 @@ impl<'p> Interp<'p> {
                 format!("funkcja {key}: zła liczba argumentów ({})", args.len()),
             ));
         }
-        match key.as_str() {
+        match key {
             // Stan taśmy stacji `n` [G 159, 307].
             "CHR" | "BTM" => {
                 let Value::Int(n) = args[0] else {
@@ -391,12 +391,12 @@ impl<'p> Interp<'p> {
                         format!("funkcja {key} wymaga argumentu całkowitego"),
                     ));
                 };
-                self.tape_function(&key, n.to_i32(), line)
+                self.tape_function(key, n.to_i32(), line)
             }
             // Funkcje elementarne: argument całkowity sprowadzany do ułamkowego [04 §4.2, G 298–302].
             "SIN" | "COS" | "TG" | "ASN" | "ACS" | "ATG" | "PWK" | "PWS" | "LN" | "EXP" => {
                 let x = args[0].to_flt();
-                let r = match key.as_str() {
+                let r = match key {
                     "SIN" => elem::sin(x),
                     "COS" => elem::cos(x),
                     "TG" => elem::tg(x),

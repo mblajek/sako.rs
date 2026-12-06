@@ -698,7 +698,7 @@ fn t14_first_executed_chapter() {
     }
     // nieistniejący rozdział startowy: RN, przyczyna 2 [G 389]
     let e = err("ROZDZIAL : 1\nSTOP 1\nKONIEC : 4");
-    assert_eq!(e.code, Some("RN"));
+    assert_eq!(e.code, Some(HCode::Rn));
 }
 
 #[test]
@@ -743,7 +743,7 @@ KONIEC";
         Termination::Stop(Some("2A".into()))
     );
     let e = err("IDZ DO ROZDZIALU : 9\nROZDZIAL : 1\nSTOP 1\nKONIEC");
-    assert_eq!(e.code, Some("RN"));
+    assert_eq!(e.code, Some(HCode::Rn));
 }
 
 #[test]

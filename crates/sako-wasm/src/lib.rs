@@ -172,6 +172,7 @@ pub fn run_to_json(
             RunError {
                 kind: ErrorKind::Program,
                 code: None,
+                translator_code: None,
                 line: 0,
                 message: format!(
                     "wydruk przekracza limit {} bajtów (wynik skrócony)",
@@ -195,7 +196,7 @@ pub fn run_to_json(
                 ErrorKind::Program => "program",
                 ErrorKind::StepLimit => "limit-krokow",
             };
-            let code = e.code.map_or("null".to_string(), jstr);
+            let code = e.code.map_or("null".to_string(), |c| jstr(c.as_str()));
             j.push_str(&format!(
                 "\"ok\":false,\"termination\":null,\"error\":{{\"phase\":{},\"kind\":\"{}\",\"code\":{},\"line\":{},\"message\":{}}}",
                 jstr(phase), kind, code, e.line, jstr(&e.message)
@@ -212,7 +213,7 @@ pub fn run_to_json(
         if i > 0 {
             j.push(',');
         }
-        j.push_str(&format!("{{\"code\":{},\"line\":{}}}", jstr(c), l));
+        j.push_str(&format!("{{\"code\":{},\"line\":{}}}", jstr(c.as_str()), l));
     }
     j.push_str(&format!("],\"version\":{}}}", jstr(sako::VERSION)));
     j

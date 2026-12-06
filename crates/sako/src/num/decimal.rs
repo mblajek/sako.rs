@@ -11,6 +11,7 @@
 use super::dbl::Dbl;
 use super::flt48::{Flt48, Rounding, ROUNDING};
 use super::int24::Int24;
+use crate::hcode::HCode;
 
 // ───────────────────────────── wielka liczba ─────────────────────────────
 
@@ -394,8 +395,8 @@ pub enum DataError {
 
 impl DataError {
     /// Dwuliterowy kod błędu z Dodatku H [G 387].
-    pub fn code(self) -> &'static str {
-        "BC"
+    pub fn code(self) -> HCode {
+        HCode::Bc
     }
 }
 
@@ -1028,7 +1029,7 @@ mod tests {
         assert_eq!(parse_data_number("1.5E"), Err(DataError::Bc));
         assert_eq!(parse_data_number("*"), Err(DataError::Bc));
         assert_eq!(parse_data_number(""), Err(DataError::Bc));
-        assert_eq!(DataError::Bc.code(), "BC");
+        assert_eq!(DataError::Bc.code(), HCode::Bc);
         // poza zakresem ułamkowej: też BC
         assert_eq!(parse_data_number("1.2E125"), Err(DataError::Bc));
         assert_eq!(parse_data_number(".1E-100"), Err(DataError::Bc));

@@ -10,7 +10,8 @@ use crate::lexer::{Keyword, NumKind, Token};
 use crate::source::{HeaderSentence, Label, RawLine};
 use std::fmt;
 
-/// Nazwa (zmienna, blok, funkcja) z pozycją w źródle. Tekst jest pełny (wielkie litery);
+/// Nazwa (zmienna, blok, funkcja) z pozycją w źródle. Tekst jest pełny i zawsze pisany wielkimi
+/// literami (lekser składa litery przez KW6), więc klucze nie wymagają `to_uppercase`;
 /// identyfikują pierwsze 4 znaki (zmienne, bloki) lub 3 (funkcje) — [G 32], 02 §10 pkt 7.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Name {
@@ -392,7 +393,7 @@ pub enum Stmt {
         step: Expr,
         limit: Expr,
     },
-    /// `STOP [e]` (G wymaga etykiety, PO — brief dopuszcza brak).
+    /// `STOP [e]` (G wymaga etykiety, PO 3.5: brak etykiety dopuszczony).
     Stop(Option<Target>),
     /// `KONIEC [: n]`.
     Koniec(Option<u32>),

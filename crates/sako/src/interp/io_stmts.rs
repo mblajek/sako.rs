@@ -112,7 +112,7 @@ pub(super) fn read_number(
     line: u32,
     int_target: bool,
     octal: bool,
-) -> Result<(Value, Option<&'static str>), RunError> {
+) -> Result<(Value, Option<HCode>), RunError> {
     let zero = if int_target {
         Value::Int(Int24::ZERO)
     } else {
@@ -123,7 +123,7 @@ pub(super) fn read_number(
             // BK (`CZYTAJ`) / NC (`CZYTAJ OKTALNIE`): koniec danych, przyczyna 62 [G 387–388].
             return Err(program_error(
                 line,
-                Some(if octal { "NC" } else { "BK" }),
+                Some(if octal { HCode::Nc } else { HCode::Bk }),
                 "koniec danych w CZYTAJ (przyczyna 62)",
             ));
         };

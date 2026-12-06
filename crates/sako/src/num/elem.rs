@@ -17,6 +17,7 @@
 //! („argument nie jest liczbą ułamkową”) wykrywa interpreter, nie ta warstwa.
 
 use super::flt48::Flt48;
+use crate::hcode::HCode;
 use std::cmp::Ordering;
 
 /// Błąd funkcji elementarnej (kody wg Dodatku H, [G 386–390]).
@@ -42,15 +43,15 @@ pub enum ElemError {
 
 impl ElemError {
     /// Dwuliterowy kod błędu wykonania [G 386–390].
-    pub fn code(self) -> &'static str {
+    pub fn code(self) -> HCode {
         match self {
-            ElemError::Ln { .. } => "LN",
-            ElemError::Ex { .. } => "EX",
-            ElemError::Tg => "TG",
-            ElemError::Ar => "AR",
-            ElemError::Ac { .. } => "AC",
-            ElemError::Underflow => "ZP",
-            ElemError::Overflow { .. } => "ZN",
+            ElemError::Ln { .. } => HCode::Ln,
+            ElemError::Ex { .. } => HCode::Ex,
+            ElemError::Tg => HCode::Tg,
+            ElemError::Ar => HCode::Ar,
+            ElemError::Ac { .. } => HCode::Ac,
+            ElemError::Underflow => HCode::Zp,
+            ElemError::Overflow { .. } => HCode::Zn,
         }
     }
 
@@ -848,18 +849,18 @@ mod tests {
         let m3 = int(-3);
         assert_eq!(ln(Flt48::ZERO), Err(ElemError::Ln { value: Flt48::ZERO }));
         assert_eq!(ln(m3), Err(ElemError::Ln { value: m3 }));
-        assert_eq!(ln(m3).unwrap_err().code(), "LN");
+        assert_eq!(ln(m3).unwrap_err().code(), HCode::Ln);
         assert_eq!(ln(m3).unwrap_err().value(), Some(m3));
-        assert_eq!(asn(int(2)).unwrap_err().code(), "AC");
-        assert_eq!(acs(int(-2)).unwrap_err().code(), "AC");
+        assert_eq!(asn(int(2)).unwrap_err().code(), HCode::Ac);
+        assert_eq!(acs(int(-2)).unwrap_err().code(), HCode::Ac);
         assert_eq!(arc(Flt48::ZERO, Flt48::ZERO), Err(ElemError::Ar));
-        assert_eq!(ElemError::Ar.code(), "AR");
+        assert_eq!(ElemError::Ar.code(), HCode::Ar);
         assert_eq!(ElemError::Ar.value(), Some(Flt48::ZERO));
-        assert_eq!(ElemError::Tg.code(), "TG");
+        assert_eq!(ElemError::Tg.code(), HCode::Tg);
         // potęga ułamkowa o ujemnej podstawie: 04 §4.6 [G 51]
         let half = flt(false, 1 << 37, 0);
-        assert_eq!(pow(q(-9, 2), half).unwrap_err().code(), "LN");
-        assert_eq!(pow(Flt48::ZERO, half).unwrap_err().code(), "LN");
+        assert_eq!(pow(q(-9, 2), half).unwrap_err().code(), HCode::Ln);
+        assert_eq!(pow(Flt48::ZERO, half).unwrap_err().code(), HCode::Ln);
     }
 
     #[test]
@@ -869,19 +870,19 @@ mod tests {
         assert!((big.to_f64() / 176f64.exp() - 1.0).abs() < 1e-11);
         let e = exp(int(177)).unwrap_err();
         assert_eq!(e, ElemError::Ex { value: int(177) });
-        assert_eq!(e.code(), "EX");
+        assert_eq!(e.code(), HCode::Ex);
         assert_eq!(e.value(), Some(int(177)));
-        assert_eq!(exp(int(100000)).unwrap_err().code(), "EX");
+        assert_eq!(exp(int(100000)).unwrap_err().code(), HCode::Ex);
         // dolna granica: e^-177 ≈ 2^-255.4 mieści się, e^-178 < 2^-256 nie
         assert!(exp(int(-177)).is_ok());
         assert_eq!(exp(int(-178)), Err(ElemError::Underflow));
         assert_eq!(exp(int(-100000)), Err(ElemError::Underflow));
-        assert_eq!(ElemError::Underflow.code(), "ZP");
+        assert_eq!(ElemError::Underflow.code(), HCode::Zp);
         // najmniejszy argument: wynik prawie 1
         assert_eq!(exp(Flt48::MIN_POSITIVE), Ok(Flt48::ONE));
         // nadmiar potęgi: 10 * 200.5
-        assert_eq!(pow(int(10), q(401, 1)).unwrap_err().code(), "EX");
-        assert_eq!(pow(int(10), int(-300)).unwrap_err().code(), "ZP");
+        assert_eq!(pow(int(10), q(401, 1)).unwrap_err().code(), HCode::Ex);
+        assert_eq!(pow(int(10), int(-300)).unwrap_err().code(), HCode::Zp);
     }
 
     #[test]

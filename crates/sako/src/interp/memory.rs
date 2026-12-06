@@ -47,7 +47,7 @@ pub(super) struct BlockDecl {
 }
 
 fn err_tr(line: u32, code: u32, msg: &str) -> RunError {
-    program_error(line, None, format!("błąd translacji {code}: {msg}"))
+    translator_error(line, code, msg)
 }
 
 /// Zakres z `BLOK`/`TABLICA`: stałe wyrażenie całkowite z `+`, `-`, `◊` [G 66, 06 §3.4].
@@ -280,15 +280,15 @@ pub(super) fn join_dots(toks: Vec<DataTok>) -> Vec<DataTok> {
 pub(super) fn parse_octal_value(
     t: &str,
     int: bool,
-    soft: &mut Option<&'static str>,
-) -> Result<Value, &'static str> {
-    let (w, skipped) = parse_octal_lenient(t).map_err(|_| "BC")?;
+    soft: &mut Option<HCode>,
+) -> Result<Value, HCode> {
+    let (w, skipped) = parse_octal_lenient(t).map_err(|_| HCode::Bc)?;
     if skipped {
-        *soft = Some("ZP");
+        *soft = Some(HCode::Zp);
     }
     Ok(match (int, w) {
         (true, OctWord::Short(w)) => Value::Int(Int24::from_word(w)),
-        (true, OctWord::Long(..)) => return Err("BC"),
+        (true, OctWord::Long(..)) => return Err(HCode::Bc),
         (false, w) => {
             let v = w.to_long();
             Value::Flt(Flt48::from_words(
@@ -934,7 +934,7 @@ impl Interp<'_> {
         let Some(text) = input.next_line() else {
             return Err(program_error(
                 line,
-                Some("NU"),
+                Some(HCode::Nu),
                 "koniec danych w CZYTAJ WIERSZ (przyczyna 62)",
             ));
         };
@@ -991,7 +991,7 @@ impl Interp<'_> {
                 // BK (`CZYTAJ`) / NC (`CZYTAJ OKTALNIE`): przyczyna 62 [G 387–388].
                 return Err(program_error(
                     line,
-                    Some(if octal { "NC" } else { "BK" }),
+                    Some(if octal { HCode::Nc } else { HCode::Bk }),
                     "koniec danych w CZYTAJ (przyczyna 62)",
                 ));
             };
@@ -1010,9 +1010,9 @@ impl Interp<'_> {
                 nums.len()
             );
             if IL_IS_FATAL {
-                return Err(program_error(line, Some("IL"), msg));
+                return Err(program_error(line, Some(HCode::Il), msg));
             }
-            self.soft("IL", line);
+            self.soft(HCode::Il, line);
             return Ok(());
         }
         let b = &self.ctx.blocks[&key];

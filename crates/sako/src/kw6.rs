@@ -85,6 +85,7 @@ pub fn canonical(code: u8) -> u8 {
 
 /// Polska litera drukowana przez `DDW2` dla sekwencji „litera + `◊`”
 /// [G 295, 297], 02 §1.3 (`Z◊` = Ź jak w DW2; w DW1 byłoby Ż). Tylko wyjście.
+#[cfg(test)]
 pub fn polish_letter(base: char) -> Option<char> {
     Some(match base {
         'A' => 'Ą',

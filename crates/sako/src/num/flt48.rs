@@ -14,6 +14,7 @@
 //!
 //! Arytmetyka jest całkowitoliczbowa (`u128`), bez `f64`.
 
+use crate::hcode::HCode;
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 
@@ -89,11 +90,11 @@ pub enum FltError {
 
 impl FltError {
     /// Dwuliterowy kod błędu z Dodatku H [G 390].
-    pub fn code(self) -> &'static str {
+    pub fn code(self) -> HCode {
         match self {
-            FltError::Overflow { .. } => "ZN",
-            FltError::Underflow => "ZP",
-            FltError::DivideByZero => "ZZ",
+            FltError::Overflow { .. } => HCode::Zn,
+            FltError::Underflow => HCode::Zp,
+            FltError::DivideByZero => HCode::Zz,
         }
     }
 }
@@ -715,8 +716,8 @@ mod tests {
         // T40: bez NIWELUJ → ZN
         let e = big.mul(f(2), E).unwrap_err();
         assert_eq!(e, FltError::Overflow { negative: false });
-        assert_eq!(e.code(), "ZN");
-        assert_eq!(big.neg().mul(f(2), E).unwrap_err().code(), "ZN");
+        assert_eq!(e.code(), HCode::Zn);
+        assert_eq!(big.neg().mul(f(2), E).unwrap_err().code(), HCode::Zn);
         // wynik dokładnie MAX: bez nadmiaru
         assert_eq!(big.mul(Flt48::ONE, E), Ok(big));
         // 2^255 (poza zakresem: MAX + najmłodszy bit) → nadmiar
@@ -734,7 +735,7 @@ mod tests {
         assert_eq!(words(tiny.mul(half, S).unwrap()), (0, 0o4000_0377));
         let e = tiny.mul(half, E).unwrap_err();
         assert_eq!(e, FltError::Underflow);
-        assert_eq!(e.code(), "ZP");
+        assert_eq!(e.code(), HCode::Zp);
         assert_eq!(tiny.div(f(2), E), Err(FltError::Underflow));
         // Kasowanie do wartości < 2^-256 też jest niedomiarem: 0.75·2^-255 − 2^-256 = 2^-257
         let t3 = Flt48::from_words(0o3000_0000, 0o4000_0377);
@@ -747,7 +748,10 @@ mod tests {
         // T42 [G 390]: ZZ, także przy NIWELUJ: TAK (PO 1.5)
         assert_eq!(f(1).div(Flt48::ZERO, E), Err(FltError::DivideByZero));
         assert_eq!(f(1).div(Flt48::ZERO, S), Err(FltError::DivideByZero));
-        assert_eq!(Flt48::ZERO.div(Flt48::ZERO, E).unwrap_err().code(), "ZZ");
+        assert_eq!(
+            Flt48::ZERO.div(Flt48::ZERO, E).unwrap_err().code(),
+            HCode::Zz
+        );
         assert_eq!(Flt48::ZERO.div(f(3), E), Ok(Flt48::ZERO));
     }
 

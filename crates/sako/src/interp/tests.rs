@@ -128,7 +128,7 @@ fn negative_power_is_soft_error() {
     it.run(&mut StringInput::new(""), &mut String::new())
         .unwrap();
     assert_eq!(it.int_var("A"), Some(3));
-    assert_eq!(it.soft_errors()[0].code, "UW");
+    assert_eq!(it.soft_errors()[0].code, HCode::Uw);
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn result_types_03_6_1() {
     // wykładnik ujemny całkowity: UW, wynik = podstawa
     let (it, _) = run_it("A = 2.5 * (0-2)", "");
     assert_eq!(it.flt_var("A"), Some(flt("2.5")));
-    assert_eq!(it.soft_errors()[0].code, "UW");
+    assert_eq!(it.soft_errors()[0].code, HCode::Uw);
 }
 
 #[test]
@@ -217,10 +217,10 @@ fn niwelu_overflow_03_7_2() {
     let ovf = "A = 1.E75\nB = A ◊ A\nDRUKUJ (1) : 7";
     let (o, r) = run(ovf);
     let e = r.unwrap_err();
-    assert_eq!((e.kind, e.code), (ErrorKind::Program, Some("ZN")));
+    assert_eq!((e.kind, e.code), (ErrorKind::Program, Some(HCode::Zn)));
     assert_eq!(o, "");
     let e = err("A = 1.E-70\nB = A ◊ A");
-    assert_eq!(e.code, Some("ZP"));
+    assert_eq!(e.code, Some(HCode::Zp));
     // TAK (także bez parametru): wartość graniczna ze znakiem, niedomiar = 0
     for head in ["NIWELUJ NADMIARY : TAK", "NIWELUJ NADMIARY"] {
         let src = |body: &str| format!("{head}\nTRANSLACJA\n{body}");
@@ -238,7 +238,7 @@ fn niwelu_overflow_03_7_2() {
     let e = run("NIWELUJ NADMIARY : NIE\nTRANSLACJA\nA = 1.E75\nB = A ◊ A")
         .1
         .unwrap_err();
-    assert_eq!(e.code, Some("ZN"));
+    assert_eq!(e.code, Some(HCode::Zn));
 }
 
 #[test]
@@ -250,7 +250,11 @@ fn division_by_zero_zz() {
         "NIWELUJ NADMIARY : TAK\nTRANSLACJA\nA = 1/0",
     ] {
         let e = err(src);
-        assert_eq!((e.kind, e.code), (ErrorKind::Program, Some("ZZ")), "{src}");
+        assert_eq!(
+            (e.kind, e.code),
+            (ErrorKind::Program, Some(HCode::Zz)),
+            "{src}"
+        );
     }
 }
 
@@ -297,7 +301,7 @@ fn czytaj_fraction() {
     // BC miękki: wartość 0, liczy dalej
     let (it, _) = run_it("CZYTAJ : A\nB = A + 1", "1.5E\n");
     assert_eq!(it.flt_var("B"), Some(flt("1.")));
-    assert_eq!(it.soft_errors()[0].code, "BC");
+    assert_eq!(it.soft_errors()[0].code, HCode::Bc);
 }
 
 #[test]
@@ -352,7 +356,7 @@ fn czytaj_integer() {
     assert_eq!(o, "  2");
     // koniec danych: BK [G 387]
     let (_, r) = run_source("CALKOWITE : A\nCZYTAJ : A", "");
-    assert_eq!(r.unwrap_err().code, Some("BK"));
+    assert_eq!(r.unwrap_err().code, Some(HCode::Bk));
 }
 
 #[test]
@@ -401,7 +405,7 @@ fn czytaj_bc_is_soft() {
         let mut o = String::new();
         it.run(&mut StringInput::new(data), &mut o).unwrap();
         assert_eq!(o, " 1", "{data}");
-        assert_eq!(it.soft_errors()[0].code, "BC");
+        assert_eq!(it.soft_errors()[0].code, HCode::Bc);
     }
 }
 
@@ -567,13 +571,13 @@ fn powtorz_t19_skoczdo_resets_variable_forever() {
 fn powtorz_translation_errors() {
     // 05 §6.2 p. 5 [G 378–379]: 10 = POWTORZ bez gwiazdki, 26 = nadmiar gwiazdek, 31 = typy
     let e = err("CALKOWITE : I\nPOWTORZ : I = 0 (1) 2");
-    assert!(e.message.contains("10"), "{e}");
+    assert!(e.translator_code == Some(10), "{e}");
     let e = err("CALKOWITE : I\n*) I = 0");
-    assert!(e.message.contains("26"), "{e}");
+    assert!(e.translator_code == Some(26), "{e}");
     let e = err("CALKOWITE : I\n*) I = 0\nPOWTORZ : I = 0 (1.) 2");
-    assert!(e.message.contains("31"), "{e}");
+    assert!(e.translator_code == Some(31), "{e}");
     let e = err("*) A = 0.\nPOWTORZ : A = 0 (1.) 2.");
-    assert!(e.message.contains("31"), "{e}");
+    assert!(e.translator_code == Some(31), "{e}");
 }
 
 #[test]
@@ -799,30 +803,28 @@ fn tablica_values() {
 fn tablica_errors() {
     // 06 §4.3 błędne [G 74–75]: 28 (za mało), 36 (ułamek w całkowitej), brak `*`
     let e = err("TABLICA (4) : K\n1 2\n3 4\n*");
-    assert!(e.message.contains("28"), "{e}");
+    assert!(e.translator_code == Some(28), "{e}");
     let e = err("CALKOWITE : B\nTABLICA (1) : B\n1\n-2.\n*");
-    assert!(e.message.contains("36"), "{e}");
+    assert!(e.translator_code == Some(36), "{e}");
     let e = err("TABLICA (1) : B\n1 2\nSTOP 1");
-    assert!(e.message.contains("11"), "{e}");
+    assert!(e.translator_code == Some(11), "{e}");
 }
 
 #[test]
 fn declaration_errors() {
     // 06 §3.10 [G 68]: zakres zmienny/ułamkowy, ujemny, blok po użyciu zmiennej, powtórka
-    assert!(err("BLOK (I,6, 0.3) : C").message.contains("27"));
-    assert!(err("BLOK (-7) : B").message.contains("27"));
+    assert!(err("BLOK (I,6, 0.3) : C").translator_code == Some(27));
+    assert!(err("BLOK (-7) : B").translator_code == Some(27));
     assert!(err("A = 7.7\nBLOK (3) : A").message.contains("BLOK"));
-    assert!(err("BLOK (3) : A\nBLOK (2) : A").message.contains("78"));
+    assert!(err("BLOK (3) : A\nBLOK (2) : A").translator_code == Some(78));
     // indeks ułamkowy (30) i brak deklaracji (33)
-    assert!(err("BLOK (3) : A\nX = A (1.3)").message.contains("30"));
-    assert!(err("A (1) = 3").message.contains("33"));
+    assert!(err("BLOK (3) : A\nX = A (1.3)").translator_code == Some(30));
+    assert!(err("A (1) = 3").translator_code == Some(33));
     // zbyt wiele indeksów (24)
-    assert!(err("BLOK (3) : A\nA (1,1) = 3").message.contains("24"));
+    assert!(err("BLOK (3) : A\nA (1,1) = 3").translator_code == Some(24));
     // STRUKTURA przed BLOK [G 82]
     assert!(
-        err("CALKOWITE : I\nI = 7\nSTRUKTURA (I) : A\nBLOK (100) : A")
-            .message
-            .contains("33")
+        err("CALKOWITE : I\nI = 7\nSTRUKTURA (I) : A\nBLOK (100) : A").translator_code == Some(33)
     );
 }
 
@@ -907,23 +909,23 @@ fn czytaj_blocks() {
 fn czytaj_block_il() {
     // 07 §4.3 p. 5–6, §5 [G 132–133, 388]: błędna liczba danych to IL, po sygnale liczy dalej
     let (it, _) = run_it("BLOK (4) : A\nCZYTAJ : * A\nB = 7.", "1 2\n3\n4\n*\n");
-    assert_eq!(it.soft_errors()[0].code, "IL");
+    assert_eq!(it.soft_errors()[0].code, HCode::Il);
     assert_eq!(it.flt_var("B"), Some(lit("7.")));
     let (it, _) = run_it(
         "BLOK (3) : A,B\nCZYTAJ : * A, * B",
         "1 2 3 4\n1.1 1.2 1.3 1.4\n*\n*\n",
     );
-    assert!(it.soft_errors().iter().any(|e| e.code == "IL"));
+    assert!(it.soft_errors().iter().any(|e| e.code == HCode::Il));
     // brak gwiazdki do końca danych: BK
     let e = run_source("BLOK (1) : A\nCZYTAJ : * A", "1 2\n")
         .1
         .unwrap_err();
-    assert_eq!(e.code, Some("BK"));
+    assert_eq!(e.code, Some(HCode::Bk));
 }
 
 // ---------------------------------------------------------------- funkcje elementarne
 
-fn flt_of(src: &str) -> (Flt48, Vec<&'static str>) {
+fn flt_of(src: &str) -> (Flt48, Vec<HCode>) {
     let (it, _) = run_it(src, "");
     let codes = it.soft_errors().iter().map(|e| e.code).collect();
     (it.flt_var("A").unwrap(), codes)
@@ -958,15 +960,15 @@ fn elementary_values_04_4_2() {
 fn elementary_soft_errors_10_3_2() {
     // 10 §3.2, 04 §4.2 [G 386–389]: błędy `LN`, `AC`, `EX`, `AR` liczą dalej z wartością z Dodatku H
     let (v, soft) = flt_of("A = LN(-2.)");
-    assert!(v.eq_value(lit("-2.")) && soft == ["LN"]);
+    assert!(v.eq_value(lit("-2.")) && soft == [HCode::Ln]);
     let (v, soft) = flt_of("A = LN(0.)");
-    assert!(v.is_zero() && soft == ["LN"]);
+    assert!(v.is_zero() && soft == [HCode::Ln]);
     let (v, soft) = flt_of("A = ASN(2.)");
-    assert!(v.eq_value(lit("2.")) && soft == ["AC"]);
+    assert!(v.eq_value(lit("2.")) && soft == [HCode::Ac]);
     let (v, soft) = flt_of("A = EXP(200.)");
-    assert!(v.eq_value(lit("200.")) && soft == ["EX"]);
+    assert!(v.eq_value(lit("200.")) && soft == [HCode::Ex]);
     let (v, soft) = flt_of("A = ARC(0., 0.)");
-    assert!(v.is_zero() && soft == ["AR"]);
+    assert!(v.is_zero() && soft == [HCode::Ar]);
     // program liczy dalej po błędzie miękkim
     let (v, _) = flt_of("A = LN(0.)\nA = A + 1.");
     assert!(v.eq_value(lit("1.")));
@@ -976,7 +978,7 @@ fn elementary_soft_errors_10_3_2() {
 fn elementary_underflow_zp_and_niweluj() {
     // 10 §3.2 [G 390]: ZP kończy program (77); NIWELUJ NADMIARY: TAK daje zero
     let e = err("A = EXP(-200.)");
-    assert_eq!((e.kind, e.code), (ErrorKind::Program, Some("ZP")));
+    assert_eq!((e.kind, e.code), (ErrorKind::Program, Some(HCode::Zp)));
     let src = "PROBLEM:SAKO,PROGRAM.\nNIWELUJ NADMIARY:TAK\nTRANSLACJA\n\nA = EXP(-200.)";
     let (it, _) = run_it(src, "");
     assert!(it.flt_var("A").unwrap().is_zero());
@@ -990,7 +992,7 @@ fn fractional_power_04_4_6() {
     let (v, _) = flt_of("A = 4 * 0.5");
     assert!(v.eq_value(lit("2.")));
     let (v, soft) = flt_of("A = (-2.) * 0.5");
-    assert!(v.eq_value(lit("-2.")) && soft == ["LN"]);
+    assert!(v.eq_value(lit("-2.")) && soft == [HCode::Ln]);
     // wykładnik całkowity zostaje potęgą całkowitą
     let (v, _) = flt_of("A = 2. * 3");
     assert!(v.eq_value(lit("8.")));
@@ -1061,10 +1063,10 @@ fn czytaj_oktalnie_07_7_6_o1() {
     });
     // koniec danych: NC; cyfra 9: pominięta z ZP [G 388, 390]
     let e = err("CZYTAJ OKTALNIE : B");
-    assert_eq!(e.code, Some("NC"));
+    assert_eq!(e.code, Some(HCode::Nc));
     let (it, _) = run_it("CALKOWITE : I\nCZYTAJ OKTALNIE : I", "129\n");
     assert_eq!(it.int_var("I"), Some(0o12));
-    assert_eq!(it.soft_errors()[0].code, "ZP");
+    assert_eq!(it.soft_errors()[0].code, HCode::Zp);
 }
 
 // ---------------------------------------------------------------- zdania logiczne
@@ -1158,7 +1160,7 @@ fn czytaj_i_drukuj_wiersz_07_3_6_4_4() {
     let (it, _) = run_it(src, "\n");
     assert_eq!(int_at(&it, "A", &[0]), 58);
     // koniec danych: NU [G 388]
-    assert_eq!(run_source(src, "").1.unwrap_err().code, Some("NU"));
+    assert_eq!(run_source(src, "").1.unwrap_err().code, Some(HCode::Nu));
     // G 127: `A (=I) = 48`, `A (120) = 58` daje 120 znaków kodu 48 (cyfra `0`) i NL
     let src = "CALKOWITE: A,I\nBLOK (120) : A\nA (=I)= 48\nA (120) = 58\nDRUKUJ WIERSZ : A";
     assert_eq!(out(src), "0".repeat(120) + "\n");
@@ -1352,4 +1354,15 @@ fn declare_after_use_unversioned_is_rejected() {
         crate::parser::parse_program_versioned("Z = 5\nCALKOWITE : Z,M\nM = Z + 2", false).unwrap();
     let e = Interp::new(&prog).err().expect("błąd translacji");
     assert!(e.message.contains("po użyciu"), "{e}");
+}
+
+#[test]
+fn static_analysis_error_carries_translator_code() {
+    // 06 §3.10 [G 68, 380]: numer błędu translatora jest w polu, a tekst zachowuje „błąd translacji N”
+    let e = err("BLOK (3) : A\nBLOK (2) : A");
+    assert_eq!(e.translator_code, Some(78), "{e}");
+    assert!(e.to_string().contains("błąd translacji 78"), "{e}");
+    // numer z parsera przechodzi przez `From<ParseError>`
+    let pe = crate::parser::parse_program("A = 99999999").unwrap_err();
+    assert_eq!(RunError::from(pe).translator_code, Some(4));
 }

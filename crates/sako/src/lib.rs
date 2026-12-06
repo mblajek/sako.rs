@@ -3,14 +3,15 @@
 //! Projekt: `docs/interpreter.md`. Specyfikacja języka: `docs/sako/`.
 
 pub mod ast;
+pub mod hcode;
 pub mod interp;
-pub mod kw6;
+pub(crate) mod kw6;
 pub mod lexer;
 pub mod num;
 pub mod parser;
 pub mod runner;
 pub mod source;
-pub mod versions;
+pub(crate) mod versions;
 
 /// Wersja biblioteki.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

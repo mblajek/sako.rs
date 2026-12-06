@@ -90,10 +90,10 @@ fn dbl_overflow_error_codes() {
     // [G 315, 390]: nadmiar jak w zwykłych ułamkowych
     let src = "BLOK (2) : A\n(*A) = IKD (1.E70)\n(*A) = MND (*A,*A)";
     let (_, r) = run_source(src, "");
-    assert_eq!(r.unwrap_err().code, Some("ZN"));
+    assert_eq!(r.unwrap_err().code, Some(HCode::Zn));
     let src = "BLOK (2) : A,B\n(*A) = IKD (1.)\n(*B) = IKD (0.)\n(*A) = DZD (*A,*B)";
     let (_, r) = run_source(src, "");
-    assert_eq!(r.unwrap_err().code, Some("ZZ"));
+    assert_eq!(r.unwrap_err().code, Some(HCode::Zz));
 }
 
 #[test]
@@ -129,5 +129,5 @@ fn czd_errors_and_eof() {
     assert_eq!(run_in(src, "1.E-90 \n"), "  -65");
     assert_eq!(run_in(src, "+-+ \n"), "   -1");
     let (_, r) = run_source(src, "");
-    assert_eq!(r.unwrap_err().code, Some("QQ"));
+    assert_eq!(r.unwrap_err().code, Some(HCode::Qq));
 }

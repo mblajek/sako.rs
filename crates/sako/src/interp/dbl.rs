@@ -45,10 +45,10 @@ impl Interp<'_> {
     fn dbl_addr(&self, name: &Name, line: u32) -> Result<i64, RunError> {
         match self.block_base(name) {
             Some(b) => Ok(b as i64),
-            None => Err(program_error(
+            None => Err(translator_error(
                 line,
-                None,
-                format!("błąd translacji 98: brak deklaracji BLOK {name}"),
+                98,
+                format!("brak deklaracji BLOK {name}"),
             )),
         }
     }
@@ -195,7 +195,7 @@ impl Interp<'_> {
         let eof = || {
             program_error(
                 line,
-                Some("QQ"),
+                Some(HCode::Qq),
                 "koniec danych w funkcji CZD (przyczyna 62)",
             )
         };

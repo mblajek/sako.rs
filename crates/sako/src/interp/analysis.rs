@@ -40,7 +40,7 @@ pub(super) fn header_keys(prog: &Program) -> Result<Option<u32>, RunError> {
             continue;
         }
         let list = t.split_once(':').map_or("", |(_, l)| l);
-        let ks = parse_key_list(list).map_err(|m| program_error(h.line, None, m))?;
+        let ks = parse_key_list(list).map_err(|m| translator_error(h.line, KEY_LIST_ERROR, m))?;
         found = Some(ks.iter().fold(0u32, |r, k| r | (1 << k)));
     }
     Ok(found)
@@ -105,10 +105,10 @@ pub(super) fn analyze_unit(
                 for n in names {
                     let k = key4(n);
                     if !blocks_seen.insert(k.clone()) {
-                        return Err(program_error(
+                        return Err(translator_error(
                             s.line,
-                            None,
-                            format!("błąd translacji 78: blok {n} zadeklarowany powtórnie"),
+                            78,
+                            format!("blok {n} zadeklarowany powtórnie"),
                         ));
                     }
                     let was_used =
@@ -124,10 +124,10 @@ pub(super) fn analyze_unit(
             }
             Stmt::Tablica { name, .. } | Stmt::TablicaOktalna { name, .. } => {
                 if !blocks_seen.insert(key4(name)) || !used.insert(key4(name)) {
-                    return Err(program_error(
+                    return Err(translator_error(
                         s.line,
-                        None,
-                        format!("błąd translacji 77: nazwa tablicy {name} już użyta"),
+                        77,
+                        format!("nazwa tablicy {name} już użyta"),
                     ));
                 }
             }
@@ -139,7 +139,7 @@ pub(super) fn analyze_unit(
     let mut labels = HashMap::new();
     for i in range.clone() {
         for l in &prog.sentences[i].labels {
-            if labels.insert(l.key().to_uppercase(), i).is_some() {
+            if labels.insert(l.key().to_string(), i).is_some() {
                 return Err(program_error(
                     prog.sentences[i].line,
                     None,
@@ -158,10 +158,10 @@ pub(super) fn analyze_unit(
         if matches!(s.node, Stmt::Powtorz { .. }) {
             let Some((start, post)) = stack.pop() else {
                 // Błąd translacji 10 [G 378].
-                return Err(program_error(
+                return Err(translator_error(
                     s.line,
-                    None,
-                    "błąd translacji 10: POWTORZ bez wskaźnika zasięgu (gwiazdki)",
+                    10,
+                    "POWTORZ bez wskaźnika zasięgu (gwiazdki)",
                 ));
             };
             loop_start.insert(i, start);
@@ -170,10 +170,10 @@ pub(super) fn analyze_unit(
     }
     if let Some(&(i, _)) = stack.last() {
         // Błąd translacji 26 [G 379].
-        return Err(program_error(
+        return Err(translator_error(
             prog.sentences[i].line,
-            None,
-            "błąd translacji 26: więcej gwiazdek niż zdań POWTORZ",
+            26,
+            "więcej gwiazdek niż zdań POWTORZ",
         ));
     }
     Ok(UnitStatic { declared, labels })

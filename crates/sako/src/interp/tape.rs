@@ -449,7 +449,7 @@ impl Interp<'_> {
         } else {
             Err(program_error(
                 line,
-                Some("XT"),
+                Some(HCode::Xt),
                 format!("błędny numer taśmy magnetycznej {n} (0..7)"),
             ))
         }
@@ -463,12 +463,7 @@ impl Interp<'_> {
     }
 
     /// Po zdaniu: `CHR` ≠ 0 z tabeli G 390 daje błąd `XZ`/`XP`/`XC`.
-    fn tape_signal(
-        &mut self,
-        st: usize,
-        code: Option<&'static str>,
-        line: u32,
-    ) -> Result<(), RunError> {
+    fn tape_signal(&mut self, st: usize, code: Option<HCode>, line: u32) -> Result<(), RunError> {
         let Some(code) = code else { return Ok(()) };
         if TAPE_ERROR_IS_FATAL {
             return Err(program_error(
@@ -521,9 +516,9 @@ impl Interp<'_> {
             TapeFrom::Name(x) => t.open_replace(&x.text, &name.text, s, w),
         }
         let code = match self.tapes[a].chr {
-            1 => Some("XZ"),
-            2 => Some("XP"),
-            3 => Some("XC"),
+            1 => Some(HCode::Xz),
+            2 => Some(HCode::Xp),
+            3 => Some(HCode::Xc),
             _ => None,
         };
         self.tape_signal(a, code, line)
@@ -584,7 +579,7 @@ impl Interp<'_> {
     ) -> Result<(), RunError> {
         let a = self.station(io, station, line)?;
         self.tapes[a].close(end_of_reel);
-        let code = (self.tapes[a].chr == 1).then_some("XP");
+        let code = (self.tapes[a].chr == 1).then_some(HCode::Xp);
         self.tape_signal(a, code, line)
     }
 
@@ -598,8 +593,8 @@ impl Interp<'_> {
         let s = self.opt_u32(io, st.2, 1, line, "numer sekcji")?;
         let r = self.tapes[a].find(&st.1.text, s);
         let code = match r {
-            1 => Some("XZ"),
-            3 => Some("XC"),
+            1 => Some(HCode::Xz),
+            3 => Some(HCode::Xc),
             _ => None,
         };
         self.tape_signal(a, code, line)
@@ -700,7 +695,7 @@ impl Interp<'_> {
         t.head = head;
         t.chr = chr;
         let code = match chr {
-            4 => Some("XC"),
+            4 => Some(HCode::Xc),
             _ => None,
         };
         self.tape_signal(a, code, line)

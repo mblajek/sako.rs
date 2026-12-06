@@ -78,7 +78,7 @@ fn t9_otworz_variants_and_chr() {
     assert_eq!(it.int_var("K"), Some(1));
     assert_eq!(it.int_var("L"), Some(3), "brak MKZ");
     let codes: Vec<_> = it.soft_errors().iter().map(|e| e.code).collect();
-    assert_eq!(codes, ["XZ", "XC"]);
+    assert_eq!(codes, [HCode::Xz, HCode::Xc]);
     // `WYNI` zastąpione metryką `INNY` (sekcja 2, ważność 10); nazwa ma 4 znaczące znaki
     assert_eq!(
         it.tape(0).blocks[0],
@@ -197,7 +197,7 @@ fn bad_station_is_xt() {
     // XT: błędny numer taśmy, przyczyna 62 [G 389].
     for src in ["OTWORZ 8 : AAAA", "A = CHR(-1)", "ZMIEN 9"] {
         let e = err(src);
-        assert_eq!(e.code, Some("XT"), "{src}");
+        assert_eq!(e.code, Some(HCode::Xt), "{src}");
         assert_eq!(cause_number(e.code), 62);
     }
 }
@@ -205,7 +205,7 @@ fn bad_station_is_xt() {
 #[test]
 fn zapisz_needs_block() {
     // `ZAPISZ TMA : B` dla zmiennej prostej jest błędem [G 165].
-    assert!(err("OTWORZ 0 : AAAA\nZAPISZ 0 : B").message.contains("33"));
+    assert!(err("OTWORZ 0 : AAAA\nZAPISZ 0 : B").translator_code == Some(33));
 }
 
 #[test]

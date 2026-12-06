@@ -7,11 +7,6 @@ use super::*;
 /// Najwyżej tyle elementów bloku w POST MORTEM [10 §3.4, G 290].
 pub const POST_MORTEM_BLOCK_LIMIT: usize = 15;
 
-/// Przyczyna zakończenia dla błędu bez kodu Dodatku H: „nielegalny rozkaz” [10 §3.3, G 396].
-// PO 4.10: numer 511 to najczęstsza przyczyna twarda; dla błędów translacji i własnych
-// diagnostyk interpretera brak odpowiednika w maszynie.
-pub const DEFAULT_ERROR_CAUSE: u16 = 511;
-
 /// Które zdania `'`/`?` są tłumaczone [10 §2.3, G 239].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Conditional {
@@ -90,18 +85,6 @@ pub(super) fn header_programs(prog: &Program) -> usize {
         n += list.split(',').filter(|p| p.starts_with("PROG")).count();
     }
     n.max(1)
-}
-
-/// Numer przyczyny zakończenia dla kodu błędu wykonania [10 §3.2–3.3, G 386–390].
-pub fn cause_number(code: Option<&str>) -> u16 {
-    match code {
-        Some("PA") => 0,
-        Some("RN") => 2,
-        Some("RB") => 3,
-        Some("BK" | "NC" | "NU" | "QQ" | "DL" | "OD" | "SE" | "XT") => 62,
-        Some("ZN" | "ZP" | "ZZ") => 77,
-        _ => DEFAULT_ERROR_CAUSE,
-    }
 }
 
 /// Wartość ułamkowa w POST MORTEM: `+x.xxx` dla 1 ≤ |x| < 10 i zera, inaczej `+x.xxxE+n`;
@@ -266,13 +249,5 @@ mod tests {
         assert_eq!(fmt_pm_flt(flt("0.04")), "+0.400E-1");
         assert_eq!(fmt_pm_flt(flt("9.9996")), "+1.000E+1");
         assert_eq!(fmt_pm_flt(flt("9.9994")), "+9.999");
-    }
-
-    #[test]
-    fn cause_numbers() {
-        assert_eq!(cause_number(Some("BK")), 62);
-        assert_eq!(cause_number(Some("ZP")), 77);
-        assert_eq!(cause_number(Some("RN")), 2);
-        assert_eq!(cause_number(None), 511);
     }
 }

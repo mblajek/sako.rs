@@ -32,12 +32,13 @@ pub fn display_text(text: &str) -> String {
 }
 
 /// Czy tekst jest nazwą sprzed deklaracji.
+#[cfg(test)]
 pub fn is_before_declaration(text: &str) -> bool {
     matches!(text.as_bytes().first(), Some(1..=26))
 }
 
 fn key4(n: &Name) -> String {
-    n.key4().to_uppercase()
+    n.key4().to_string()
 }
 
 fn items_expr(e: &mut Expr, f: &mut dyn FnMut(&mut Name)) {

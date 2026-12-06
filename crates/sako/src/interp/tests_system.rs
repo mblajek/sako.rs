@@ -84,7 +84,7 @@ fn drum_fractional_address_is_error() {
     assert!(e.message.contains("poza pojemnością"), "{e}");
     // `*` przy nie-bloku: błąd translacji 33
     let e = err("PISZ NA BEBEN OD 0 : *Q");
-    assert!(e.message.contains("33"), "{e}");
+    assert!(e.translator_code == Some(33), "{e}");
 }
 
 #[test]
@@ -203,9 +203,9 @@ fn postmortem_hard_error_gets_cause_number() {
     it.set_postmortem(true);
     let mut o = String::new();
     let e = it.run(&mut StringInput::new(""), &mut o).unwrap_err();
-    assert_eq!(e.code, Some("BK"));
+    assert_eq!(e.code, Some(HCode::Bk));
     assert!(o.contains("PRZYCZYNA ZAKONCZENIA PROGRAMU SAKO 62"), "{o}");
-    assert_eq!(cause_number(Some("ZZ")), 77);
+    assert_eq!(cause_number(Some(HCode::Zz)), 77);
 }
 
 #[test]

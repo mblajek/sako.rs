@@ -328,7 +328,12 @@ fn load_settings(machine: Option<&str>) -> Result<Settings, String> {
     let t = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
     let config = ini::Config::parse(&t);
     let keys = config.get("klucze").unwrap_or("").to_string();
-    sako::interp::parse_key_list(&keys).map_err(|m| format!("{path}: klucze: {m}"))?;
+    sako::interp::parse_key_list(&keys).map_err(|m| {
+        format!(
+            "{path}: klucze: {m} (błąd {})",
+            sako::interp::KEY_LIST_ERROR
+        )
+    })?;
     let mut tapes = Vec::new();
     for (i, c) in ('a'..='h').enumerate() {
         if let Some(f) = config.get(&format!("tasma_{c}")).filter(|f| !f.is_empty()) {

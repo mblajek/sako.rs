@@ -126,11 +126,11 @@ pub(super) struct ChapterSpan {
 
 /// Klucz funkcji definiowanej w `declared` (`CALKOWITE : F()`), 3 znaki [G 39–40].
 pub(super) fn fkey(n: &Name) -> String {
-    format!("{}()", n.key3().to_uppercase())
+    format!("{}()", n.key3())
 }
 
 fn tr_err(line: u32, code: u32, msg: impl fmt::Display) -> RunError {
-    program_error(line, None, format!("błąd translacji {code}: {msg}"))
+    translator_error(line, code, msg)
 }
 
 /// Dzieli program na rozdziały i podprogramy [08 §1, §6.1–6.2]. Brak `ROZDZIAL` przed pierwszym
@@ -277,22 +277,22 @@ impl<'p> Interp<'p> {
     /// Cel wywołania po nazwie, w bieżącej jednostce: formalna funkcja → jej podstawienie,
     /// podprogram rozdziału, funkcja języka [G 193, 195]. Błąd 98, gdy nic nie pasuje [G 381].
     pub(super) fn resolve_func(&self, name: &Name, line: u32) -> Result<FuncRef, RunError> {
-        let k3 = name.key3().to_uppercase();
-        if let Some(f) = self.ctx.funcs.get(&k3) {
+        let k3 = name.key3();
+        if let Some(f) = self.ctx.funcs.get(k3) {
             return Ok(f.clone());
         }
-        if self.ctx.formal_funcs.contains(&k3) {
+        if self.ctx.formal_funcs.contains(k3) {
             return Err(program_error(
                 line,
                 None,
                 format!("funkcja formalna {name} nie ma podstawienia (G 195)"),
             ));
         }
-        if let Some(&u) = self.chapters[self.cur_ch].by_name.get(&k3) {
+        if let Some(&u) = self.chapters[self.cur_ch].by_name.get(k3) {
             return Ok(FuncRef::Unit(u));
         }
         if is_standard_function(&name.text) {
-            return Ok(FuncRef::Std(k3));
+            return Ok(FuncRef::Std(k3.to_string()));
         }
         Err(tr_err(
             line,
@@ -430,9 +430,7 @@ impl<'p> Interp<'p> {
                 if formal.kind != FormalKind::Func || in_results {
                     return Err(kind_err("funkcja"));
                 }
-                self.ctxs[u]
-                    .funcs
-                    .insert(formal.name.key3().to_uppercase(), f);
+                self.ctxs[u].funcs.insert(formal.name.key3().to_string(), f);
             }
         }
         Ok(())
@@ -475,7 +473,8 @@ impl<'p> Interp<'p> {
             return Err(self.recursion_error(u, line));
         }
         // Wyniki proste „po wywołaniu nie posiadają wartości” [G 194].
-        let results = self.chapters[self.cur_ch].units[u].results.clone();
+        // (rozłączne pola `chapters` i `ctxs`: bez klonowania listy wyników przy każdym wywołaniu)
+        let results = &self.chapters[self.cur_ch].units[u].results;
         for f in results.iter().filter(|f| f.kind == FormalKind::Var) {
             self.ctxs[u].vars.remove(&key4(&f.name));
         }
@@ -737,6 +736,7 @@ pub(super) fn halted() -> RunError {
     RunError {
         kind: ErrorKind::Program,
         code: None,
+        translator_code: None,
         line: 0,
         message: "przerwanie wykonania (wewnętrzne)".into(),
     }

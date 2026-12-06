@@ -28,6 +28,7 @@
 //! kod błędu wykonania; opis słowny wymaga tylko, by błąd wystąpił. Przy UNSUPPORTED w połowie
 //! programu dotychczasowy wydruk musi być prefiksem oczekiwanego.
 
+use sako::hcode::HCode;
 use sako::interp::{ErrorKind, Interp, StringInput};
 use sako::parser::parse_program;
 use sako_testfile::{Compare, Dialect, ErrorSpec, Expect};
@@ -272,12 +273,19 @@ fn run_case(case: &sako_testfile::Case, mode: Compare) -> (Class, String) {
         }
     };
     let mut out = String::new();
-    // Analiza statyczna (`Interp::new`) to faza translacji: numerów G jeszcze nie przypisuje.
+    // Analiza statyczna (`Interp::new`) to faza translacji: numer G w `RunError::translator_code`.
     let mut it = match Interp::new(&prog) {
         Ok(it) => it,
         Err(e) if e.kind == ErrorKind::Unsupported => return (Class::Unsupported, e.to_string()),
         Err(e) => {
             return match &case.expect {
+                Expect::Error(ErrorSpec::Translation(n)) if e.translator_code != Some(*n) => (
+                    Class::Fail,
+                    format!(
+                        "oczekiwano błędu G:{n}, jest {e} (numer {:?})",
+                        e.translator_code
+                    ),
+                ),
                 Expect::Error(ErrorSpec::Translation(_) | ErrorSpec::Described(_)) => {
                     (Class::Pass, String::new())
                 }
@@ -304,7 +312,9 @@ fn run_case(case: &sako_testfile::Case, mode: Compare) -> (Class, String) {
             (Class::Unsupported, e.to_string())
         }
         (Expect::Error(spec), Err(e)) if e.kind == ErrorKind::Program => match spec {
-            ErrorSpec::Runtime(code) if e.code != Some(code.as_str()) => {
+            ErrorSpec::Runtime(code)
+                if e.code.map(HCode::as_str) != Some(code.to_uppercase().as_str()) =>
+            {
                 (Class::Fail, format!("oczekiwano błędu H:{code}, jest {e}"))
             }
             ErrorSpec::Translation(n) => (
@@ -318,7 +328,9 @@ fn run_case(case: &sako_testfile::Case, mode: Compare) -> (Class, String) {
         (Expect::Error(spec), Ok(_)) => {
             let soft = it.soft_errors();
             let seen = match spec {
-                ErrorSpec::Runtime(code) => soft.iter().any(|s| s.code == code),
+                ErrorSpec::Runtime(code) => soft
+                    .iter()
+                    .any(|s| s.code.as_str().eq_ignore_ascii_case(code)),
                 ErrorSpec::Described(_) => !soft.is_empty(),
                 ErrorSpec::Translation(_) => false,
             };

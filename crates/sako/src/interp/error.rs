@@ -17,8 +17,10 @@ pub enum ErrorKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunError {
     pub kind: ErrorKind,
-    /// Dwuliterowy kod z Dodatku H (np. `BK`), gdy jest.
-    pub code: Option<&'static str>,
+    /// Kod błędu wykonania z Dodatku H (np. `BK`), gdy jest.
+    pub code: Option<HCode>,
+    /// Numer błędu translatora z Dodatku G [G 377–382] (analiza statyczna, translacja), gdy jest.
+    pub translator_code: Option<u32>,
     /// Wiersz źródła zdania (0 = nieznany).
     pub line: u32,
     pub message: String,
@@ -39,7 +41,9 @@ impl std::error::Error for RunError {}
 /// Błąd translacji (parsowania) jako błąd programu: wiersz z `position()`, tekst z `Display`.
 impl From<crate::parser::ParseError> for RunError {
     fn from(e: crate::parser::ParseError) -> Self {
-        program_error(e.position().0, None, e.to_string())
+        let mut r = program_error(e.position().0, None, e.to_string());
+        r.translator_code = e.translator_code();
+        r
     }
 }
 
@@ -57,7 +61,7 @@ pub enum Termination {
 /// Błąd „miękki” z Dodatku H: program liczy dalej z wartością zastępczą [10 §3.2].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SoftError {
-    pub code: &'static str,
+    pub code: HCode,
     pub line: u32,
 }
 
@@ -65,22 +69,28 @@ pub(super) fn unsupported(line: u32, what: impl Into<String>) -> RunError {
     RunError {
         kind: ErrorKind::Unsupported,
         code: None,
+        translator_code: None,
         line,
         message: what.into(),
     }
 }
 
-pub(super) fn program_error(
-    line: u32,
-    code: Option<&'static str>,
-    msg: impl Into<String>,
-) -> RunError {
+pub(super) fn program_error(line: u32, code: Option<HCode>, msg: impl Into<String>) -> RunError {
     RunError {
         kind: ErrorKind::Program,
         code,
+        translator_code: None,
         line,
         message: msg.into(),
     }
+}
+
+/// Błąd translatora z numerem z Dodatku G [G 377–382]: numer w polu `translator_code`, a w tekście
+/// komunikatu jako „błąd translacji N: …”.
+pub(super) fn translator_error(line: u32, code: u32, msg: impl fmt::Display) -> RunError {
+    let mut e = program_error(line, None, format!("błąd translacji {code}: {msg}"));
+    e.translator_code = Some(code);
+    e
 }
 
 /// Błąd wykonania działania ułamkowego: `ZN`/`ZP`/`ZZ`, przyczyna zakończenia 77 [G 390, 10 §3.2].
