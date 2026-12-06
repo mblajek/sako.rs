@@ -16,7 +16,8 @@ mod ini;
 
 use files::{parse_wait, wait_text, Wait};
 
-use sako::interp::{ErrorKind, Input, Interp, Output, StringInput};
+use sako::interp::{ErrorKind, Input, Output, StringInput};
+use sako::runner::{run_program, Phase, RunSettings};
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
 
@@ -614,17 +615,6 @@ fn execute(
     embedded_data: Option<&str>,
     data_file: Option<&str>,
 ) -> ExitCode {
-    let program = match sako::parser::parse_program(source) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("sako: {name}: {e}");
-            return ExitCode::from(1);
-        }
-    };
-    let mut interp = match Interp::new(&program) {
-        Ok(i) => i,
-        Err(e) => return report(name, &e),
-    };
     let drum_spec = match settings.drum.as_deref().map(parse_drum) {
         Some(Ok(d)) => Some(d),
         Some(Err(m)) => {
@@ -636,14 +626,24 @@ fn execute(
     let wait = settings.wait.unwrap_or(Wait::Forever);
     // Kolejność blokad stała: bęben, potem stacje A–H (unikanie zakleszczeń) [§4.5].
     // Plik krótszy niż N jest dopełniany zerami; nieistniejący = bęben pusty.
+    let mut run = RunSettings {
+        max_steps: settings.steps.map(|n| if n == 0 { u64::MAX } else { n }),
+        postmortem: settings.postmortem,
+        // Czołówka `KLUCZE` ma pierwszeństwo przed plikiem konfiguracji (§4.5).
+        keys: settings.keys.clone(),
+        ..Default::default()
+    };
     let mut drum_file = None;
     if let Some(d) = &drum_spec {
-        interp.set_drum_size(d.words);
+        run.drum_words = Some(d.words);
         if let Some(f) = &d.file {
             match files::open_locked(f, wait) {
                 Ok((h, bytes)) => {
-                    interp.set_drum_contents(&drum_from_bytes(&bytes));
-                    drum_file = Some((h, bytes, interp.drum().to_vec()));
+                    // Pełny bęben (dopełniony zerami lub obcięty), do porównania po wykonaniu.
+                    let mut words = drum_from_bytes(&bytes);
+                    words.resize(d.words, 0);
+                    drum_file = Some((h, bytes, words.clone()));
+                    run.drum_contents = Some(words);
                 }
                 Err(m) => {
                     eprintln!("sako: {m}");
@@ -652,64 +652,59 @@ fn execute(
             }
         }
     }
-    if !settings.tapes.is_empty() {
-        let store = files::FileReelStore::new(&settings.tapes, wait);
-        if let Err(m) = interp.set_reel_store(Box::new(store)) {
-            eprintln!("sako: {m}");
-            return ExitCode::from(2);
-        }
-    }
-    interp.set_postmortem(settings.postmortem);
-    if let Some(n) = settings.steps {
-        interp.set_max_steps(if n == 0 { u64::MAX } else { n });
-    }
-
-    // Czołówka `KLUCZE` ma pierwszeństwo przed plikiem konfiguracji (§4.5).
-    match sako::interp::parse_key_list(&settings.keys) {
-        Ok(k) => interp.set_default_keys(&k),
-        Err(m) => {
-            eprintln!("sako: klucze: {m}");
-            return ExitCode::from(2);
-        }
-    }
+    let reels: Option<Box<dyn sako::interp::ReelStore>> = if settings.tapes.is_empty() {
+        None
+    } else {
+        Some(Box::new(files::FileReelStore::new(&settings.tapes, wait)))
+    };
 
     let input_error: InputError = Default::default();
-    let mut input: Box<dyn Input> = if let Some(d) = &program.data {
-        Box::new(StringInput::new(d))
-    } else if let (Some(d), None) = (embedded_data, data_file) {
-        Box::new(StringInput::new(d.trim_start_matches('\u{feff}')))
-    } else if let Some(p) = data_file {
-        match std::fs::File::open(p) {
-            Ok(f) => Box::new(ReaderInput::new(
+    // Dane z programu (po `DANE`) runner bierze sam; to wejście powstaje tylko bez nich.
+    let open_input = || -> Result<Box<dyn Input>, String> {
+        Ok(if let (Some(d), None) = (embedded_data, data_file) {
+            Box::new(StringInput::new(d.trim_start_matches('\u{feff}')))
+        } else if let Some(p) = data_file {
+            let f = std::fs::File::open(p).map_err(|e| format!("{p}: {e}"))?;
+            Box::new(ReaderInput::new(
                 std::io::BufReader::new(f),
                 p,
                 input_error.clone(),
-            )),
-            Err(e) => {
-                eprintln!("sako: {p}: {e}");
-                return ExitCode::from(2);
-            }
-        }
-    } else {
-        Box::new(ReaderInput::new(
-            std::io::BufReader::new(std::io::stdin()),
-            "stdin",
-            input_error.clone(),
-        ))
+            ))
+        } else {
+            Box::new(ReaderInput::new(
+                std::io::BufReader::new(std::io::stdin()),
+                "stdin",
+                input_error.clone(),
+            ))
+        })
     };
 
     let mut out = StdoutOutput(std::io::LineWriter::new(std::io::stdout()));
-    let res = interp.run(input.as_mut(), &mut out);
+    let outcome = run_program(source, &run, open_input, &mut out, reels);
     let _ = out.0.flush();
+    if let Err(f) = &outcome.result {
+        match f.phase {
+            Phase::Call => {
+                eprintln!("sako: {}", f.error.message);
+                return ExitCode::from(2);
+            }
+            Phase::Syntax => {
+                eprintln!("sako: {name}: {}", f.error.message);
+                return ExitCode::from(1);
+            }
+            Phase::Translation => return report(name, &f.error),
+            Phase::Execution => {}
+        }
+    }
     // Bęben trwały: na końcu zapis pierwszych N słów (reszta pliku ponad N słów zostaje
     // nietknięta [§4.5]), tylko gdy bęben się zmienił. Zapis także po błędzie wykonania.
     // Błąd jednego pliku nie przerywa zapisu pozostałych; wypisujemy wszystkie błędy.
     let mut write_errors = Vec::new();
-    if let Some((h, mut bytes, initial)) = drum_file {
-        if interp.drum() == initial.as_slice() {
+    if let (Some((h, mut bytes, initial)), Some(drum)) = (drum_file, &outcome.drum) {
+        if drum == &initial {
             h.unlock();
         } else {
-            let new = drum_to_bytes(interp.drum());
+            let new = drum_to_bytes(drum);
             if bytes.len() < new.len() {
                 bytes.resize(new.len(), 0);
             }
@@ -720,15 +715,13 @@ fn execute(
         }
     }
     // Taśmy: zapis zmienionych i zwolnienie szpul założonych na stacjach.
-    if let Err(ms) = interp.release_reels() {
-        write_errors.extend(ms);
-    }
+    write_errors.extend(outcome.release_errors);
     for m in &write_errors {
         eprintln!("sako: {m}");
     }
     // Błędy miękkie (`BC`, `XZ`, `UW`…): program liczył dalej, ale ślad zostaje na stderr w stylu
     // komunikatu systemu: 64 gwiazdki i kod [10 §3.2, docs/interpreter.md §5.2].
-    for s in interp.soft_errors() {
+    for s in &outcome.soft_errors {
         eprintln!("{} {} (wiersz {})", "*".repeat(64), s.code, s.line);
     }
     let input_failed = input_error.borrow().clone();
@@ -736,12 +729,12 @@ fn execute(
         eprintln!("sako: {m}");
     }
     // Błąd danych wyprzedza `BK`, który jest tylko jego skutkiem (udawany koniec danych).
-    if input_failed.is_some() || (!write_errors.is_empty() && res.is_ok()) {
+    if input_failed.is_some() || (!write_errors.is_empty() && outcome.result.is_ok()) {
         return ExitCode::from(2);
     }
-    match res {
+    match outcome.result {
         Ok(_) => ExitCode::SUCCESS,
-        Err(e) => report(name, &e),
+        Err(f) => report(name, &f.error),
     }
 }
 

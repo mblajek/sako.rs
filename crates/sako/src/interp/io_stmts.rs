@@ -111,9 +111,8 @@ pub(super) fn read_number(
     input: &mut dyn Input,
     line: u32,
     int_target: bool,
-    soft: &mut Vec<SoftError>,
     octal: bool,
-) -> Result<Value, RunError> {
+) -> Result<(Value, Option<&'static str>), RunError> {
     let zero = if int_target {
         Value::Int(Int24::ZERO)
     } else {
@@ -152,12 +151,10 @@ pub(super) fn read_number(
             }
         }
         if octal {
-            return Ok(match parse_octal_value(&tok, int_target, soft, line) {
-                Ok(v) => v,
-                Err(code) => {
-                    soft.push(SoftError { code, line });
-                    zero
-                }
+            let mut soft = None;
+            return Ok(match parse_octal_value(&tok, int_target, &mut soft) {
+                Ok(v) => (v, soft),
+                Err(code) => (zero, Some(code)),
             });
         }
         let parsed = parse_data_number(&tok).and_then(|n| match (int_target, n) {
@@ -165,12 +162,9 @@ pub(super) fn read_number(
             (false, DataNumber::Int(i)) => Ok(Value::Flt(Flt48::from_int24(i))),
             (false, DataNumber::Flt(f)) => Ok(Value::Flt(f)),
         });
-        return Ok(parsed.unwrap_or_else(|e| {
-            soft.push(SoftError {
-                code: e.code(),
-                line,
-            });
-            zero
-        }));
+        return Ok(match parsed {
+            Ok(v) => (v, None),
+            Err(e) => (zero, Some(e.code())),
+        });
     }
 }

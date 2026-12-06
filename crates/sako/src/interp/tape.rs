@@ -477,7 +477,7 @@ impl Interp<'_> {
                 format!("taśma {st}: CHR = {}", self.tapes[st].chr),
             ));
         }
-        self.soft_errors.push(SoftError { code, line });
+        self.soft(code, line);
         Ok(())
     }
 

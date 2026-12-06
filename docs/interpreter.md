@@ -457,6 +457,7 @@ Cargo.toml                   # workspace
 crates/
   sako/                      # biblioteka: interpreter (bez zależności zewnętrznych)
     src/
+      runner.rs              # RunSettings, run_program, RunOutcome (wspólny dla CLI i WASM)
       source.rs              # przygotowanie wierszy, czołówka, dane po DANE
       kw6.rs                 # kodowanie znaków KW6
       lexer.rs, ast.rs
@@ -483,6 +484,8 @@ crates/
   sako-testfile/             # czytnik plików tests/from-books/*.sako.md (tylko testy)
 tests/from-books/            # programy z książek z oczekiwanymi wydrukami
 ```
+
+Wspólny runner (`runner.rs`): `run_program(src, &RunSettings, input, out, reels) -> RunOutcome`. `RunSettings` (`Default`): limit kroków, pojemność i zawartość bębna, POST MORTEM, klucze. `input` to domknięcie tworzące wejście dopiero wtedy, gdy program nie ma danych po `DANE`; `reels` to opcjonalny `Box<dyn ReelStore>`. `RunOutcome` zawiera wynik z fazą błędu (`Phase`: wywołanie, składnia, translacja, wykonanie), błędy miękkie, komunikaty konsoli, końcowy stan bębna (gdy podano jego zawartość) i błędy zdejmowania szpul. Pliki, blokady i kody wyjścia zostają w CLI, JSON w WASM. Błędy miękkie zgłasza jedna metoda `Interp::soft`, a `ParseError` zamienia się w `RunError` przez `From`.
 
 Zależności w rdzeniu: `num` ← `lexer`/`parser` ← `interp`. Moduł `num` nie zależy od reszty, więc można go później wydzielić do osobnego crate'a (np. dla emulatora ZAM-41) bez zmian logiki. Czołówka (`system.rs`), konfiguracja maszyny (`ini.rs` w CLI) i polityki (§6.2) nie mają osobnych crate'ów. Analiza statyczna (tablica symboli, etykiety, `POWTORZ`, przydział pamięci) jest częścią `interp`, nie osobnym przejściem `sema`. Pozostałe komponenty z §2 i §8.3 (plik wykonywalny, taśmy) są planem.
 

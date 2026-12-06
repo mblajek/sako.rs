@@ -40,7 +40,7 @@ impl<'p> Interp<'p> {
                     Ok(r) => self.overflow.absorb(r),
                     // Ujemny wykładnik: błąd UW, wynik = podstawa, liczy dalej [03 §6.1, G 389].
                     Err(PowError::NegativeExponent) => {
-                        self.soft_errors.push(SoftError { code: "UW", line });
+                        self.soft("UW", line);
                         x
                     }
                 },
@@ -53,7 +53,7 @@ impl<'p> Interp<'p> {
                 Value::Int(e) => match a.to_flt().pow_int(e, mode) {
                     Ok(r) => self.flt(r, line),
                     Err(PowError::NegativeExponent) => {
-                        self.soft_errors.push(SoftError { code: "UW", line });
+                        self.soft("UW", line);
                         Ok(Value::Flt(a.to_flt()))
                     }
                 },
@@ -336,10 +336,7 @@ impl<'p> Interp<'p> {
             Ok(v) => Ok(Value::Flt(v)),
             Err(e) => {
                 if let Some(v) = e.value() {
-                    self.soft_errors.push(SoftError {
-                        code: e.code(),
-                        line,
-                    });
+                    self.soft(e.code(), line);
                     return Ok(Value::Flt(v));
                 }
                 match (self.mode, e) {

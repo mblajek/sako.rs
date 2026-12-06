@@ -8,6 +8,7 @@ pub mod kw6;
 pub mod lexer;
 pub mod num;
 pub mod parser;
+pub mod runner;
 pub mod source;
 pub mod versions;
 

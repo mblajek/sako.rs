@@ -406,6 +406,11 @@ impl<'p> Interp<'p> {
         &self.console_log
     }
 
+    /// Jedyne miejsce zgłaszania błędu miękkiego: program liczy dalej z wartością zastępczą [10 §3.2].
+    pub(super) fn soft(&mut self, code: &'static str, line: u32) {
+        self.soft_errors.push(SoftError { code, line });
+    }
+
     pub fn soft_errors(&self) -> &[SoftError] {
         &self.soft_errors
     }
@@ -438,7 +443,7 @@ pub fn run_source(source: &str, data: &str) -> (String, Result<Termination, RunE
     let mut out = String::new();
     let prog = match crate::parser::parse_program(source) {
         Ok(p) => p,
-        Err(e) => return (out, Err(program_error(e.position().0, None, e.to_string()))),
+        Err(e) => return (out, Err(e.into())),
     };
     let res = Interp::new(&prog).and_then(|mut it| {
         let mut inp = StringInput::new(data);

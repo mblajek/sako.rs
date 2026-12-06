@@ -6,10 +6,8 @@
 //! `sako_free`. Moduł jest jednowątkowy; przerwanie długiego programu to zadanie
 //! Web Workera (`worker.terminate()`) oraz limit kroków.
 
-use sako::interp::{
-    ErrorKind, Interp, Output, RunError, StringInput, Termination, DEFAULT_MAX_STEPS,
-    MAX_DRUM_WORDS,
-};
+use sako::interp::{ErrorKind, Output, RunError, StringInput, Termination};
+use sako::runner::{run_program, RunSettings};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Długość ostatnio zwróconego wyniku `sako_run`.
@@ -150,19 +148,24 @@ pub fn run_to_json(
         },
         exceeded: false,
     };
-    let mut soft: Vec<(&'static str, u32)> = Vec::new();
-    let mut console = String::new();
-    let result = execute(
+    let settings = RunSettings {
+        max_steps: (max_steps != 0).then_some(u64::from(max_steps)),
+        drum_words: (drum_words != 0).then_some(drum_words as usize),
+        postmortem: flags & FLAG_POSTMORTEM != 0,
+        keys: keys.to_string(),
+        ..Default::default()
+    };
+    // Dane po `DANE` w programie mają pierwszeństwo przed polem danych [§4.5].
+    let outcome = run_program(
         source,
-        data,
-        keys,
-        max_steps,
-        drum_words,
-        flags,
+        &settings,
+        || Ok(Box::new(StringInput::new(data))),
         &mut out,
-        &mut soft,
-        &mut console,
+        None,
     );
+    let console = outcome.console;
+    let soft = outcome.soft_errors;
+    let result = outcome.result.map_err(|f| (f.phase.name(), f.error));
     let result = if out.exceeded {
         Err((
             "wykonanie",
@@ -204,7 +207,8 @@ pub fn run_to_json(
         jstr(&out.buf),
         jstr(&console)
     ));
-    for (i, (c, l)) in soft.iter().enumerate() {
+    for (i, s) in soft.iter().enumerate() {
+        let (c, l) = (s.code, s.line);
         if i > 0 {
             j.push(',');
         }
@@ -221,67 +225,6 @@ fn describe(t: &Termination) -> String {
         Termination::Koniec => "KONIEC".into(),
         Termination::EndOfText => "koniec tekstu programu".into(),
     }
-}
-
-/// To samo, co robi CLI: parsowanie, `Interp::new`, bęben, POST MORTEM, klucze, dane
-/// (dane po `DANE` w programie mają pierwszeństwo przed polem danych) [§4.5].
-#[allow(clippy::too_many_arguments)]
-fn execute(
-    source: &str,
-    data: &str,
-    keys: &str,
-    max_steps: u32,
-    drum_words: u32,
-    flags: u32,
-    out: &mut LimitedOutput,
-    soft: &mut Vec<(&'static str, u32)>,
-    console: &mut String,
-) -> Result<Termination, (&'static str, RunError)> {
-    let call_err = |m: String| {
-        (
-            "wywolanie",
-            RunError {
-                kind: ErrorKind::Program,
-                code: None,
-                line: 0,
-                message: m,
-            },
-        )
-    };
-    let key_list =
-        sako::interp::parse_key_list(keys).map_err(|m| call_err(format!("klucze: {m}")))?;
-    let program = sako::parser::parse_program(source).map_err(|e| {
-        (
-            "translacja",
-            RunError {
-                kind: ErrorKind::Program,
-                code: None,
-                line: e.position().0,
-                message: e.to_string(),
-            },
-        )
-    })?;
-    let mut interp = Interp::new(&program).map_err(|e| ("translacja", e))?;
-    interp.set_max_steps(if max_steps == 0 {
-        DEFAULT_MAX_STEPS
-    } else {
-        u64::from(max_steps)
-    });
-    if drum_words as usize > MAX_DRUM_WORDS {
-        return Err(call_err(format!(
-            "zła pojemność bębna {drum_words} (największa: {MAX_DRUM_WORDS} słów)"
-        )));
-    }
-    if drum_words > 0 {
-        interp.set_drum_size(drum_words as usize);
-    }
-    interp.set_postmortem(flags & FLAG_POSTMORTEM != 0);
-    interp.set_default_keys(&key_list);
-    let mut input = StringInput::new(program.data.as_deref().unwrap_or(data));
-    let res = interp.run(&mut input, out);
-    console.push_str(interp.console_text());
-    soft.extend(interp.soft_errors().iter().map(|s| (s.code, s.line)));
-    res.map_err(|e| ("wykonanie", e))
 }
 
 /// Łańcuch JSON w cudzysłowie.

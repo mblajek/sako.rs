@@ -36,6 +36,13 @@ impl fmt::Display for RunError {
 
 impl std::error::Error for RunError {}
 
+/// Błąd translacji (parsowania) jako błąd programu: wiersz z `position()`, tekst z `Display`.
+impl From<crate::parser::ParseError> for RunError {
+    fn from(e: crate::parser::ParseError) -> Self {
+        program_error(e.position().0, None, e.to_string())
+    }
+}
+
 /// Jak zakończył się program.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Termination {

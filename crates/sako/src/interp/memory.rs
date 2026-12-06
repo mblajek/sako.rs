@@ -280,12 +280,11 @@ pub(super) fn join_dots(toks: Vec<DataTok>) -> Vec<DataTok> {
 pub(super) fn parse_octal_value(
     t: &str,
     int: bool,
-    soft: &mut Vec<SoftError>,
-    line: u32,
+    soft: &mut Option<&'static str>,
 ) -> Result<Value, &'static str> {
     let (w, skipped) = parse_octal_lenient(t).map_err(|_| "BC")?;
     if skipped {
-        soft.push(SoftError { code: "ZP", line });
+        *soft = Some("ZP");
     }
     Ok(match (int, w) {
         (true, OctWord::Short(w)) => Value::Int(Int24::from_word(w)),
@@ -890,13 +889,10 @@ impl Interp<'_> {
             match it {
                 ReadItem::Var(LValue::Var(name)) => {
                     let int_target = self.is_int_name(name);
-                    let v = read_number(
-                        &mut *io.input,
-                        line,
-                        int_target,
-                        &mut self.soft_errors,
-                        octal,
-                    )?;
+                    let (v, soft) = read_number(&mut *io.input, line, int_target, octal)?;
+                    if let Some(code) = soft {
+                        self.soft(code, line);
+                    }
                     if self.ctx.blocks.contains_key(&key4(name)) {
                         self.write_elem(name, &[], v, line)?;
                     } else {
@@ -908,13 +904,11 @@ impl Interp<'_> {
                         return Err(unsupported(line, "CZYTAJ: nieznany blok"));
                     }
                     let idx = self.eval_indices(io, indices, line)?;
-                    let v = read_number(
-                        &mut *io.input,
-                        line,
-                        self.is_int_name(name),
-                        &mut self.soft_errors,
-                        octal,
-                    )?;
+                    let (v, soft) =
+                        read_number(&mut *io.input, line, self.is_int_name(name), octal)?;
+                    if let Some(code) = soft {
+                        self.soft(code, line);
+                    }
                     self.write_elem(name, &idx, v, line)?;
                 }
                 ReadItem::Block(name) => {
@@ -1018,14 +1012,15 @@ impl Interp<'_> {
             if IL_IS_FATAL {
                 return Err(program_error(line, Some("IL"), msg));
             }
-            self.soft_errors.push(SoftError { code: "IL", line });
+            self.soft("IL", line);
             return Ok(());
         }
         let b = &self.ctx.blocks[&key];
         let base = b.base as i64;
         for (k, t) in nums.iter().enumerate() {
+            let mut skipped = None;
             let parsed = if octal {
-                parse_octal_value(t, int, &mut self.soft_errors, line)
+                parse_octal_value(t, int, &mut skipped)
             } else {
                 parse_data_number(t)
                     .and_then(|n| {
@@ -1037,9 +1032,12 @@ impl Interp<'_> {
                     })
                     .map_err(|e| e.code())
             };
+            if let Some(code) = skipped {
+                self.soft(code, line);
+            }
             // `BC` w elemencie bloku: błąd miękki, element dostaje 0 [G 387, 07 §5].
             let v = parsed.unwrap_or_else(|code| {
-                self.soft_errors.push(SoftError { code, line });
+                self.soft(code, line);
                 if int {
                     Value::Int(Int24::ZERO)
                 } else {
