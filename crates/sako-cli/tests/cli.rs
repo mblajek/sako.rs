@@ -330,7 +330,7 @@ fn limit_syntax_in_ini_is_strict() {
 }
 
 /// `-k` wykonuje program przez kompilator (kod ZAM-41), `--sas` zapisuje listing i włącza `-k`;
-/// zdanie spoza K1 daje kod wyjścia 3 (docs/kompilator.md, etap K1).
+/// zdanie spoza K2 daje kod wyjścia 3 (docs/kompilator.md, etap K2).
 #[test]
 fn compile_option_and_sas_listing() {
     let d = dir("kompiluj");
@@ -350,12 +350,12 @@ fn compile_option_and_sas_listing() {
     assert_eq!((code, &out), (0, &plain), "{err}");
     let l = std::fs::read_to_string(&sas).unwrap();
     assert!(l.contains("MNM") && l.contains("SSL"), "{l}");
-    // Poza zakresem K1: ułamkowe.
-    std::fs::write(&p, "X=1.5\nDRUKUJ (3,2) : X\nKONIEC\n").unwrap();
+    // Poza zakresem K2: bloki.
+    std::fs::write(&p, "BLOK (3) : A\nA(1)=2\nKONIEC\n").unwrap();
     let (_, err, code) = run(Command::new(SAKO).arg("-k").arg(&p), b"");
     assert_eq!(code, 3, "{err}");
     assert!(
-        err.contains("nieobsługiwane przez kompilator (K1)"),
+        err.contains("nieobsługiwane przez kompilator (K2)"),
         "{err}"
     );
 }

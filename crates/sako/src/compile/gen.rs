@@ -1,32 +1,73 @@
-//! Generator kodu K1: zdania SAKO → postać symboliczna ZAM-41 (docs/kompilator.md §4).
+//! Generator kodu K2: zdania SAKO → postać symboliczna ZAM-41 (docs/kompilator.md §4).
 //!
 //! Wyrażenia wchodzą jako RPN interpretera ([`K1Op`], ta sama analiza i te same błędy translacji).
 //! Generator prowadzi stos operandów czasu kompilacji: stała, zmienna, miejsce robocze, wartość
-//! w akumulatorze A. Kod powstaje dopiero przy działaniu. Najwyżej jeden operand naraz leży
-//! w A; zanim A zostanie nadpisane, wartość jest odkładana do miejsca roboczego (`PZA`).
+//! w akumulatorze (całkowita w A, ułamkowa w AM). Kod powstaje dopiero przy działaniu. Najwyżej
+//! jeden operand naraz leży w A/AM; zanim rejestry zostaną nadpisane, wartość jest odkładana
+//! do miejsca roboczego (`PZA`/`PAM`).
+//!
+//! Działania ułamkowe to `DOZ`/`ODZ`/`MNZ`/`DZZ` (te same działania `Flt48` co w interpreterze);
+//! konwersje, porównania ułamkowych, funkcje standardowe i `DRUKUJ`/`CZYTAJ` ułamkowe to usługi
+//! gospodarza ([`Service`]).
 
-use super::asm::{LabelId, Operand, Param, Program, Sym};
-use super::rt::Service;
-use crate::ast::{BinOp, Expr, Labeled, Program as Ast, Rel, Stmt, Target};
-use crate::interp::{stmt_label, tekst_of, ErrorKind, K1Op, K1Tgt, K1View, RunError};
+use super::asm::{LabelId, Operand, Param, Program, RtError, Sym};
+use super::rt::{std_code, Service, STD_MAX_ARGS, STD_POW};
+use crate::ast::{BinOp, Expr, LValue, Labeled, Program as Ast, ReadItem, Rel, Stmt, Target};
+use crate::interp::{
+    stmt_label, tekst_of, ErrorKind, K1Op, K1Tgt, K1View, RunError, StdFnId,
+    JUMP_INTO_LOOP_IS_ERROR,
+};
+use crate::num::flt48::Flt48;
 use crate::num::int24::Int24;
 
 /// Słowo −0 (sam bit znaku): maska znaku dla `MNL` i wartość graniczna.
 const SIGN_WORD: u32 = 0x80_0000;
 /// Największa liczba całkowita: `MAX + MAX` daje przeniesienie, czyli ustawia N.
 const MAX_WORD: u32 = 0x7F_FFFF;
+/// Maska modułu słowa (do `MNL`): zdejmuje znak z pierwszego słowa liczby ułamkowej.
+const MAG_MASK: u32 = 0x7F_FFFF;
 
-/// Operand czasu kompilacji.
+/// Miejsce wartości operandu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Val {
-    /// Stała (słowo znak-moduł).
-    Const(u32),
+enum Loc {
+    /// Stała: słowo (całkowita) albo para słów (ułamkowa).
+    Const(u32, u32),
     /// Zmienna prosta (slot).
     Var(u32),
-    /// Miejsce robocze.
+    /// Miejsce robocze (dwa słowa).
     Work(u32),
-    /// Wartość w A.
+    /// Wartość w A (całkowita) albo AM (ułamkowa).
     Acc,
+}
+
+/// Operand czasu kompilacji: miejsce i typ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Val {
+    loc: Loc,
+    flt: bool,
+}
+
+impl Val {
+    fn int(loc: Loc) -> Val {
+        Val { loc, flt: false }
+    }
+
+    fn flt(loc: Loc) -> Val {
+        Val { loc, flt: true }
+    }
+
+    fn int_const(w: u32) -> Val {
+        Val::int(Loc::Const(w, 0))
+    }
+
+    fn flt_const(f: Flt48) -> Val {
+        let (a, b) = f.to_words();
+        Val::flt(Loc::Const(a, b))
+    }
+
+    fn is_acc(self) -> bool {
+        self.loc == Loc::Acc
+    }
 }
 
 fn unsupported(line: u32, what: impl std::fmt::Display) -> RunError {
@@ -36,7 +77,7 @@ fn unsupported(line: u32, what: impl std::fmt::Display) -> RunError {
         translator_code: None,
         cause: None,
         line,
-        message: format!("nieobsługiwane przez kompilator (K1): {what}"),
+        message: format!("nieobsługiwane przez kompilator (K2): {what}"),
     }
 }
 
@@ -44,11 +85,17 @@ struct Gen<'a> {
     ast: &'a Ast,
     view: &'a K1View,
     out: Program,
-    /// Etykieta początku każdego zdania `start..=end` (indeks − `start`).
-    stmt_labels: Vec<LabelId>,
+    /// Etykieta wejścia „przez przejście” na początek zdania `start..=end` (indeks − `start`)
+    /// i wejścia „przez skok na etykietę” (za inicjalizacjami zasięgów przed etykietą).
+    fall: Vec<LabelId>,
+    jump: Vec<LabelId>,
+    /// Zdanie `POWTORZ` → etykieta powrotu pętli: tuż za jego `i = j` w zdaniu z gwiazdką.
+    back: std::collections::HashMap<usize, LabelId>,
     stack: Vec<Val>,
     /// Zajęte miejsca robocze.
     work_used: Vec<bool>,
+    /// Wejścia na końcowe wywołania błędów (skoki do wnętrza zasięgu, zły numer w `SKOCZ WEDLUG`).
+    stubs: Vec<(LabelId, u32)>,
     line: u32,
     seq: u32,
 }
@@ -59,12 +106,17 @@ pub(super) fn generate(ast: &Ast, view: &K1View) -> Result<Program, RunError> {
         ast,
         view,
         out: Program::new(),
-        stmt_labels: Vec::new(),
+        fall: Vec::new(),
+        jump: Vec::new(),
+        back: Default::default(),
         stack: Vec::new(),
         work_used: Vec::new(),
+        stubs: Vec::new(),
         line: 0,
         seq: 0,
     };
+    g.out.mode = view.mode;
+    g.out.header_keys = view.header_keys;
     g.program()?;
     Ok(g.out)
 }
@@ -90,34 +142,125 @@ impl Gen<'_> {
             }
         }
         // Zmienne proste: wszystkie sloty jednostki (stałe adresy), indeks = slot.
-        for name in &v.var_names {
-            self.out.add_var(name.clone());
+        for (name, &int) in v.var_names.iter().zip(&v.var_int) {
+            self.out
+                .add_var_words(name.clone(), if int { 1 } else { 2 });
         }
-        // Etykiety zdań. Nazwa ze źródła (jeśli jest), inaczej numer zdania.
+        // Etykiety zdań. Nazwa ze źródła (jeśli jest), inaczej numer zdania. Zdanie z inicjalizacjami
+        // zasięgów `*)` ma dwa wejścia: przez przejście i przez skok.
         for i in v.start..=v.end {
-            let (name, pinned) = match self.ast.sentences.get(i).and_then(|s| s.labels.first()) {
+            let named = self.ast.sentences.get(i).and_then(|s| s.labels.first());
+            let (name, pinned) = match named {
                 Some(l) => (format!("E{}", l.key()), true),
                 None => (format!("S{i}"), false),
             };
-            let id = self.out.new_label(name, pinned);
-            self.stmt_labels.push(id);
+            let has_inits = v.inits.get(i).is_some_and(|l| !l.is_empty());
+            if has_inits {
+                let f = self.out.new_label(format!("S{i}"), false);
+                let j = if pinned {
+                    self.out.new_label(name, true)
+                } else {
+                    self.out.new_label(format!("J{i}"), false)
+                };
+                self.fall.push(f);
+                self.jump.push(j);
+            } else {
+                let id = self.out.new_label(name, pinned);
+                self.fall.push(id);
+                self.jump.push(id);
+            }
+        }
+        // Etykiety powrotu pętli.
+        for i in v.start..v.end {
+            for &(p, _) in v.inits.get(i).map_or(&[][..], |l| l.as_slice()) {
+                let id = self.out.new_label(format!("P{p}"), false);
+                self.back.insert(p, id);
+            }
         }
         for i in v.start..v.end {
             let s = &self.ast.sentences[i];
             self.line = s.line;
-            self.out.place(self.stmt_labels[i - v.start]);
             self.out.line(s.line);
+            self.prologue(i)?;
             self.statement(i, s)?;
             debug_assert!(self.stack.is_empty());
         }
         // Koniec programu głównego: `KONIEC` tuż za zakresem albo koniec tekstu [exec: end_of_unit].
-        self.out.place(self.stmt_labels[v.end - v.start]);
+        let last = v.end - v.start;
+        self.out.place(self.fall[last]);
+        if self.jump[last] != self.fall[last] {
+            self.out.place(self.jump[last]);
+        }
         let svc = match self.ast.sentences.get(v.end).map(|s| &s.node) {
             Some(Stmt::Koniec(_)) => Service::Koniec,
             _ => Service::KoniecTekstu,
         };
         self.out.call(svc, &[]);
+        // Wywołania błędów, do których skaczą zdania.
+        for (l, idx) in std::mem::take(&mut self.stubs) {
+            self.out.place(l);
+            self.out.call(Service::Blad, &[Param::Imm(idx)]);
+        }
         Ok(())
+    }
+
+    /// Początek zdania: etykiety wejść i inicjalizacje zasięgów `*)` (`i = j` zdania `POWTORZ`)
+    /// [05 §6.3, G 93; exec: `run_inits`]. Wejście przez przejście wykonuje wszystkie, przez skok
+    /// na etykietę tylko te po etykiecie (`post`), powrót pętli `p` te za jej `i = j`.
+    fn prologue(&mut self, i: usize) -> Result<(), RunError> {
+        let idx = i - self.view.start;
+        let list: Vec<(usize, bool)> = self.view.inits.get(i).cloned().unwrap_or_default();
+        self.out.place(self.fall[idx]);
+        if list.is_empty() {
+            return Ok(());
+        }
+        let n_pre = list.iter().take_while(|e| !e.1).count();
+        if list[n_pre..].iter().any(|e| !e.1) {
+            return Err(unsupported(
+                self.line,
+                "gwiazdki przed i po etykiecie w nieregularnej kolejności",
+            ));
+        }
+        if n_pre == 0 {
+            self.out.place(self.jump[idx]);
+        }
+        let own_line = self.line;
+        for (k, &(p, _)) in list.iter().enumerate() {
+            self.init_loop(p)?;
+            self.out.place(self.back[&p]);
+            if k + 1 == n_pre {
+                self.out.place(self.jump[idx]);
+            }
+        }
+        self.line = own_line;
+        self.out.line(own_line);
+        Ok(())
+    }
+
+    /// `i = j` pętli `POWTORZ` w zdaniu `p`.
+    fn init_loop(&mut self, p: usize) -> Result<(), RunError> {
+        let s = &self.ast.sentences[p];
+        let Stmt::Powtorz { start, .. } = &s.node else {
+            unreachable!("parowanie wskazuje tylko POWTORZ")
+        };
+        self.line = s.line;
+        self.out.line(s.line);
+        let (slot, int) = self.loop_var(start)?;
+        self.expr(start)?;
+        let v = self.pop();
+        self.store_var(slot, int, v);
+        Ok(())
+    }
+
+    /// Zmienna sterująca pętli: slot i czy całkowita.
+    fn loop_var(&self, start: &Expr) -> Result<(u32, bool), RunError> {
+        match &self.view.targets[start.id as usize] {
+            K1Tgt::Slot { slot, int } => Ok((*slot, *int)),
+            K1Tgt::Other(w) => Err(unsupported(
+                self.line,
+                format!("POWTORZ ze zmienną sterującą: {w}"),
+            )),
+        }
     }
 
     fn statement(&mut self, pc: usize, s: &Labeled<Stmt>) -> Result<(), RunError> {
@@ -131,23 +274,21 @@ impl Gen<'_> {
         match &s.node {
             Stmt::Calkowite(_) => {}
             Stmt::Assign { value, .. } => match &self.view.targets[value.id as usize] {
-                K1Tgt::Slot { slot, int: true } => {
-                    let slot = *slot;
-                    self.int_expr(value)?;
+                K1Tgt::Slot { slot, int } => {
+                    let (slot, int) = (*slot, *int);
+                    self.expr(value)?;
                     let v = self.pop();
-                    self.load_acc(v);
-                    self.out.ins("PZA", Sym::Var(slot));
-                }
-                K1Tgt::Slot { int: false, .. } => {
-                    return Err(unsupported(line, "przypisanie do zmiennej ułamkowej"))
+                    self.store_var(slot, int, v);
                 }
                 K1Tgt::Other(w) => return Err(unsupported(line, format!("przypisanie: {w}"))),
             },
             Stmt::SkoczDo(t) => {
-                if let Some(l) = self.target(t, pc, true) {
+                if !matches!(t, Target::Next) {
+                    let l = self.dest(t, pc);
                     self.out.ins("SKO", Sym::Label(l));
                 }
             }
+            Stmt::SkoczWedlug { index, targets } => self.skocz_wedlug(pc, index, targets)?,
             Stmt::Gdy {
                 rel,
                 left,
@@ -155,25 +296,36 @@ impl Gen<'_> {
                 then_,
                 else_,
             } => self.gdy(pc, *rel, left, right, then_, else_)?,
-            Stmt::Drukuj { params, items } => {
-                if params.len() != 1 {
-                    return Err(unsupported(
-                        line,
-                        "DRUKUJ z formatem ułamkowym (2 lub 3 parametry)",
-                    ));
+            Stmt::GdyBylNadmiar { then_, else_ } => {
+                // `PZN`: N = 1 → kasuje N i wykonuje następny rozkaz, N = 0 → pomija go [ROZK §3.1].
+                let yes = self.dest(then_, pc);
+                self.out.ins("PZN", Operand::new(Sym::Abs(0)));
+                self.out.ins("SKO", Sym::Label(yes));
+                if !matches!(else_, Target::Next) {
+                    let no = self.dest(else_, pc);
+                    self.out.ins("SKO", Sym::Label(no));
                 }
+            }
+            Stmt::GdyKlucz { key, then_, else_ } => self.gdy_klucz(pc, key, then_, else_)?,
+            Stmt::Powtorz {
+                start, step, limit, ..
+            } => self.powtorz(pc, start, step, limit)?,
+            Stmt::Drukuj { params, items } => self.drukuj(params, items)?,
+            Stmt::Czytaj(items) => {
                 for it in items {
-                    self.int_expr(&params[0])?;
-                    self.int_expr(it)?;
-                    let x = self.pop();
-                    let a1 = self.pop();
-                    let a1 = self.in_memory(a1);
-                    let x = self.in_memory(x);
-                    let (pa, px) = (self.addr(a1), self.addr(x));
-                    self.out
-                        .call(Service::DrukujInt, &[Param::Addr(pa), Param::Addr(px)]);
-                    self.release(a1);
-                    self.release(x);
+                    let ReadItem::Var(LValue::Var(name)) = it else {
+                        return Err(unsupported(line, "CZYTAJ bloku lub elementu"));
+                    };
+                    let Some((slot, int)) = self.view.simple_var(name) else {
+                        return Err(unsupported(line, "CZYTAJ bloku lub elementu"));
+                    };
+                    self.out.call(
+                        Service::Czytaj,
+                        &[
+                            Param::Imm(u32::from(int)),
+                            Param::Addr(Operand::new(Sym::Var(slot))),
+                        ],
+                    );
                 }
             }
             Stmt::Tekst { lines } => {
@@ -190,10 +342,15 @@ impl Gen<'_> {
                     Service::Spacja
                 };
                 let v = match arg {
-                    None => Val::Const(Int24::ONE.to_word()),
+                    None => Val::int_const(Int24::ONE.to_word()),
                     Some(e) => {
-                        self.int_expr(e)?;
+                        self.expr(e)?;
                         let v = self.pop();
+                        if v.flt {
+                            self.release(v);
+                            self.runtime_error("argument musi być całkowite, a jest ułamkowe");
+                            return Ok(());
+                        }
                         self.in_memory(v)
                     }
                 };
@@ -222,28 +379,124 @@ impl Gen<'_> {
         Ok(())
     }
 
-    /// Etykieta celu skoku; `NASTEPNY` to początek następnego zdania. `jump` = czy skok z `SKO`
-    /// (dla `NASTEPNY` zwraca `None`, bo wystarcza przejście dalej).
-    fn target(&mut self, t: &Target, pc: usize, jump: bool) -> Option<LabelId> {
+    // --- Cele skoków ------------------------------------------------------------------------
+
+    /// Etykieta celu: `NASTEPNY` to przejście do następnego zdania, etykieta to wejście przez skok.
+    /// Skok z zewnątrz do wnętrza zasięgu `POWTORZ` jest błędem wykonania [G 94, G 98]; źródło
+    /// (zdanie `pc`) i cel są znane przy kompilacji, więc taki skok idzie na wywołanie błędu.
+    fn dest(&mut self, t: &Target, pc: usize) -> LabelId {
         let start = self.view.start;
         match t {
-            Target::Next if jump => None,
-            Target::Next => Some(self.stmt_labels[pc + 1 - start]),
+            Target::Next => self.fall[pc + 1 - start],
             Target::Label(l) => {
                 let i = self
                     .view
                     .label(l.id)
                     .expect("etykieta sprawdzona przez analizę");
-                Some(self.stmt_labels[i - start])
+                let into = JUMP_INTO_LOOP_IS_ERROR
+                    && self.view.loop_spans[i]
+                        .iter()
+                        .any(|&(st, p)| !(st..=p).contains(&pc));
+                if into {
+                    let line = self.ast.sentences[i].line;
+                    return self.error_stub(
+                        "skok do wnętrza zasięgu POWTORZ z zewnątrz (G 94, 98)",
+                        line,
+                    );
+                }
+                self.jump[i - start]
             }
         }
     }
 
-    // --- Zdanie GDY -------------------------------------------------------------------------
+    /// Etykieta wywołania błędu wykonania (umieszczane na końcu programu).
+    fn error_stub(&mut self, msg: &str, line: u32) -> LabelId {
+        let idx = self.out.errors.len() as u32;
+        self.out.errors.push(RtError {
+            message: msg.to_string(),
+            code: None,
+            line,
+        });
+        self.seq += 1;
+        let l = self.out.new_label(format!("ERR{}", self.seq), false);
+        self.stubs.push((l, idx));
+        l
+    }
 
-    /// `GDY a > b` / `GDY a = b`: obie strony sprowadzone do +0 (`x + 0`, bo −0 ≠ +0 dla `POB`),
-    /// potem `UMB a; POB b` i trzy skoki (mniej, więcej, równo). Porównanie nie liczy różnicy,
-    /// więc nie ma nadmiaru [rozkazy §4, POB].
+    /// Wywołanie błędu wykonania w tym miejscu (typ wyniku znany przy kompilacji).
+    fn runtime_error(&mut self, msg: &str) {
+        let idx = self.out.errors.len() as u32;
+        self.out.errors.push(RtError {
+            message: msg.to_string(),
+            code: None,
+            line: 0,
+        });
+        self.out.call(Service::Blad, &[Param::Imm(idx)]);
+    }
+
+    // --- Zdania sterujące -------------------------------------------------------------------
+
+    /// `SKOCZ WEDLUG i : e0, e1, …`: numer od 0, poza zakresem błąd [05 §5, PO 3.3]. Tablica
+    /// skoków za `SKO tab +` z B = numer; kontrola zakresu przez `PPB` (znak) i `PEB` (moduł).
+    fn skocz_wedlug(
+        &mut self,
+        pc: usize,
+        index: &Expr,
+        targets: &[Target],
+    ) -> Result<(), RunError> {
+        if targets.len() > 256 {
+            return Err(unsupported(self.line, "SKOCZ WEDLUG z ponad 256 celami"));
+        }
+        self.expr(index)?;
+        let v = self.pop();
+        if v.flt {
+            self.release(v);
+            self.runtime_error("numer w SKOCZ WEDLUG musi być całkowite, a jest ułamkowe");
+            return Ok(());
+        }
+        let n = targets.len() as u32;
+        let labels: Vec<LabelId> = targets.iter().map(|t| self.dest(t, pc)).collect();
+        if let Loc::Const(w, _) = v.loc {
+            let k = Int24::from_word(w).to_i32();
+            let l = match usize::try_from(k).ok().and_then(|k| labels.get(k)) {
+                Some(&l) => l,
+                None => self.error_stub(
+                    &format!(
+                        "SKOCZ WEDLUG: numer {k} poza zakresem 0..{} (przyczyna 511)",
+                        n - 1
+                    ),
+                    0,
+                ),
+            };
+            self.out.ins("SKO", Sym::Label(l));
+            return Ok(());
+        }
+        let err = self.error_stub(
+            &format!(
+                "SKOCZ WEDLUG: numer poza zakresem 0..{} (przyczyna 511)",
+                n - 1
+            ),
+            0,
+        );
+        let table = self.fresh_label("SW");
+        // Numer bez −0 (znak B rozstrzyga o błędzie) do B.
+        self.load_acc(v);
+        let z = self.constant(0);
+        self.out.ins("DOA", z);
+        self.out.ins("ZBA", Operand::new(Sym::Abs(0)));
+        self.out.ins("PPB", Operand::new(Sym::Abs(0)));
+        self.out.ins("SKO", Sym::Label(err));
+        self.out.ins("PEB", Operand::new(Sym::Abs(n - 1)));
+        self.out.ins("SKO", Sym::Label(err));
+        self.out.ins_mod("SKO", Sym::Label(table), true, false);
+        self.out.place(table);
+        for l in labels {
+            self.out.ins("SKO", Sym::Label(l));
+        }
+        Ok(())
+    }
+
+    /// `GDY a > b` / `GDY a = b` [05 §3, G 85–87].
     fn gdy(
         &mut self,
         pc: usize,
@@ -253,49 +506,318 @@ impl Gen<'_> {
         then_: &Target,
         else_: &Target,
     ) -> Result<(), RunError> {
-        let l = self.normalized(left)?;
-        let r = self.normalized(right)?;
-        let (la, ra) = (self.addr(l), self.addr(r));
-        self.out.ins("UMB", la);
-        self.out.ins("POB", ra);
-        self.release(l);
-        self.release(r);
-        let yes = self.target(then_, pc, false).expect("cel");
-        let no = self.target(else_, pc, false).expect("cel");
+        self.expr(left)?;
+        self.expr(right)?;
+        let r = self.pop();
+        let l = self.pop();
+        let yes = self.dest(then_, pc);
+        let no = self.dest(else_, pc);
         let (lt, gt, eq) = match rel {
             Rel::Greater => (no, yes, no),
             Rel::Equal => (no, no, yes),
         };
-        // POB: b < p → +1, b > p → +2, równe → +3.
-        self.out.ins("SKO", Sym::Label(lt));
-        self.out.ins("SKO", Sym::Label(gt));
-        self.out.ins("SKO", Sym::Label(eq));
+        self.compare(l, r, lt, gt, eq);
         Ok(())
     }
 
-    /// Wartość wyrażenia w pamięci, bez −0 (stała znormalizowana przy kompilacji).
-    fn normalized(&mut self, e: &Expr) -> Result<Val, RunError> {
-        self.int_expr(e)?;
-        let v = self.pop();
-        if let Val::Const(w) = v {
-            return Ok(Val::Const(if w == SIGN_WORD { 0 } else { w }));
+    /// `GDY KLUCZ n`: `CKA` daje rejestr kluczy (klucz n na bicie 23 − n), `MNL` zostawia bit klucza.
+    /// Numer musi być stałą (inaczej nieobsługiwane); poza 0..23 błąd wykonania [05 §8, G 105].
+    fn gdy_klucz(
+        &mut self,
+        pc: usize,
+        key: &Expr,
+        then_: &Target,
+        else_: &Target,
+    ) -> Result<(), RunError> {
+        let [K1Op::Const(k)] = self.view.exprs[key.id as usize].as_slice() else {
+            return Err(unsupported(self.line, "GDY KLUCZ z numerem niestałym"));
+        };
+        let k = k.to_i32();
+        let yes = self.dest(then_, pc);
+        let no = self.dest(else_, pc);
+        if !(0..24).contains(&k) {
+            let e = self.error_stub(&format!("GDY KLUCZ: numer {k} poza zakresem 0..23"), 0);
+            self.out.ins("SKO", Sym::Label(e));
+            return Ok(());
         }
-        self.load_acc(v);
-        let z = self.constant(0);
-        self.out.ins("DOA", z);
-        let w = self.alloc_work();
-        self.out.ins("PZA", Sym::Work(w));
-        Ok(Val::Work(w))
+        let mask = self.constant(1 << (23 - k));
+        self.out.ins("CKA", Operand::new(Sym::Abs(0)));
+        self.out.ins("MNL", mask);
+        self.out.ins("SZA", Sym::Label(no));
+        self.out.ins("SKO", Sym::Label(yes));
+        Ok(())
     }
 
-    // --- Wyrażenia --------------------------------------------------------------------------
+    /// `POWTORZ : i = j (k) l` w zdaniu `pc` [05 §6.3–6.4, G 93, 96; exec: `step_loop`]:
+    /// test po ciele, krok i powrót na etykietę za `i = j` zdania z gwiazdką.
+    /// Całkowite: koniec, gdy `i = l`. Ułamkowe: koniec, gdy `|k/2| > |i − l|`.
+    fn powtorz(
+        &mut self,
+        pc: usize,
+        start: &Expr,
+        step: &Expr,
+        limit: &Expr,
+    ) -> Result<(), RunError> {
+        let (slot, int) = self.loop_var(start)?;
+        let back = self.back[&pc];
+        let exit = self.fall[pc + 1 - self.view.start];
+        let cont = self.fresh_label("PS");
+        let var = Val {
+            loc: Loc::Var(slot),
+            flt: !int,
+        };
+        self.stack.push(var);
+        self.expr(limit)?;
+        let l = self.pop();
+        let i = self.pop();
+        if !i.flt && !l.flt {
+            self.compare(i, l, cont, cont, exit);
+        } else {
+            // |k/2| > |i − l| → koniec.
+            self.stack.push(i);
+            self.stack.push(l);
+            self.binop(BinOp::Sub)?;
+            self.abs_flt();
+            let diff = self.pop();
+            let diff = self.in_memory(diff);
+            self.expr(step)?;
+            self.stack
+                .push(Val::int_const(Int24::from_i64(2).0.to_word()));
+            self.binop(BinOp::Div)?;
+            self.abs_flt();
+            let half = self.pop();
+            self.compare(half, diff, cont, exit, cont);
+        }
+        self.out.place(cont);
+        self.stack.push(var);
+        self.expr(step)?;
+        self.binop(BinOp::Add)?;
+        let v = self.pop();
+        self.store_var(slot, int, v);
+        self.out.ins("SKO", Sym::Label(back));
+        Ok(())
+    }
+
+    /// Moduł liczby ułamkowej z wierzchu stosu: zdjęcie bitu znaku pierwszego słowa (`MNL`).
+    fn abs_flt(&mut self) {
+        let v = self.pop();
+        debug_assert!(v.flt);
+        if let Loc::Const(a, b) = v.loc {
+            self.stack
+                .push(Val::flt_const(Flt48::from_words(a, b).abs()));
+            return;
+        }
+        self.load_am(v);
+        let m = self.constant(MAG_MASK);
+        self.out.ins("MNL", m);
+        self.stack.push(Val::flt(Loc::Acc));
+    }
+
+    // --- DRUKUJ -----------------------------------------------------------------------------
+
+    /// `DRUKUJ (a1[,a2[,a3]]) x, y…`: parametry liczymy przed każdym wydrukiem [07 §8.4].
+    /// Parametr ułamkowy albo `x` ułamkowe przy jednym parametrze to błąd wykonania (jak
+    /// w interpreterze).
+    fn drukuj(&mut self, params: &[Expr], items: &[Expr]) -> Result<(), RunError> {
+        for it in items {
+            let mut vals: Vec<Val> = Vec::new();
+            let mut bad = false;
+            for p in params {
+                self.expr(p)?;
+                let v = self.pop();
+                if v.flt {
+                    bad = true;
+                    self.release(v);
+                    continue;
+                }
+                let v = self.in_memory(v);
+                self.stack.push(v);
+                vals.push(v);
+            }
+            if bad {
+                for _ in 0..vals.len() {
+                    let v = self.pop();
+                    self.release(v);
+                }
+                self.runtime_error("parametr DRUKUJ musi być całkowite, a jest ułamkowe");
+                continue;
+            }
+            self.expr(it)?;
+            let x = self.pop();
+            let x = self.in_memory(x);
+            for _ in 0..vals.len() {
+                self.stack.pop();
+            }
+            if params.len() == 1 {
+                if x.flt {
+                    self.runtime_error("DRUKUJ (a1): wartość musi być całkowita, a jest ułamkowa");
+                } else {
+                    let (pa, px) = (self.addr(vals[0]), self.addr(x));
+                    self.out
+                        .call(Service::DrukujInt, &[Param::Addr(pa), Param::Addr(px)]);
+                }
+            } else {
+                let a1 = self.addr(vals[0]);
+                let a2 = self.addr(vals[1]);
+                let a3 = if vals.len() > 2 {
+                    self.addr(vals[2])
+                } else {
+                    a1
+                };
+                let px = self.addr(x);
+                let h = params.len() as u32 | if x.flt { 0 } else { 0x100 };
+                self.out.call(
+                    Service::DrukujFlt,
+                    &[
+                        Param::Imm(h),
+                        Param::Addr(a1),
+                        Param::Addr(a2),
+                        Param::Addr(a3),
+                        Param::Addr(px),
+                    ],
+                );
+            }
+            for v in vals {
+                self.release(v);
+            }
+            self.release(x);
+        }
+        Ok(())
+    }
+
+    // --- Porównania -------------------------------------------------------------------------
+
+    /// Trójgałęziowe porównanie `l` z `r`: skok na `lt`, `gt` albo `eq`.
+    fn compare(&mut self, l: Val, r: Val, lt: LabelId, gt: LabelId, eq: LabelId) {
+        if l.flt || r.flt {
+            self.compare_flt(l, r, lt, gt, eq);
+        } else {
+            self.compare_int(l, r, lt, gt, eq);
+        }
+    }
+
+    /// Po załadowaniu `x` (w A): `SZA` zero, `SMA` ujemna, inaczej dodatnia. Porównanie z zerem
+    /// bez odejmowania (nie ma nadmiaru); `SZA` zna −0 [ROZK §4].
+    fn zero_branch(&mut self, neg: LabelId, pos: LabelId, zero: LabelId) {
+        self.out.ins("SZA", Sym::Label(zero));
+        if neg != pos {
+            self.out.ins("SMA", Sym::Label(neg));
+        }
+        self.out.ins("SKO", Sym::Label(pos));
+    }
+
+    /// Całkowite: z zerem przez `SZA`/`SMA`; inaczej `POB` (`B` kontra słowo), który odróżnia −0
+    /// od +0, więc przy obu stronach zmiennych zera sprowadzane są do +0 (`x + 0`). Gdy jedna
+    /// strona jest niezerową stałą, −0 nie ma znaczenia i normalizacji nie ma. Porównanie nie
+    /// liczy różnicy, więc nie ma nadmiaru [rozkazy §4, POB].
+    fn compare_int(&mut self, l: Val, r: Val, lt: LabelId, gt: LabelId, eq: LabelId) {
+        let zero = |v: Val| matches!(v.loc, Loc::Const(w, _) if w & MAG_MASK == 0);
+        let nonzero_const = |v: Val| matches!(v.loc, Loc::Const(w, _) if w & MAG_MASK != 0);
+        if zero(l) && zero(r) {
+            self.out.ins("SKO", Sym::Label(eq));
+            return;
+        }
+        if zero(r) || zero(l) {
+            let (x, x_left) = if zero(r) { (l, true) } else { (r, false) };
+            self.load_acc(x);
+            let (neg, pos) = if x_left { (lt, gt) } else { (gt, lt) };
+            self.zero_branch(neg, pos, eq);
+            return;
+        }
+        let norm = !(nonzero_const(l) || nonzero_const(r));
+        // Pierwszy operand do B (ten z A, jeśli któryś w A), drugi jako słowo pamięci dla `POB`.
+        let (first, second, swapped) = if r.is_acc() && !l.is_acc() {
+            (r, l, true)
+        } else {
+            (l, r, false)
+        };
+        match first.loc {
+            Loc::Const(..) => {
+                let a = self.addr(first);
+                self.out.ins("UMB", a);
+            }
+            Loc::Acc => {
+                if norm {
+                    let z = self.constant(0);
+                    self.out.ins("DOA", z);
+                }
+                self.out.ins("ZBA", Operand::new(Sym::Abs(0)));
+            }
+            _ if norm => {
+                self.load_acc(first);
+                let z = self.constant(0);
+                self.out.ins("DOA", z);
+                self.out.ins("ZBA", Operand::new(Sym::Abs(0)));
+            }
+            _ => {
+                let a = self.addr(first);
+                self.out.ins("UMB", a);
+                self.release(first);
+            }
+        }
+        let sec = if norm && !matches!(second.loc, Loc::Const(..)) {
+            self.load_acc(second);
+            let z = self.constant(0);
+            self.out.ins("DOA", z);
+            self.store_acc(false)
+        } else {
+            second
+        };
+        let a = self.addr(sec);
+        self.out.ins("POB", a);
+        self.release(sec);
+        // POB: b < p → +1, b > p → +2, równe → +3.
+        let (x1, x2) = if swapped { (gt, lt) } else { (lt, gt) };
+        self.out.ins("SKO", Sym::Label(x1));
+        self.out.ins("SKO", Sym::Label(x2));
+        self.out.ins("SKO", Sym::Label(eq));
+    }
+
+    /// Ułamkowe: z zerem przez `SZA`/`SMA` na pierwszym słowie (liczba znormalizowana ma zero
+    /// tylko jako `w1 = 0`); inaczej usługa `Fcmp` (te same reguły co interpreter: ±0 równe).
+    fn compare_flt(&mut self, l: Val, r: Val, lt: LabelId, gt: LabelId, eq: LabelId) {
+        let l = self.as_flt(l);
+        let r = self.as_flt(r);
+        let zero = |v: Val| matches!(v.loc, Loc::Const(a, b) if Flt48::from_words(a, b).is_zero());
+        if zero(l) && zero(r) {
+            self.out.ins("SKO", Sym::Label(eq));
+            return;
+        }
+        if zero(l) || zero(r) {
+            let (x, x_left) = if zero(r) { (l, true) } else { (r, false) };
+            if !x.is_acc() {
+                self.spill();
+                let a = self.addr(x);
+                self.out.ins("UMA", a);
+                self.release(x);
+            }
+            let (neg, pos) = if x_left { (lt, gt) } else { (gt, lt) };
+            self.zero_branch(neg, pos, eq);
+            return;
+        }
+        let (l, r) = if l.is_acc() {
+            (self.in_memory(l), r)
+        } else {
+            (l, self.in_memory(r))
+        };
+        let (a, b) = (self.addr(l), self.addr(r));
+        self.out
+            .call(Service::Fcmp, &[Param::Addr(a), Param::Addr(b)]);
+        self.release(l);
+        self.release(r);
+        self.out.ins("SKO", Sym::Label(lt));
+        self.out.ins("SKO", Sym::Label(gt));
+        self.out.ins("SKO", Sym::Label(eq));
+    }
+
+    // --- Stos operandów ---------------------------------------------------------------------
 
     fn pop(&mut self) -> Val {
         self.stack.pop().expect("RPN: brak operandu")
     }
 
-    fn constant(&mut self, w: u32) -> Sym {
-        self.out.constant(w)
+    fn constant(&mut self, w: u32) -> Operand {
+        Operand::new(self.out.constant(w))
     }
 
     fn alloc_work(&mut self) -> u32 {
@@ -312,47 +834,58 @@ impl Gen<'_> {
     }
 
     fn release(&mut self, v: Val) {
-        if let Val::Work(i) = v {
+        if let Loc::Work(i) = v.loc {
             self.work_used[i as usize] = false;
         }
     }
 
     /// Adres operandu w pamięci (nie `Acc`).
     fn addr(&mut self, v: Val) -> Operand {
-        Operand::new(match v {
-            Val::Const(w) => self.out.constant(w),
-            Val::Var(s) => Sym::Var(s),
-            Val::Work(i) => Sym::Work(i),
-            Val::Acc => unreachable!("operand w akumulatorze nie ma adresu"),
+        Operand::new(match v.loc {
+            Loc::Const(a, b) => {
+                if v.flt {
+                    self.out.constant2(a, b)
+                } else {
+                    self.out.constant(a)
+                }
+            }
+            Loc::Var(s) => Sym::Var(s),
+            Loc::Work(i) => Sym::Work(i),
+            Loc::Acc => unreachable!("operand w akumulatorze nie ma adresu"),
         })
     }
 
-    /// Odkłada A do nowego miejsca roboczego.
-    fn store_acc(&mut self) -> Val {
+    /// Odkłada A (całkowita) albo AM (ułamkowa) do nowego miejsca roboczego.
+    fn store_acc(&mut self, flt: bool) -> Val {
         let w = self.alloc_work();
-        self.out.ins("PZA", Sym::Work(w));
-        Val::Work(w)
+        self.out.ins(if flt { "PAM" } else { "PZA" }, Sym::Work(w));
+        Val {
+            loc: Loc::Work(w),
+            flt,
+        }
     }
 
-    /// Operand w pamięci: wartość z A trafia do miejsca roboczego.
+    /// Operand w pamięci: wartość z rejestrów trafia do miejsca roboczego.
     fn in_memory(&mut self, v: Val) -> Val {
-        if v == Val::Acc {
-            self.store_acc()
+        if v.is_acc() {
+            self.store_acc(v.flt)
         } else {
             v
         }
     }
 
-    /// Odkłada wartość z A leżącą gdzieś na stosie (przed nadpisaniem A).
+    /// Odkłada wartość z rejestrów leżącą gdzieś na stosie (przed ich nadpisaniem).
     fn spill(&mut self) {
-        if let Some(i) = self.stack.iter().position(|&v| v == Val::Acc) {
-            self.stack[i] = self.store_acc();
+        if let Some(i) = self.stack.iter().position(|v| v.is_acc()) {
+            let flt = self.stack[i].flt;
+            self.stack[i] = self.store_acc(flt);
         }
     }
 
-    /// Ładuje operand do A. Wymaga, żeby żaden inny operand nie leżał w A (`spill`).
+    /// Ładuje liczbę całkowitą do A. Wymaga, żeby żaden inny operand nie leżał w rejestrach.
     fn load_acc(&mut self, v: Val) {
-        if v == Val::Acc {
+        debug_assert!(!v.flt);
+        if v.is_acc() {
             return;
         }
         self.spill();
@@ -361,7 +894,19 @@ impl Gen<'_> {
         self.release(v);
     }
 
-    /// Ustawia N: `MAX + MAX` daje przeniesienie. Niszczy A, więc A jest wcześniej odkładane.
+    /// Ładuje liczbę ułamkową do AM.
+    fn load_am(&mut self, v: Val) {
+        debug_assert!(v.flt);
+        if v.is_acc() {
+            return;
+        }
+        self.spill();
+        let a = self.addr(v);
+        self.out.ins("UAM", a);
+        self.release(v);
+    }
+
+    /// Ustawia N: `MAX + MAX` daje przeniesienie. Niszczy A, więc rejestry są wcześniej odkładane.
     fn set_n(&mut self) {
         self.spill();
         let m = self.constant(MAX_WORD);
@@ -369,74 +914,167 @@ impl Gen<'_> {
         self.out.ins("DOA", m);
     }
 
-    fn int_expr(&mut self, e: &Expr) -> Result<(), RunError> {
+    fn fresh_label(&mut self, prefix: &str) -> LabelId {
+        self.seq += 1;
+        self.out.new_label(format!("{prefix}{}", self.seq), false)
+    }
+
+    // --- Konwersje i zapis ------------------------------------------------------------------
+
+    /// Wartość do postaci ułamkowej bez zmiany wartości [G 62]: stała przy kompilacji, reszta
+    /// usługą `Itof` do miejsca roboczego (rejestry bez zmian).
+    fn as_flt(&mut self, v: Val) -> Val {
+        if v.flt {
+            return v;
+        }
+        if let Loc::Const(w, _) = v.loc {
+            return Val::flt_const(Flt48::from_int24(Int24::from_word(w)));
+        }
+        let src = self.in_memory(v);
+        let w = self.alloc_work();
+        let a = self.addr(src);
+        self.out.call(
+            Service::Itof,
+            &[Param::Addr(a), Param::Addr(Operand::new(Sym::Work(w)))],
+        );
+        self.release(src);
+        Val::flt(Loc::Work(w))
+    }
+
+    /// Przypisanie do zmiennej prostej z konwersją typu [03 §6.3, G 61–62; exec: `convert`].
+    fn store_var(&mut self, slot: u32, int_target: bool, v: Val) {
+        let dst = Operand::new(Sym::Var(slot));
+        match (int_target, v.flt) {
+            (true, false) => {
+                self.load_acc(v);
+                self.out.ins("PZA", dst);
+            }
+            (false, true) => {
+                self.load_am(v);
+                self.out.ins("PAM", dst);
+            }
+            (false, false) => {
+                if let Loc::Const(w, _) = v.loc {
+                    let k = Operand::new(self.out.constant2(
+                        Flt48::from_int24(Int24::from_word(w)).to_words().0,
+                        Flt48::from_int24(Int24::from_word(w)).to_words().1,
+                    ));
+                    self.out.ins("UAM", k);
+                    self.out.ins("PAM", dst);
+                } else {
+                    let src = self.in_memory(v);
+                    let a = self.addr(src);
+                    self.out
+                        .call(Service::Itof, &[Param::Addr(a), Param::Addr(dst)]);
+                    self.release(src);
+                }
+            }
+            (true, true) => {
+                if let Loc::Const(a, b) = v.loc {
+                    let (i, ovf) = Flt48::from_words(a, b).to_int24_round();
+                    if ovf {
+                        self.set_n();
+                    }
+                    let k = Operand::new(self.out.constant(i.to_word()));
+                    self.out.ins("UMA", k);
+                } else {
+                    let src = self.in_memory(v);
+                    let a = self.addr(src);
+                    self.out.call(Service::Ftoi, &[Param::Addr(a)]);
+                    self.release(src);
+                }
+                self.out.ins("PZA", dst);
+            }
+        }
+    }
+
+    // --- Wyrażenia --------------------------------------------------------------------------
+
+    fn expr(&mut self, e: &Expr) -> Result<(), RunError> {
         let ops = self.view.exprs[e.id as usize].clone();
         let line = self.line;
         for op in &ops {
             match op {
-                K1Op::Const(i) => self.stack.push(Val::Const(i.to_word())),
+                K1Op::Const(i) => self.stack.push(Val::int_const(i.to_word())),
                 K1Op::ConstOvf(i) => {
                     // Literał za duży na słowo: nadmiar przy każdym użyciu [03 §7.1].
                     self.set_n();
-                    self.stack.push(Val::Const(i.to_word()));
+                    self.stack.push(Val::int_const(i.to_word()));
                 }
-                K1Op::Var { slot, int } => {
-                    if !int {
-                        let name = &self.view.var_names[*slot as usize];
-                        return Err(unsupported(line, format!("zmienna ułamkowa {name}")));
-                    }
-                    self.stack.push(Val::Var(*slot));
-                }
+                K1Op::FConst(f) => self.stack.push(Val::flt_const(*f)),
+                K1Op::Var { slot, int } => self.stack.push(Val {
+                    loc: Loc::Var(*slot),
+                    flt: !int,
+                }),
                 K1Op::Neg => self.neg(),
-                K1Op::Bin(BinOp::Add) => self.add_sub("DOA"),
-                K1Op::Bin(BinOp::Sub) => self.add_sub("ODA"),
-                K1Op::Bin(BinOp::Mul) => self.mul(),
-                K1Op::Bin(BinOp::Div) => {
-                    return Err(unsupported(
-                        line,
-                        "dzielenie `/` (wynik ułamkowy; K2), całkowite dają DIV i MOD",
-                    ))
-                }
-                K1Op::Bin(BinOp::Pow) => return Err(unsupported(line, "potęgowanie")),
-                K1Op::Div => self.div_mod(true),
-                K1Op::Mod => self.div_mod(false),
+                K1Op::Bin(op) => self.binop(*op)?,
+                K1Op::Std { f, argc } => self.std_call(*f, *argc)?,
                 K1Op::Other(w) => return Err(unsupported(line, w)),
             }
         }
         Ok(())
     }
 
-    /// Minus jednoargumentowy: stała liczona przy kompilacji, reszta `0 − x`.
+    /// Minus jednoargumentowy: stała liczona przy kompilacji, reszta `0 − x` (`ODA`, `ODZ`).
     fn neg(&mut self) {
         let v = self.pop();
-        if let Val::Const(w) = v {
-            let (n, ovf) = Int24::from_word(w).neg();
-            if ovf {
-                self.set_n();
+        if let Loc::Const(a, b) = v.loc {
+            if v.flt {
+                self.stack
+                    .push(Val::flt_const(Flt48::from_words(a, b).neg()));
+            } else {
+                let (n, ovf) = Int24::from_word(a).neg();
+                if ovf {
+                    self.set_n();
+                }
+                self.stack.push(Val::int_const(n.to_word()));
             }
-            self.stack.push(Val::Const(n.to_word()));
             return;
         }
         let v = self.in_memory(v);
         self.spill();
-        let z = self.constant(0);
-        self.out.ins("UMA", z);
-        let a = self.addr(v);
-        self.out.ins("ODA", a);
+        if v.flt {
+            let (z1, z2) = Flt48::ZERO.to_words();
+            let z = Operand::new(self.out.constant2(z1, z2));
+            self.out.ins("UAM", z);
+            let a = self.addr(v);
+            self.out.ins("ODZ", a);
+        } else {
+            let z = self.constant(0);
+            self.out.ins("UMA", z);
+            let a = self.addr(v);
+            self.out.ins("ODA", a);
+        }
         self.release(v);
-        self.stack.push(Val::Acc);
+        self.stack.push(Val {
+            loc: Loc::Acc,
+            flt: v.flt,
+        });
     }
 
-    /// `l ± r`: `DOA`/`ODA`; przeniesienie z modułu ustawia N (PO 10.6, PO 1.2: wynik obcięty
-    /// do 23 bitów modułu, nie zawinięty dopełnieniowo jak w interpreterze).
-    fn add_sub(&mut self, op: &'static str) {
+    /// Działanie dwuargumentowe: całkowite tylko dla dwóch całkowitych poza `/` [G 58].
+    fn binop(&mut self, op: BinOp) -> Result<(), RunError> {
         let r = self.pop();
         let l = self.pop();
-        if l == Val::Acc {
+        match op {
+            BinOp::Pow => self.pow(l, r),
+            BinOp::Div => self.flt_binop(op, l, r),
+            _ if l.flt || r.flt => self.flt_binop(op, l, r),
+            BinOp::Add => self.add_sub("DOA", l, r),
+            BinOp::Sub => self.add_sub("ODA", l, r),
+            BinOp::Mul => self.mul(l, r),
+        }
+        Ok(())
+    }
+
+    /// `l ± r` całkowite: `DOA`/`ODA`; przeniesienie z modułu ustawia N (PO 10.6, PO 1.2: wynik
+    /// obcięty do 23 bitów modułu).
+    fn add_sub(&mut self, op: &'static str, l: Val, r: Val) {
+        if l.is_acc() {
             let a = self.addr(r);
             self.out.ins(op, a);
             self.release(r);
-        } else if r == Val::Acc && op == "DOA" {
+        } else if r.is_acc() && op == "DOA" {
             // Dodawanie jest przemienne: A już ma r.
             let a = self.addr(l);
             self.out.ins("DOA", a);
@@ -448,14 +1086,12 @@ impl Gen<'_> {
             self.out.ins(op, a);
             self.release(r);
         }
-        self.stack.push(Val::Acc);
+        self.stack.push(Val::int(Loc::Acc));
     }
 
-    /// `l × r`: `MNM`; iloczyn 46-bitowy to A (starsze 23 bity modułu) i M (młodsze). Wynik
-    /// całkowity to M; gdy |A| ≠ 0, nadmiar (N) [kompilator §6 pkt 3, wniosek].
-    fn mul(&mut self) {
-        let r = self.pop();
-        let l = self.pop();
+    /// `l × r` całkowite: `MNM`; iloczyn 46-bitowy to A (starsze 23 bity modułu) i M (młodsze). Wynik
+    /// całkowity to M (`ZAM`); gdy |A| ≠ 0, nadmiar (N) [kompilator §6 pkt 3, wniosek].
+    fn mul(&mut self, l: Val, r: Val) {
         let r = self.in_memory(r);
         let l = self.in_memory(l);
         self.spill();
@@ -470,19 +1106,14 @@ impl Gen<'_> {
         self.out.ins("UMA", m);
         self.out.ins("DOA", m);
         self.out.place(ok);
-        let t = self.alloc_work();
-        self.out.ins("PMM", Sym::Work(t));
-        self.out.ins("UMA", Sym::Work(t));
-        self.release(Val::Work(t));
-        self.stack.push(Val::Acc);
+        self.out.ins("ZAM", Operand::new(Sym::Abs(0)));
+        self.stack.push(Val::int(Loc::Acc));
     }
 
     /// `DIV(l,r)` (iloraz, `quot`) albo `MOD(l,r)` (reszta) przez `DZD`. Dzielna w M, A ma sam
     /// znak dzielnej (reszta dostaje znak dzielnej); `DZD` omija następny rozkaz, gdy |r| > |A|,
     /// czyli gdy r ≠ 0. Dzielenie przez zero: wynik 0 i nadmiar [G 303].
-    fn div_mod(&mut self, quot: bool) {
-        let r = self.pop();
-        let l = self.pop();
+    fn div_mod(&mut self, quot: bool, l: Val, r: Val) {
         let r = self.in_memory(r);
         let l = self.in_memory(l);
         self.spill();
@@ -497,10 +1128,7 @@ impl Gen<'_> {
         let (fail, done) = (self.fresh_label("DF"), self.fresh_label("DE"));
         self.out.ins("SKO", Sym::Label(fail));
         if quot {
-            let t = self.alloc_work();
-            self.out.ins("PMM", Sym::Work(t));
-            self.out.ins("UMA", Sym::Work(t));
-            self.release(Val::Work(t));
+            self.out.ins("ZAM", Operand::new(Sym::Abs(0)));
         }
         self.out.ins("SKO", Sym::Label(done));
         self.out.place(fail);
@@ -510,11 +1138,130 @@ impl Gen<'_> {
         let z = self.constant(0);
         self.out.ins("UMA", z);
         self.out.place(done);
-        self.stack.push(Val::Acc);
+        self.stack.push(Val::int(Loc::Acc));
     }
 
-    fn fresh_label(&mut self, prefix: &str) -> LabelId {
-        self.seq += 1;
-        self.out.new_label(format!("{prefix}{}", self.seq), false)
+    /// Działanie ułamkowe `DOZ`/`ODZ`/`MNZ`/`DZZ`; dwie stałe liczone przy kompilacji, gdy wynik
+    /// nie jest błędem (błąd ma wystąpić dopiero przy wykonaniu).
+    fn flt_binop(&mut self, op: BinOp, l: Val, r: Val) {
+        let l = self.as_flt(l);
+        let r = self.as_flt(r);
+        if let (Loc::Const(a, b), Loc::Const(c, d)) = (l.loc, r.loc) {
+            let (x, y) = (Flt48::from_words(a, b), Flt48::from_words(c, d));
+            let mode = self.view.mode;
+            let res = match op {
+                BinOp::Add => x.add(y, mode),
+                BinOp::Sub => x.sub(y, mode),
+                BinOp::Mul => x.mul(y, mode),
+                _ => x.div(y, mode),
+            };
+            if let Ok(v) = res {
+                self.stack.push(Val::flt_const(v));
+                return;
+            }
+        }
+        let ins = match op {
+            BinOp::Add => "DOZ",
+            BinOp::Sub => "ODZ",
+            BinOp::Mul => "MNZ",
+            _ => "DZZ",
+        };
+        if l.is_acc() {
+            let a = self.addr(r);
+            self.out.ins(ins, a);
+            self.release(r);
+        } else if r.is_acc() && matches!(op, BinOp::Add | BinOp::Mul) {
+            // Dodawanie i mnożenie są przemienne (te same słowa wyniku).
+            let a = self.addr(l);
+            self.out.ins(ins, a);
+            self.release(l);
+        } else {
+            let r = self.in_memory(r);
+            self.load_am(l);
+            let a = self.addr(r);
+            self.out.ins(ins, a);
+            self.release(r);
+        }
+        self.stack.push(Val::flt(Loc::Acc));
+    }
+
+    /// Potęgowanie `l * r` [04 §4.6, G 49–51]. Ułamkowa podstawa i wykładnik stały 1…3: mnożenia
+    /// (`pow_int` mnoży po kolei, więc te same słowa wyniku). Reszta (w tym całkowite, ujemny
+    /// wykładnik `UW`, wykładnik ułamkowy) przez usługę `Std` z kodem [`STD_POW`].
+    fn pow(&mut self, l: Val, r: Val) {
+        if l.flt && !r.flt {
+            if let Loc::Const(e, _) = r.loc {
+                let e = Int24::from_word(e).to_i32();
+                if (1..=3).contains(&e) {
+                    if e == 1 {
+                        self.stack.push(l);
+                        return;
+                    }
+                    let x = self.in_memory(l);
+                    self.load_am(x);
+                    let a = self.addr(x);
+                    for _ in 1..e {
+                        self.out.ins("MNZ", a);
+                    }
+                    self.release(x);
+                    self.stack.push(Val::flt(Loc::Acc));
+                    return;
+                }
+            }
+        }
+        let res_flt = l.flt || r.flt;
+        self.std_service(STD_POW, &[l, r], res_flt);
+    }
+
+    /// Funkcja standardowa [04 §4.2]; `DIV`/`MOD` całkowite natywnie, reszta usługą `Std`.
+    fn std_call(&mut self, f: StdFnId, argc: u32) -> Result<(), RunError> {
+        let line = self.line;
+        crate::interp::std_check_args(f, argc as usize, line)
+            .map_err(|e| unsupported(line, e.message))?;
+        if argc > STD_MAX_ARGS {
+            return Err(unsupported(line, "funkcja z ponad 8 argumentami"));
+        }
+        let mut vals: Vec<Val> = (0..argc).map(|_| self.pop()).collect();
+        vals.reverse();
+        let name = f.name();
+        if matches!(name.as_str(), "DIV" | "MOD") && vals.iter().all(|v| !v.flt) {
+            self.div_mod(name == "DIV", vals[0], vals[1]);
+            return Ok(());
+        }
+        let code = std_code(&name).ok_or_else(|| unsupported(line, format!("funkcja {name}")))?;
+        let res_flt = match name.as_str() {
+            "ENT" | "DIV" | "MOD" => false,
+            "ABS" | "SGN" => vals[0].flt,
+            "MAX" | "MIN" => vals.iter().any(|v| v.flt),
+            _ => true,
+        };
+        self.std_service(code, &vals, res_flt);
+        Ok(())
+    }
+
+    /// Wywołanie usługi `Std`: argumenty w pamięci, wynik w nowym miejscu roboczym.
+    fn std_service(&mut self, code: u32, args: &[Val], res_flt: bool) {
+        // Co najwyżej jeden argument leży w rejestrach; reszta już w pamięci.
+        let args: Vec<Val> = args.iter().map(|&v| self.in_memory(v)).collect();
+        let mask = args
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| !v.flt)
+            .fold(0u32, |m, (k, _)| m | (1 << k));
+        let h = code | (args.len() as u32) << 8 | mask << 16;
+        let w = self.alloc_work();
+        let mut params = vec![Param::Imm(h), Param::Addr(Operand::new(Sym::Work(w)))];
+        for &a in &args {
+            let o = self.addr(a);
+            params.push(Param::Addr(o));
+        }
+        self.out.call(Service::Std, &params);
+        for a in args {
+            self.release(a);
+        }
+        self.stack.push(Val {
+            loc: Loc::Work(w),
+            flt: res_flt,
+        });
     }
 }

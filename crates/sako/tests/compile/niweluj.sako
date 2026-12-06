@@ -1,0 +1,13 @@
+p:sako,program,zako;
+niweluj nadmiary:tak
+t:niweluj.
+translacja
+rozdzial:0
+ x=1.0e50
+ y=x◊x
+ z=1.0e-50
+ w=z◊z
+ drukuj(9,2,3):y,w
+ linia
+ stop 1
+koniec:0

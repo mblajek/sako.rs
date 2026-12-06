@@ -14,6 +14,7 @@
 //! błędu programu.
 
 mod analysis;
+mod arith;
 mod code;
 mod error;
 mod eval;
@@ -25,7 +26,7 @@ mod typecheck;
 
 use analysis::{analyze_unit, header_keys, overflow_mode, UnitStatic};
 use code::{CallTarget, CodeTable, Compiler, Op, StdFn, SumOp, Tgt, VarRef};
-use error::{flt_error, program_error, translator_error, unsupported};
+use error::{translator_error, unsupported};
 pub use error::{ErrorKind, RunError, SoftError, Termination};
 use io_stmts::{put_lines_verbatim, read_number, trim_insignificant};
 use stmt_walk::{stmt_exprs, stmt_name, stmt_names};
@@ -36,8 +37,14 @@ mod io;
 mod memory;
 mod units;
 
+pub(crate) use arith::{
+    binary as arith_binary, convert as arith_convert, std_check_args, std_eval, Env,
+};
+pub(crate) use code::StdFn as StdFnId;
+pub(crate) use error::{flt_error, program_error};
 pub(crate) use format::fmt_int;
 pub use io::{Input, Output, StringInput};
+pub(crate) use io_stmts::{print_value as print_value_fn, read_number as read_number_value};
 pub(crate) use k1::{stmt_label, tekst_of, K1Op, K1Tgt, K1View};
 mod dbl;
 mod drum;
@@ -106,21 +113,21 @@ use std::rc::Rc;
 
 /// Wartość na stosie wyrażenia i w zmiennej: całkowita albo ułamkowa [03 §5, §6].
 #[derive(Clone, Copy, Debug)]
-enum Value {
+pub(crate) enum Value {
     Int(Int24),
     Flt(Flt48),
 }
 
 impl Value {
     /// Sprowadzenie do postaci ułamkowej bez zmiany wartości [G 62].
-    fn to_flt(self) -> Flt48 {
+    pub(crate) fn to_flt(self) -> Flt48 {
         match self {
             Value::Int(i) => Flt48::from_int24(i),
             Value::Flt(f) => f,
         }
     }
 
-    fn is_negative(self) -> bool {
+    pub(crate) fn is_negative(self) -> bool {
         match self {
             Value::Int(i) => i.is_negative() && !i.is_zero(),
             Value::Flt(f) => f.is_negative() && !f.is_zero(),

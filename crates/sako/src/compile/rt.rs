@@ -9,10 +9,15 @@
 //! (czytane przez [`Cpu::effective_address`]), parametr natychmiastowy to liczba.
 
 use super::asm::Image;
-use crate::interp::{fmt_int, AbortCheck, ErrorKind, Input, Output, RunError, Termination};
-use crate::num::flt48::OverflowMode;
-use crate::num::int24::Int24;
+use crate::ast::BinOp;
+use crate::interp::{
+    arith_binary, arith_convert, flt_error, fmt_int, print_value_fn, read_number_value, std_eval,
+    AbortCheck, Env, ErrorKind, Input, Output, RunError, SoftError, StdFnId, Termination, Value,
+};
+use crate::num::flt48::{Flt48, FltError};
+use crate::num::int24::{Int24, OverflowFlag};
 use crate::zam41::cpu::{Cpu, Stop};
+use std::cmp::Ordering;
 
 /// Adres wejścia pierwszej usługi w obszarze SO. Słowa 96–111 leżą w SO między wejściami
 /// P_kl (≤ 31), słowami 35 (pułapka `WRO` interpretera) i 38/57 (SWW) a polem rozdzielacza
@@ -20,8 +25,21 @@ use crate::zam41::cpu::{Cpu, Stop};
 pub const RT_BASE: u32 = 96;
 /// Odstęp wejść: słowo `RT_n` (ULR) i słowo pułapki `RT_n + 1`.
 pub const RT_STRIDE: u32 = 2;
-/// Liczba usług.
-pub const RT_COUNT: usize = 8;
+/// Liczba usług (słowa 96–123; 124–127 wolne, od 128 pole rozdzielacza we/wy).
+pub const RT_COUNT: usize = 14;
+/// Pierwszy adres za wejściami usług.
+const RT_END: u32 = RT_BASE + RT_STRIDE * RT_COUNT as u32;
+
+/// Funkcje standardowe dostępne przez usługę [`Service::Std`], w kolejności kodów 0…; kod
+/// [`STD_POW`] to potęgowanie `^`.
+pub const STD_FUNCS: [&str; 18] = [
+    "ABS", "ENT", "SIN", "COS", "TG", "ASN", "ACS", "ATG", "PWK", "PWS", "LN", "EXP", "DIV", "MOD",
+    "SGN", "ARC", "MAX", "MIN",
+];
+/// Kod potęgowania w usłudze `Std`.
+pub const STD_POW: u32 = 32;
+/// Największa liczba argumentów usługi `Std`.
+pub const STD_MAX_ARGS: u32 = 8;
 
 /// Usługa gospodarza.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +60,25 @@ pub enum Service {
     KoniecTekstu,
     /// Błąd wykonania. Parametr: indeks w [`Image::errors`].
     Blad,
+    /// Liczba całkowita → ułamkowa. Parametry: adres źródła (1 słowo), adres wyniku (2 słowa).
+    Itof,
+    /// Ułamkowa → całkowita przez zaokrąglenie do całości [G 61–62]. Parametr: adres źródła
+    /// (2 słowa). Wynik w A, nadmiar ustawia N.
+    Ftoi,
+    /// Porównanie liczb ułamkowych. Parametry: adresy `a`, `b`; za nimi trzy słowa `SKO` (dla
+    /// `a < b`, `a > b`, `a = b`): gospodarz wraca na pierwsze, drugie albo trzecie z nich.
+    Fcmp,
+    /// `DRUKUJ (a1,a2[,a3]) x`. Parametry: słowo opisu (młodszy bajt: liczba parametrów 2 albo 3,
+    /// bit 8: `x` całkowite), adresy `a1`, `a2`, `a3` (przy dwóch parametrach wskazuje cokolwiek),
+    /// adres `x`.
+    DrukujFlt,
+    /// `CZYTAJ x` zmiennej prostej. Parametry: 1 = całkowita, 0 = ułamkowa; adres zmiennej.
+    Czytaj,
+    /// Funkcja standardowa albo potęgowanie. Parametry: słowo opisu (bity 0–7: kod z
+    /// [`STD_FUNCS`] albo [`STD_POW`], 8–15: liczba argumentów, 16–23: maska argumentów
+    /// całkowitych, bit `k` = argument `k`), adres wyniku (1 słowo dla całkowitego, 2 dla
+    /// ułamkowego), adresy argumentów.
+    Std,
 }
 
 impl Service {
@@ -54,6 +91,12 @@ impl Service {
         Service::Koniec,
         Service::KoniecTekstu,
         Service::Blad,
+        Service::Itof,
+        Service::Ftoi,
+        Service::Fcmp,
+        Service::DrukujFlt,
+        Service::Czytaj,
+        Service::Std,
     ];
 
     pub fn index(self) -> u32 {
@@ -68,12 +111,14 @@ impl Service {
         RT_BASE + RT_STRIDE * self.index()
     }
 
-    /// Liczba słów parametrów.
-    pub fn params(self) -> usize {
+    /// Liczba słów parametrów; `None` dla usługi o zmiennej liczbie ([`Service::Std`]).
+    pub fn params(self) -> Option<usize> {
         match self {
-            Service::DrukujInt => 2,
-            Service::Koniec | Service::KoniecTekstu => 0,
-            _ => 1,
+            Service::DrukujInt | Service::Itof | Service::Fcmp | Service::Czytaj => Some(2),
+            Service::Koniec | Service::KoniecTekstu => Some(0),
+            Service::DrukujFlt => Some(5),
+            Service::Std => None,
+            _ => Some(1),
         }
     }
 
@@ -92,11 +137,20 @@ impl Service {
             Service::Koniec => "KONIEC",
             Service::KoniecTekstu => "koniec tekstu programu",
             Service::Blad => "błąd wykonania: indeks opisu",
+            Service::Itof => "całkowita -> ułamkowa: adres źródła, adres wyniku (2 słowa)",
+            Service::Ftoi => "ułamkowa -> całkowita w A, nadmiar w N: adres źródła",
+            Service::Fcmp => "porównanie ułamkowych: adres a, adres b, SKO <, SKO >, SKO =",
+            Service::DrukujFlt => "DRUKUJ (a1,a2[,a3]) x: opis, adresy a1 a2 a3 x",
+            Service::Czytaj => "CZYTAJ x: 1 = całkowita, adres zmiennej",
+            Service::Std => "funkcja standardowa: opis (kod, argc, maska), adres wyniku, argumenty",
         }
     }
 
     /// Usługa, której pułapka (`RT_n + 1`) leży pod adresem `lr`.
     fn from_trap(lr: u32) -> Option<Service> {
+        if lr >= RT_END {
+            return None;
+        }
         let off = lr.checked_sub(RT_BASE + 1)?;
         if off % RT_STRIDE != 0 {
             return None;
@@ -112,6 +166,9 @@ pub struct RunConfig {
     pub max_steps: u64,
     /// Przerwanie czasowe (sprawdzane co 1024 kroki), jak w interpreterze.
     pub abort: Option<AbortCheck>,
+    /// Domyślny rejestr kluczy (bit `n` = klucz `n`); czołówka `KLUCZE` ([`Image::header_keys`])
+    /// ma pierwszeństwo [10 §2.4].
+    pub keys: u32,
 }
 
 impl Default for RunConfig {
@@ -119,6 +176,7 @@ impl Default for RunConfig {
         RunConfig {
             max_steps: DEFAULT_MAX_STEPS,
             abort: None,
+            keys: 0,
         }
     }
 }
@@ -135,9 +193,17 @@ pub struct Machine {
     pub mem: Vec<u32>,
     pub cpu: Cpu,
     pub steps: u64,
+    /// Błędy miękkie (`UW`, `LN`, `BC`…) zgłoszone przez usługi.
+    pub soft: Vec<SoftError>,
 }
 
 impl Machine {
+    /// Zmienna prosta o danej nazwie jako liczba ułamkowa.
+    pub fn flt_var(&self, img: &Image, name: &str) -> Option<Flt48> {
+        img.var_addr(name)
+            .map(|a| Flt48::from_words(self.mem[a as usize], self.mem[a as usize + 1]))
+    }
+
     /// Słowo zmiennej prostej o danej nazwie jako liczba całkowita.
     pub fn int_var(&self, img: &Image, name: &str) -> Option<i32> {
         img.var_addr(name)
@@ -206,17 +272,31 @@ pub fn run_machine(
     out: &mut dyn Output,
     cfg: &RunConfig,
 ) -> (Result<Termination, RunError>, Machine) {
+    let keys = img.header_keys.unwrap_or(cfg.keys);
     let mut m = Machine {
         mem: img.mem.clone(),
         cpu: Cpu {
             lr: img.entry,
-            mode: OverflowMode::Error,
+            mode: img.mode,
+            // Klucz n na bicie 23 − n [rozkazy §5].
+            keys: (0..24)
+                .filter(|&n| keys & (1 << n) != 0)
+                .fold(0, |r, n| r | (1 << (23 - n))),
             ..Cpu::default()
         },
         steps: 0,
+        soft: Vec::new(),
     };
     let r = exec(img, &mut m, input, out, cfg);
     (r, m)
+}
+
+/// Co zrobić po usłudze.
+enum Next {
+    /// Wróć na pierwsze słowo za parametrami (plus `skip` słów: wybór gałęzi przez `Fcmp`).
+    Resume(u32),
+    /// Koniec programu.
+    End(Termination),
 }
 
 fn exec(
@@ -226,6 +306,8 @@ fn exec(
     out: &mut dyn Output,
     cfg: &RunConfig,
 ) -> Result<Termination, RunError> {
+    // Adres ostatnio wykonanego rozkazu (wiersz błędu zmiennoprzecinkowego, wektory 4/5).
+    let mut last_pc = 0;
     loop {
         m.steps += 1;
         let pc = m.cpu.lr & 0x7FFF;
@@ -253,18 +335,38 @@ fn exec(
                 }
             }
         }
-        if let Some(svc) = Service::from_trap(pc) {
-            // ULR zapisane przez SSL: bity 9–23 = adres rozkazu SSL.
-            let ssl = m.mem[svc.entry() as usize] & 0x7FFF;
-            let first = ssl + 1;
-            let n = svc.params() as u32;
-            let at_line = img.line_at(ssl);
-            if let Some(t) = service(img, m, svc, first, input, out, at_line)? {
-                return Ok(t);
+        if pc < RT_END {
+            // Wektory 4 i 5: błąd zmiennoprzecinkowy / dzielenie przez zero ułamkowe. Kod błędu
+            // jak w interpreterze (`ZN`, `ZP`, `ZZ`, przyczyna 77) [ROZK §5.2, G 390].
+            if pc == 4 || pc == 5 {
+                let e = m.cpu.flt_error.take().unwrap_or(if pc == 5 {
+                    FltError::DivideByZero
+                } else {
+                    FltError::Underflow
+                });
+                return Err(flt_error(e, img.line_at(last_pc)));
             }
-            m.cpu.lr = first + n;
-            continue;
+            if let Some(svc) = Service::from_trap(pc) {
+                // ULR zapisane przez SSL: bity 9–23 = adres rozkazu SSL.
+                let ssl = m.mem[svc.entry() as usize] & 0x7FFF;
+                let first = ssl + 1;
+                let at_line = img.line_at(ssl);
+                let n = match svc.params() {
+                    Some(n) => n as u32,
+                    None => {
+                        // `Std`: 2 + liczba argumentów z opisu.
+                        let h = imm(m, first).map_err(|s| stop_error(s, at_line))?;
+                        2 + ((h >> 8) & 0xFF)
+                    }
+                };
+                match service(img, m, svc, first, input, out, at_line)? {
+                    Next::End(t) => return Ok(t),
+                    Next::Resume(skip) => m.cpu.lr = first + n + skip,
+                }
+                continue;
+            }
         }
+        last_pc = pc;
         match m.cpu.step(&mut m.mem) {
             Ok(()) => {}
             Err(Stop::Sto(x)) if x <= 399 => return Ok(Termination::Sto(x)),
@@ -281,23 +383,57 @@ fn imm(m: &Machine, at: u32) -> Result<u32, Stop> {
         .ok_or(Stop::Memory { addr: at })
 }
 
+/// Adres wartości z parametru adresowego.
+fn param_addr(m: &Machine, at: u32) -> Result<u32, Stop> {
+    let w = imm(m, at)?;
+    m.cpu.effective_address(&m.mem, w)
+}
+
 /// Wartość całkowita spod adresu z parametru adresowego.
 fn addr_value(m: &Machine, at: u32) -> Result<Int24, Stop> {
-    let w = imm(m, at)?;
-    let a = m.cpu.effective_address(&m.mem, w)?;
+    let a = param_addr(m, at)?;
     Ok(Int24::from_word(imm(m, a)?))
 }
 
-/// Wykonuje usługę; `Some` = program się kończy.
+/// Liczba ułamkowa (dwa słowa) spod adresu z parametru adresowego.
+fn addr_flt(m: &Machine, at: u32) -> Result<Flt48, Stop> {
+    let a = param_addr(m, at)?;
+    Ok(Flt48::from_words(imm(m, a)?, imm(m, a + 1)?))
+}
+
+fn put(m: &mut Machine, a: u32, w: u32) -> Result<(), Stop> {
+    match m.mem.get_mut(a as usize) {
+        Some(s) => {
+            *s = w & 0xFF_FFFF;
+            Ok(())
+        }
+        None => Err(Stop::Memory { addr: a }),
+    }
+}
+
+/// Zapis wartości pod adres z parametru adresowego: całkowita 1 słowo, ułamkowa 2 słowa.
+fn store_value(m: &mut Machine, at: u32, v: Value) -> Result<(), Stop> {
+    let a = param_addr(m, at)?;
+    match v {
+        Value::Int(i) => put(m, a, i.to_word()),
+        Value::Flt(f) => {
+            let (w1, w2) = f.to_words();
+            put(m, a, w1)?;
+            put(m, a + 1, w2)
+        }
+    }
+}
+
+/// Wykonuje usługę.
 fn service(
     img: &Image,
     m: &mut Machine,
     svc: Service,
     first: u32,
-    _input: &mut dyn Input,
+    input: &mut dyn Input,
     out: &mut dyn Output,
     line: u32,
-) -> Result<Option<Termination>, RunError> {
+) -> Result<Next, RunError> {
     let st = |s: Stop| stop_error(s, line);
     match svc {
         Service::DrukujInt => {
@@ -336,10 +472,10 @@ fn service(
                         .clone(),
                 )
             };
-            return Ok(Some(Termination::Stop(label)));
+            return Ok(Next::End(Termination::Stop(label)));
         }
-        Service::Koniec => return Ok(Some(Termination::Koniec)),
-        Service::KoniecTekstu => return Ok(Some(Termination::EndOfText)),
+        Service::Koniec => return Ok(Next::End(Termination::Koniec)),
+        Service::KoniecTekstu => return Ok(Next::End(Termination::EndOfText)),
         Service::Blad => {
             let i = imm(m, first).map_err(st)? as usize;
             let e = img
@@ -350,6 +486,90 @@ fn service(
             err.code = e.code;
             return Err(err);
         }
+        Service::Itof => {
+            let x = addr_value(m, first).map_err(st)?;
+            store_value(m, first + 1, Value::Flt(Flt48::from_int24(x))).map_err(st)?;
+        }
+        Service::Ftoi => {
+            let x = addr_flt(m, first).map_err(st)?;
+            let mut ovf = OverflowFlag::new();
+            let mut soft = Vec::new();
+            let mut env = Env {
+                mode: img.mode,
+                overflow: &mut ovf,
+                soft: &mut soft,
+            };
+            let Value::Int(i) = arith_convert(&mut env, true, Value::Flt(x)) else {
+                unreachable!("konwersja do całkowitej")
+            };
+            m.cpu.a = i.to_word();
+            m.cpu.n |= ovf.is_set();
+        }
+        Service::Fcmp => {
+            let a = addr_flt(m, first).map_err(st)?;
+            let b = addr_flt(m, first + 1).map_err(st)?;
+            return Ok(Next::Resume(match a.compare(b) {
+                Ordering::Less => 0,
+                Ordering::Greater => 1,
+                Ordering::Equal => 2,
+            }));
+        }
+        Service::DrukujFlt => {
+            let h = imm(m, first).map_err(st)?;
+            let n = (h & 0xFF) as usize;
+            let mut a = [0i32; 3];
+            for (k, slot) in a.iter_mut().enumerate().take(n) {
+                *slot = addr_value(m, first + 1 + k as u32).map_err(st)?.to_i32();
+            }
+            let x = if h & 0x100 != 0 {
+                Value::Int(addr_value(m, first + 4).map_err(st)?)
+            } else {
+                Value::Flt(addr_flt(m, first + 4).map_err(st)?)
+            };
+            out.put_str(&print_value_fn(x, &a[..n], line)?);
+        }
+        Service::Czytaj => {
+            let int = imm(m, first).map_err(st)? != 0;
+            let (v, soft) = read_number_value(input, line, int, false)?;
+            if let Some(code) = soft {
+                m.soft.push(SoftError { code, line });
+            }
+            store_value(m, first + 1, v).map_err(st)?;
+        }
+        Service::Std => {
+            let h = imm(m, first).map_err(st)?;
+            let (code, argc, mask) = (h & 0xFF, (h >> 8) & 0xFF, h >> 16);
+            let mut args: Vec<Value> = Vec::with_capacity(argc as usize);
+            for k in 0..argc {
+                let at = first + 2 + k;
+                args.push(if mask & (1 << k) != 0 {
+                    Value::Int(addr_value(m, at).map_err(st)?)
+                } else {
+                    Value::Flt(addr_flt(m, at).map_err(st)?)
+                });
+            }
+            let mut ovf = OverflowFlag::new();
+            let mut env = Env {
+                mode: img.mode,
+                overflow: &mut ovf,
+                soft: &mut m.soft,
+            };
+            let v = if code == STD_POW {
+                arith_binary(&mut env, BinOp::Pow, args[0], args[1], line)?
+            } else {
+                let name = STD_FUNCS
+                    .get(code as usize)
+                    .ok_or_else(|| run_error(line, format!("funkcja standardowa {code}")))?;
+                std_eval(&mut env, StdFnId::from_key(name), &args, line)?
+            };
+            m.cpu.n |= ovf.is_set();
+            store_value(m, first + 1, v).map_err(st)?;
+        }
     }
-    Ok(None)
+    Ok(Next::Resume(0))
+}
+
+/// Kod funkcji standardowej w usłudze [`Service::Std`].
+pub fn std_code(key: &str) -> Option<u32> {
+    STD_FUNCS.iter().position(|&k| k == key).map(|i| i as u32)
 }

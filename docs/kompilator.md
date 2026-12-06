@@ -1,6 +1,6 @@
 # Kompilator SAKO → ZAM-41: projekt (M9)
 
-Stan: etap K1 zrobiony (szkielet, podzbiór języka, harness różnicowy; §8), K2–K5 w projekcie. Skróty linków jak w [interpreter.md](interpreter.md): `06`, `08`, `13`, `ARCH` = [zam-41/architektura.md](zam-41/architektura.md), `ROZK` = [zam-41/rozkazy.md](zam-41/rozkazy.md), `PO` = [pytania-otwarte](sako/pytania-otwarte.md).
+Stan: etapy K1 (§8) i K2 (§9) zrobione, K3–K5 w projekcie. Skróty linków jak w [interpreter.md](interpreter.md): `06`, `08`, `13`, `ARCH` = [zam-41/architektura.md](zam-41/architektura.md), `ROZK` = [zam-41/rozkazy.md](zam-41/rozkazy.md), `PO` = [pytania-otwarte](sako/pytania-otwarte.md).
 
 ## 1. Cel
 
@@ -80,7 +80,7 @@ Zmienne proste mają w skompilowanym programie stałe adresy, więc wstawki SAS 
 | Etap | Zakres | Odbiór |
 |---|---|---|
 | K1 **[zrobiony, §8]** | szkielet: moduł `compile/`, generator do SAS-owej postaci symbolicznej, konsolidacja i obraz, usługi `RT_n`, `sako -k`, `--sas`; całkowite wyrażenia, przypisanie, `DRUKUJ` całkowite, `TEKST`, `LINIA`, `SPACJA`, `SKOCZ DO`, `GDY`, `STOP`, `KONIEC`; harness różnicowy | pierwsze programy korpusu zgodne |
-| K2 | ułamkowe, konwersje, funkcje standardowe (usługi), `POWTORZ` z gwiazdkami, `GDY BYL NADMIAR`, `GDY KLUCZ` | większość programów bez bloków i podprogramów |
+| K2 **[zrobiony, §9]** | ułamkowe, konwersje, funkcje standardowe (usługi), `POWTORZ` z gwiazdkami, `GDY BYL NADMIAR`, `GDY KLUCZ` | większość programów bez bloków i podprogramów |
 | K3 | bloki, `TABLICA`, `STRUKTURA`, `CZYTAJ`/`DRUKUJ` bloków, przypisanie wielokrotne | JL 2–8 |
 | K4 | podprogramy, funkcje, funkcje formalne, `PODSTAW`, wstawki SAS bez kopiowania | JL 9–11, SB |
 | K5 | rozdziały, bęben, taśmy, `CZYTAJ`, POST MORTEM, plik wykonywalny `-z -k` | cały korpus |
@@ -133,3 +133,52 @@ Pamięć programu zaczyna wyzerowana, więc zmienna bez wartości daje 0 jak w i
 **Harness różnicowy** (`crates/sako/tests/compile_diff.rs`): każdy przypadek `tests/from-books` (czytnik `sako-testfile`, dane z pliku), `examples/` i własne `crates/sako/tests/compile/*.sako` idzie przez interpreter i kompilator. Klasy: ZGODNE (ten sam wydruk i rodzaj zakończenia), RÓŻNE, NIEOBSŁUGIWANE (kompilator odmówił); POMINIĘTE to programy, których parser odrzuca albo interpreter nie wykonuje (bez wzorca). Test pada na RÓŻNYCH spoza listy `KNOWN_DIFF` (każdy wpis ma opis przyczyny), na wpisie, który już nie różni, i przy liczbie ZGODNYCH poniżej `MIN_AGREE`. Wynik: **ZGODNE 41, RÓŻNE 2 (oba PO 1.2: `g-calkowite #8` i własny `przepelnienie.sako`), NIEOBSŁUGIWANE 98, POMINIĘTE 22** (razem 163). Najczęstsze przyczyny odmów: `BLOK` (31), `DRUKUJ` z formatem ułamkowym (20), `CZYTAJ` (10), przypisanie do zmiennej ułamkowej (9), podprogramy (7), kilka rozdziałów (5). Korpus `from_books` bez zmian: PASS 127, FAIL 15, UNSUPPORTED 0, PARSE-ERROR 10.
 
 **Najpilniejsze dla K2:** ułamkowe zmienne i stałe (`DOZ`/`ODZ`/`MNZ`/`DZZ`, `/`), `DRUKUJ` z 2 i 3 parametrami (usługa z adresem liczby dwusłowowej), konwersje całkowita ↔ ułamkowa, `POWTORZ` z gwiazdkami, `GDY BYL NADMIAR` (N → wskaźnik), `CZYTAJ` zmiennych prostych (usługa z `Input`) i decyzja PO 1.2.
+
+## 9. Stan K2
+
+Kod: `compile/gen.rs` (generator), `rt.rs` (usługi), `asm.rs` (układ, stałe dwusłowowe). Działania, konwersje i funkcje standardowe liczy wspólny kod `interp/arith.rs` (`Env`, `binary`, `convert`, `std_eval`), którego używa też interpreter, więc wynik jest identyczny z konstrukcji.
+
+**Układ.** Zmienna całkowita ma 1 słowo, ułamkowa 2 (`UAM`/`PAM`). Miejsce robocze ma zawsze 2 słowa (`W + 2i`). Pula stałych ma pary słów dla stałych ułamkowych. `NIWELUJ NADMIARY` i `KLUCZE` z czołówki trafiają do `Image::mode`/`header_keys`; klucze domyślne to `RunConfig::keys` (bit n = klucz n).
+
+**Tłumaczenie.**
+- Ułamkowe: `DOZ`/`ODZ`/`MNZ`/`DZZ` natywnie, dwie stałe są liczone przy kompilacji (o ile bez błędu). `/` zawsze daje wynik ułamkowy [G 58]. Minus: `0 − x` (`ODZ`). Moduł: `MNL` zdejmuje znak z pierwszego słowa.
+- Wektory 4 i 5 przechwytuje gospodarz: LR = 4/5 po `DOZ`… daje błąd `ZN`/`ZP`/`ZZ` (przyczyna 77) z wierszem rozkazu; `NIWELUJ NADMIARY: TAK` to `Cpu::mode = Saturate` (maszyna nie skacze).
+- Konwersje: stała przy kompilacji, reszta usługami `Itof`/`Ftoi` (natywne `NOR`/`WBM` nie daje bitowo tych samych słów: `NOR` koryguje B o `45 − rob`, wykładnik liczby całkowitej wymaga `rob + 1`). `Ftoi` ustawia N przy nadmiarze.
+- Potęga: ułamkowa do stałej 1…3 przez `MNZ` (te same mnożenia co `pow_int`), reszta usługą `Std` (kod `STD_POW`).
+- `GDY`: całkowite `POB` (bez normalizacji, gdy jedna strona to stała ≠ 0), z zerem `SZA`/`SMA`; ułamkowe z zerem `SZA`/`SMA` na pierwszym słowie, inaczej usługa `Fcmp` (trójgałęziowa jak `POB`). `GDY BYL NADMIAR`: `PZN`. `GDY KLUCZ k`: `CKA; MNL maska; SZA` (numer musi być stały). `SKOCZ WEDLUG`: `PPB`/`PEB` (zakres), `SKO tab +` z B = numer, tablica `SKO`.
+- `POWTORZ` [05 §6, exec]: zdanie z gwiazdkami ma wejścia `S<i>` (przejście: wszystkie inicjalizacje), `J<i>`/etykieta (skok: tylko po etykiecie) i etykiety powrotu `P<p>` tuż za `i = j` pętli `p`. Test po ciele: całkowite `i = l` (`POB`), ułamkowe `|k/2| > |i − l|`; krok `i + k`, powrót `SKO P<p>`. Skok do wnętrza zasięgu z zewnątrz jest znany przy kompilacji i idzie na wywołanie błędu (jak interpreter).
+- Nieobsługiwane nadal: bloki, podprogramy, `SUM`/`ILN`, `CHR`/`BTM`, `GDY KLUCZ` z wyrażeniem, `CZYTAJ` bloków, rozdziały, taśmy, bęben.
+
+**Nowe usługi** (wejścia 112–123; parametr adresowy to słowo z adresem):
+
+| n | Adres | Usługa | Parametry | Wynik |
+|---|---|---|---|---|
+| 8 | 112 | `Itof` | adres całkowitej, adres wyniku (2 słowa) | zapis wyniku |
+| 9 | 114 | `Ftoi` | adres ułamkowej | A = zaokrąglona całkowita (`NEG_HALF`), N przy nadmiarze |
+| 10 | 116 | `Fcmp` | adres a, adres b; za nimi `SKO <`, `SKO >`, `SKO =` | powrót na jedno z trzech `SKO` |
+| 11 | 118 | `DrukujFlt` | opis (bity 0–7: liczba parametrów 2/3, bit 8: x całkowite), adresy a1 a2 a3 x | wydruk jak `print_value` interpretera |
+| 12 | 120 | `Czytaj` | 1 = całkowita / 0 = ułamkowa, adres zmiennej | zapis; błąd miękki `BC` jak interpreter |
+| 13 | 122 | `Std` | opis (bity 0–7 kod funkcji z `STD_FUNCS` albo `STD_POW`, 8–15 argc, 16–23 maska argumentów całkowitych), adres wyniku, argumenty | zapis wyniku; N przy nadmiarze, błędy miękkie w `Machine::soft` |
+
+**Przykład pętli** (`*) S=S+I / POWTORZ : I = 1(1)8000000`; `sako --sas`):
+
+```
+P3)     UMA S
+        DOA I
+        PZA S
+        UMB I                     /* test: i = limit */
+        POB K3
+        SKO PS1
+        SKO PS1
+        SKO S4
+PS1)    UMA I                     /* krok i + 1 */
+        DOA K2
+        PZA I
+        SKO P3
+```
+
+**Wynik harnessu:** ZGODNE 92, RÓŻNE 0, NIEOBSŁUGIWANE 60, POMINIĘTE 22. Najczęstsze odmowy: `BLOK` 32, podprogramy 7, kilka rozdziałów 5.
+
+**Czasy** (`--limit S:0`, release): `k1.sako` interpreter 0,65 s, `-k` 0,58 s (K1: 0,96 s); `b1` 0,39 s / 0,78 s; `b2` 0,18 s / 0,25 s; `b3` (bloki) nieobsługiwane. Zmiany jakości kodu: `ZAM` zamiast `PMM`+`UMA` w `×` i `DIV`, `ZBA` zamiast zapisu do pamięci przy normalizacji porównań, porównania z zerem bez odejmowania. `PZA` zeruje A, więc `PZA X` + `UMA X` nie da się zastąpić pominięciem ładowania.
+
+**Najpilniejsze dla K3:** bloki i `TABLICA` (32 odmowy), adresowanie `UMA baza +` z B, `CZYTAJ`/`DRUKUJ` bloków, przypisanie wielokrotne.

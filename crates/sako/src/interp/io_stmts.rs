@@ -5,29 +5,7 @@ use super::*;
 impl<'p> Interp<'p> {
     /// Wydruk jednej wartości wg liczby parametrów `DRUKUJ` [07 §2.1–2.5].
     pub(super) fn print_value(&self, x: Value, a: &[i32], line: u32) -> Result<String, RunError> {
-        let fmt_err = |e: PrintError| {
-            // Reakcji maszyny G nie podaje (07 §2.5): błąd użycia kończy program.
-            // PO 4.6
-            program_error(
-                line,
-                None,
-                format!("DRUKUJ: błędne parametry ({e:?}), 07 §2.5"),
-            )
-        };
-        match a {
-            [a1] => match x {
-                Value::Int(i) => Ok(fmt_int(i, Int24::from_i32(*a1).0)),
-                Value::Flt(_) => Err(program_error(
-                    line,
-                    None,
-                    "DRUKUJ (a1): wartość musi być całkowita, a jest ułamkowa",
-                )),
-            },
-            // Całkowite `b` sprowadzane do ułamkowego [07 §2.1, G 114].
-            [a1, a2] => format_fixed(x.to_flt(), *a1, *a2).map_err(fmt_err),
-            [a1, a2, a3] => format_float(x.to_flt(), *a1, *a2, *a3).map_err(fmt_err),
-            _ => unreachable!("parser: 1–3 parametry"),
-        }
+        print_value(x, a, line)
     }
 
     /// Liczba powtórzeń dla `SPACJA`/`LINIA`: wartość bezwzględna argumentu, domyślnie 1 [G 118, 120].
@@ -87,6 +65,34 @@ impl<'p> Interp<'p> {
     }
 }
 
+/// Wydruk jednej wartości wg liczby parametrów `DRUKUJ` [07 §2.1–2.5]; wspólny dla interpretera
+/// i usługi gospodarza kompilatora.
+pub(crate) fn print_value(x: Value, a: &[i32], line: u32) -> Result<String, RunError> {
+    let fmt_err = |e: PrintError| {
+        // Reakcji maszyny G nie podaje (07 §2.5): błąd użycia kończy program.
+        // PO 4.6
+        program_error(
+            line,
+            None,
+            format!("DRUKUJ: błędne parametry ({e:?}), 07 §2.5"),
+        )
+    };
+    match a {
+        [a1] => match x {
+            Value::Int(i) => Ok(fmt_int(i, Int24::from_i32(*a1).0)),
+            Value::Flt(_) => Err(program_error(
+                line,
+                None,
+                "DRUKUJ (a1): wartość musi być całkowita, a jest ułamkowa",
+            )),
+        },
+        // Całkowite `b` sprowadzane do ułamkowego [07 §2.1, G 114].
+        [a1, a2] => format_fixed(x.to_flt(), *a1, *a2).map_err(fmt_err),
+        [a1, a2, a3] => format_float(x.to_flt(), *a1, *a2, *a3).map_err(fmt_err),
+        _ => unreachable!("parser: 1–3 parametry"),
+    }
+}
+
 /// `TEKST`: pomijane znaki nieistotne z początku i końca wiersza, wewnątrz zostają [G 123].
 /// Klasa „nieistotne” wg tabeli KW6 (`kw6::class`), 07 §8.4; tabulator nie jest znakiem KW6.
 pub(super) fn trim_insignificant(s: &str) -> &str {
@@ -107,7 +113,7 @@ pub(super) fn put_lines_verbatim(out: &mut dyn Output, lines: &[RawLine]) {
 ///
 /// `BC` (błędna postać liczby) to błąd miękki jak `UW`: komunikat, wartość 0, program liczy
 /// dalej [07 §5, G 387, Dodatek H]. Wartość zastępcza w G „nieokreślona”; przyjmujemy 0.
-pub(super) fn read_number(
+pub(crate) fn read_number(
     input: &mut dyn Input,
     line: u32,
     int_target: bool,

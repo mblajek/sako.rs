@@ -1,0 +1,31 @@
+p:sako,program,zako;
+t:nadmiar.
+translacja
+rozdzial:0
+calkowite:a,b,c
+ gdy byl nadmiar:1,inaczej 2
+1) tekst:
+BLAD1
+2) a=8000000
+ b=a+a
+ gdy byl nadmiar:3,inaczej 4
+3) tekst:
+NADMIAR
+4) gdy byl nadmiar:5,inaczej 6
+5) tekst:
+BLAD2
+6) x=1.0e30
+ c=x
+ gdy byl nadmiar:7,inaczej 8
+7) tekst:
+ FTOI
+8) c=x+1
+ gdy byl nadmiar:9,inaczej 10
+9) tekst:
+ BLAD3
+10) c=ent(x)
+ gdy byl nadmiar:11,inaczej 12
+11) tekst:
+ ENT
+12) stop 1
+koniec:0

@@ -14,6 +14,8 @@ pub(crate) enum K1Op {
     Const(Int24),
     /// Literał całkowity za duży na słowo: wartość po zawinięciu, a przy użyciu nadmiar.
     ConstOvf(Int24),
+    /// Stała ułamkowa.
+    FConst(Flt48),
     /// Zmienna prosta (slot jednostki, czy zadeklarowana jako całkowita).
     Var {
         slot: u32,
@@ -21,9 +23,11 @@ pub(crate) enum K1Op {
     },
     Neg,
     Bin(BinOp),
-    /// `DIV(a,b)` i `MOD(a,b)` na dwóch argumentach.
-    Div,
-    Mod,
+    /// Funkcja standardowa (poza `CHR`/`BTM`) na `argc` argumentach.
+    Std {
+        f: StdFn,
+        argc: u32,
+    },
     Other(String),
 }
 
@@ -52,10 +56,33 @@ pub(crate) struct K1View {
     pub targets: Vec<K1Tgt>,
     /// Nazwy zmiennych prostych po slotach.
     pub var_names: Vec<String>,
+    /// Czy zmienna prosta (slot) jest całkowita.
+    pub var_int: Vec<bool>,
+    /// `NIWELUJ NADMIARY` i klucze z czołówki (`None` = brak zdania `KLUCZE`).
+    pub mode: OverflowMode,
+    pub header_keys: Option<u32>,
+    /// Zasięgi `POWTORZ` [05 §6.2]: inicjalizacje po zdaniu z gwiazdką `(POWTORZ, po_etykiecie)`
+    /// (kolejność: od zewnętrznego) i zasięgi
+    /// `(początek, POWTORZ)`, do których wnętrza należy zdanie.
+    pub inits: Vec<Vec<(usize, bool)>>,
+    pub loop_spans: Vec<Vec<(usize, usize)>>,
+    var_slots: HashMap<NameKey, u32>,
+    block_names: HashSet<NameKey>,
     labels: HashMap<NameKey, usize>,
 }
 
 impl K1View {
+    /// Slot zmiennej prostej o danej nazwie (`None` dla bloku albo nazwy bez zmiennej).
+    pub(crate) fn simple_var(&self, n: &Name) -> Option<(u32, bool)> {
+        let k = key4(n);
+        if self.block_names.contains(&k) {
+            return None;
+        }
+        self.var_slots
+            .get(&k)
+            .map(|&s| (s, self.var_int[s as usize]))
+    }
+
     /// Indeks zdania z etykietą (istnienie etykiet sprawdziła analiza).
     pub(crate) fn label(&self, id: NameKey) -> Option<usize> {
         self.labels.get(&id).copied()
@@ -65,9 +92,9 @@ impl K1View {
 fn k1_op(op: &Op) -> K1Op {
     match op {
         Op::Const(Value::Int(i)) => K1Op::Const(*i),
-        Op::Const(Value::Flt(_)) => K1Op::Other("stała ułamkowa".into()),
+        Op::Const(Value::Flt(f)) => K1Op::FConst(*f),
         Op::ConstOvf(Value::Int(i)) => K1Op::ConstOvf(*i),
-        Op::ConstOvf(Value::Flt(_)) => K1Op::Other("stała ułamkowa".into()),
+        Op::ConstOvf(Value::Flt(_)) => K1Op::Other("stała ułamkowa z nadmiarem".into()),
         Op::Var { slot, int } => K1Op::Var {
             slot: *slot,
             int: *int,
@@ -75,14 +102,10 @@ fn k1_op(op: &Op) -> K1Op {
         Op::Neg => K1Op::Neg,
         Op::Bin(b) => K1Op::Bin(*b),
         Op::Std {
-            f: StdFn::Div,
-            argc: 2,
-        } => K1Op::Div,
-        Op::Std {
-            f: StdFn::Mod,
-            argc: 2,
-        } => K1Op::Mod,
-        Op::Std { f, .. } => K1Op::Other(format!("funkcja {}", f.name())),
+            f: f @ (StdFn::Chr | StdFn::Btm | StdFn::Unsupported(_)),
+            ..
+        } => K1Op::Other(format!("funkcja {}", f.name())),
+        Op::Std { f, argc } => K1Op::Std { f: *f, argc: *argc },
         Op::Block0(_) | Op::Elem { .. } | Op::ElmBlock(_) | Op::AdrBlock(_) | Op::ElmOne => {
             K1Op::Other("blok (element, ELM, ADR)".into())
         }
@@ -122,6 +145,19 @@ impl Interp<'_> {
             targets: self.code.targets.iter().map(tgt).collect(),
             var_names: (0..syms.var_count() as u32)
                 .map(|s| syms.var_key(s).text())
+                .collect(),
+            var_int: (0..syms.var_count() as u32)
+                .map(|s| unit.proto.declared.contains(&syms.var_key(s)))
+                .collect(),
+            mode: self.mode,
+            header_keys: self.keys_from_header.then_some(self.keys),
+            inits: self.inits.clone(),
+            loop_spans: self.loop_spans.clone(),
+            var_slots: (0..syms.var_count() as u32)
+                .map(|s| (syms.var_key(s), s))
+                .collect(),
+            block_names: (0..unit.proto.blocks.len() as u32)
+                .map(|b| syms.block_key(b))
                 .collect(),
             labels: unit.proto.labels.clone(),
         }

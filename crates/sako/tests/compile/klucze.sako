@@ -1,0 +1,20 @@
+p:sako,program,zako;
+klucze:3,5
+t:klucze.
+translacja
+rozdzial:0
+calkowite:i
+ gdy klucz 3:1,inaczej 2
+1) tekst:
+K3
+2) gdy klucz 4:3,inaczej 4
+3) tekst:
+K4
+4) gdy klucz 5:5,inaczej 6
+5) tekst:
+K5
+6) gdy klucz 30:7,inaczej 8
+7) tekst:
+X
+8) stop 1
+koniec:0

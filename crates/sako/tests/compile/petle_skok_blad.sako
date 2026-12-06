@@ -1,0 +1,12 @@
+p:sako,program,zako;
+t:petle skok blad.
+translacja
+rozdzial:0
+calkowite:j,s
+ s=0
+ skocz do 7
+ *) s=s+100
+7) s=s+1
+ powtorz:j=1(1)3
+ stop 1
+koniec:0

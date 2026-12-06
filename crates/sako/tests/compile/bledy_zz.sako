@@ -1,0 +1,10 @@
+p:sako,program,zako;
+t:bledy.
+translacja
+rozdzial:0
+calkowite:i
+ x=2.5
+ i=0
+ y=x/i
+ stop 1
+koniec:0

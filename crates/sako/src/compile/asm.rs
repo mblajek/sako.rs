@@ -10,6 +10,7 @@
 use super::rt::{Service, RT_BASE, RT_COUNT, RT_STRIDE};
 use crate::hcode::HCode;
 use crate::interp::{ErrorKind, RunError};
+use crate::num::flt48::OverflowMode;
 use crate::zam41::opcodes::{self, Kind};
 use crate::zam41::ADDR_LIMIT;
 
@@ -102,8 +103,13 @@ pub struct Program {
     /// Nazwa i znacznik „zawsze drukuj” (etykiety ze źródła) po numerze etykiety.
     labels: Vec<(String, bool)>,
     consts: Vec<u32>,
+    /// Liczba miejsc roboczych; każde ma dwa słowa (liczba ułamkowa), `Sym::Work(i)` to `W + 2i`.
     work: u32,
-    vars: Vec<String>,
+    /// Zmienne proste: nazwa i liczba słów (1 całkowita, 2 ułamkowa).
+    vars: Vec<(String, u32)>,
+    /// `NIWELUJ NADMIARY` i klucze z czołówki (`None` = brak zdania `KLUCZE`).
+    pub mode: OverflowMode,
+    pub header_keys: Option<u32>,
     /// Teksty `TEKST` (indeks = parametr usługi `TEKST`).
     pub texts: Vec<String>,
     /// Etykiety `STOP` (parametr usługi `STOP` to indeks + 1, 0 = bez etykiety).
@@ -132,6 +138,8 @@ pub struct Image {
     pub texts: Vec<String>,
     pub stop_labels: Vec<String>,
     pub errors: Vec<RtError>,
+    pub mode: OverflowMode,
+    pub header_keys: Option<u32>,
     /// `(adres, wiersz źródła)` rosnąco po adresie.
     pub lines: Vec<(u32, u32)>,
     /// Zmienne proste: nazwa i adres.
@@ -220,10 +228,33 @@ impl Program {
         Sym::Const(i as u32)
     }
 
-    /// Zmienna prosta o danej nazwie; zwraca symbol (indeks = numer dodania).
+    /// Zmienna prosta całkowita (jedno słowo); zwraca symbol (indeks = numer dodania).
     pub fn add_var(&mut self, name: impl Into<String>) -> Sym {
-        self.vars.push(name.into());
+        self.add_var_words(name, 1)
+    }
+
+    /// Zmienna prosta o `words` słowach (2 = ułamkowa).
+    pub fn add_var_words(&mut self, name: impl Into<String>, words: u32) -> Sym {
+        self.vars.push((name.into(), words));
         Sym::Var((self.vars.len() - 1) as u32)
+    }
+
+    /// Stała dwusłowowa (liczba ułamkowa) w puli: dwa kolejne słowa, bez powtórzeń.
+    pub fn constant2(&mut self, w1: u32, w2: u32) -> Sym {
+        let (w1, w2) = (w1 & WORD, w2 & WORD);
+        let i = match self
+            .consts
+            .windows(2)
+            .position(|w| w[0] == w1 && w[1] == w2)
+        {
+            Some(i) => i,
+            None => {
+                self.consts.push(w1);
+                self.consts.push(w2);
+                self.consts.len() - 2
+            }
+        };
+        Sym::Const(i as u32)
     }
 
     /// Zapewnia co najmniej `n` miejsc roboczych.
@@ -238,7 +269,7 @@ impl Program {
 
     /// Wywołanie usługi: `SSL RT_n` i słowa parametrów (adres jako `SKO adres`, liczba wprost).
     pub fn call(&mut self, svc: Service, params: &[Param]) {
-        debug_assert_eq!(params.len(), svc.params());
+        debug_assert!(svc.params().is_none_or(|n| n == params.len()));
         self.ins("SSL", Sym::Rt(svc));
         for p in params {
             self.items.push(match *p {
@@ -264,13 +295,22 @@ impl Program {
     /// adresów, obszar SO (wejścia usług). Brak obszaru bloków w K1 (docs/kompilator.md §3).
     pub fn link(&self) -> Result<Image, RunError> {
         let code = self.words();
+        let var_words: u32 = self.vars.iter().map(|v| v.1).sum();
+        let work_words = 2 * self.work;
         let layout = Layout {
             code_base: CODE_BASE,
             const_base: CODE_BASE + code,
             work_base: CODE_BASE + code + self.consts.len() as u32,
-            var_base: CODE_BASE + code + self.consts.len() as u32 + self.work,
-            end: CODE_BASE + code + self.consts.len() as u32 + self.work + self.vars.len() as u32,
+            var_base: CODE_BASE + code + self.consts.len() as u32 + work_words,
+            end: CODE_BASE + code + self.consts.len() as u32 + work_words + var_words,
         };
+        // Adres pierwszego słowa każdej zmiennej.
+        let mut var_addr: Vec<u32> = Vec::with_capacity(self.vars.len());
+        let mut next = layout.var_base;
+        for v in &self.vars {
+            var_addr.push(next);
+            next += v.1;
+        }
         if layout.end as usize > ADDR_LIMIT {
             return Err(link_error(format!(
                 "obraz programu ({} słów) przekracza pamięć adresowalną ({ADDR_LIMIT} słów)",
@@ -296,9 +336,9 @@ impl Program {
                         self.labels[l as usize].0
                     ))
                 })?),
-                Sym::Var(i) => i64::from(layout.var_base + i),
+                Sym::Var(i) => i64::from(var_addr[i as usize]),
                 Sym::Const(i) => i64::from(layout.const_base + i),
-                Sym::Work(i) => i64::from(layout.work_base + i),
+                Sym::Work(i) => i64::from(layout.work_base + 2 * i),
                 Sym::Rt(s) => i64::from(s.entry()),
             };
             let v = base + i64::from(o.offset);
@@ -308,8 +348,9 @@ impl Program {
             Ok(v as u32)
         };
         let mut mem = vec![0u32; layout.end as usize];
-        // Obszar SO jak w interpreterze (`init_so_area`), ale bez pułapek zmiennoprzecinkowych
-        // SAKO: K1 nie ma działań ułamkowych, więc wektory 4/5 to goły SO (`STO 504/505`).
+        // Obszar SO jak w interpreterze (`init_so_area`). Wektory 4 i 5 (błąd zmiennoprzecinkowy,
+        // dzielenie przez zero) przechwytuje gospodarz (`rt`: LR = 4 albo 5 daje błąd `ZN`/`ZP`/`ZZ`
+        // jak w interpreterze); słowa `STO 504/505` zostają na wypadek wejścia bez gospodarza.
         let w = |name: &str, x: u32| opcodes::by_name(name).expect("rozkaz").word | x;
         mem[4] = w("STO", 504);
         mem[5] = w("STO", 505);
@@ -362,12 +403,14 @@ impl Program {
             texts: self.texts.clone(),
             stop_labels: self.stop_labels.clone(),
             errors: self.errors.clone(),
+            mode: self.mode,
+            header_keys: self.header_keys,
             lines,
             vars: self
                 .vars
                 .iter()
-                .enumerate()
-                .map(|(i, n)| (n.clone(), layout.var_base + i as u32))
+                .zip(&var_addr)
+                .map(|((n, _), &a)| (n.clone(), a))
                 .collect(),
             listing: self.listing(),
         })
@@ -377,10 +420,10 @@ impl Program {
         let base = match o.sym {
             Sym::Abs(a) => a.to_string(),
             Sym::Label(l) => self.labels[l as usize].0.clone(),
-            Sym::Var(i) => self.vars[i as usize].clone(),
+            Sym::Var(i) => self.vars[i as usize].0.clone(),
             Sym::Const(i) => format!("K{}", i + 1),
             Sym::Work(0) => "W".to_string(),
-            Sym::Work(i) => return plus_text("W", i64::from(i) + i64::from(o.offset)),
+            Sym::Work(i) => return plus_text("W", 2 * i64::from(i) + i64::from(o.offset)),
             Sym::Rt(s) => s.name().to_string(),
         };
         plus_text(&base, i64::from(o.offset))
@@ -404,7 +447,7 @@ impl Program {
                 }
             }
         }
-        let mut s = String::from("/* SAKO -> ZAM-41, kompilator K1: listing SAS */\n");
+        let mut s = String::from("/* SAKO -> ZAM-41, kompilator K2: listing SAS */\n");
         s.push_str("/* usługi gospodarza (SSL RT_n, potem słowa parametrów): */\n");
         for svc in Service::ALL {
             s.push_str(&format!(
@@ -481,7 +524,12 @@ impl Program {
         }
         // Etykiety bez słowa (na końcu kodu) wskazują początek puli stałych.
         let tail = |s: &mut String, name: String, text: String| {
-            s.push_str(&format!("{:<8}{text}\n", format!("{name})")));
+            let lab = if name.is_empty() {
+                String::new()
+            } else {
+                format!("{name})")
+            };
+            s.push_str(&format!("{lab:<8}{text}\n"));
         };
         for l in pending.drain(..) {
             s.push_str(&format!("{l})\n"));
@@ -494,12 +542,15 @@ impl Program {
         }
         if self.work > 0 {
             s.push_str("/* miejsca robocze */\n");
-            tail(&mut s, "W".into(), format!("REZE {}", self.work));
+            tail(&mut s, "W".into(), format!("REZE {}", 2 * self.work));
         }
         if !self.vars.is_empty() {
             s.push_str("/* zmienne proste */\n");
-            for v in &self.vars {
-                tail(&mut s, v.clone(), "0".into());
+            for (n, words) in &self.vars {
+                tail(&mut s, n.clone(), "0".into());
+                for _ in 1..*words {
+                    tail(&mut s, String::new(), "0".into());
+                }
             }
         }
         s

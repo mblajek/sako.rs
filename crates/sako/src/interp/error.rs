@@ -80,7 +80,7 @@ pub(super) fn unsupported(line: u32, what: impl Into<String>) -> RunError {
     }
 }
 
-pub(super) fn program_error(line: u32, code: Option<HCode>, msg: impl Into<String>) -> RunError {
+pub(crate) fn program_error(line: u32, code: Option<HCode>, msg: impl Into<String>) -> RunError {
     RunError {
         kind: ErrorKind::Program,
         code,
@@ -100,7 +100,7 @@ pub(super) fn translator_error(line: u32, code: u32, msg: impl fmt::Display) -> 
 }
 
 /// Błąd wykonania działania ułamkowego: `ZN`/`ZP`/`ZZ`, przyczyna zakończenia 77 [G 390, 10 §3.2].
-pub(super) fn flt_error(e: FltError, line: u32) -> RunError {
+pub(crate) fn flt_error(e: FltError, line: u32) -> RunError {
     let what = match e {
         FltError::Overflow { .. } => "nadmiar zmiennoprzecinkowy",
         FltError::Underflow => "niedomiar zmiennoprzecinkowy",

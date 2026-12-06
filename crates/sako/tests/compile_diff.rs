@@ -26,7 +26,7 @@ const KNOWN_DIFF: &[(&str, &str)] = &[
 ];
 
 /// Najmniejsza liczba ZGODNYCH (osiągnięty wynik; zmniejszenie oznacza regresję kompilatora).
-const MIN_AGREE: usize = 43;
+const MIN_AGREE: usize = 92;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Class {
@@ -181,7 +181,8 @@ fn all_cases() -> Vec<(String, String, String)> {
         cases.push((
             format!("tests/compile/{name}#1"),
             std::fs::read_to_string(&f).unwrap(),
-            String::new(),
+            // Dane dla `CZYTAJ`: plik `nazwa.dane` obok programu.
+            std::fs::read_to_string(f.with_extension("dane")).unwrap_or_default(),
         ));
     }
     cases
@@ -203,7 +204,7 @@ fn compiler_agrees_with_interpreter() {
             Class::Agree => agree_names.push(name.clone()),
             Class::Unsupported => {
                 let reason = msg
-                    .trim_start_matches("nieobsługiwane przez kompilator (K1): ")
+                    .trim_start_matches("nieobsługiwane przez kompilator (K2): ")
                     .to_string();
                 *unsupported_reasons.entry(reason).or_default() += 1;
             }

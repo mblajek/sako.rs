@@ -1,0 +1,58 @@
+p:sako,program,zako;
+t:porownania.
+translacja
+rozdzial:0
+calkowite:i,j
+ x=0.0
+ y=1.5
+ i=0
+ j=-3
+ gdy x=0:1,inaczej 2
+1) tekst:
+x=0
+ skocz do 3
+2) tekst:
+x<>0
+3) gdy y>0:4,inaczej 5
+4) tekst:
+ y>0
+5) gdy 0>y:6,inaczej 7
+6) tekst:
+ 0>y
+7) gdy y>x:8,inaczej 9
+8) tekst:
+ y>x
+9) gdy x>y:10,inaczej 11
+10) tekst:
+ x>y
+11) gdy i=j:12,inaczej 13
+12) tekst:
+ i=j
+13) gdy j>i:14,inaczej 15
+14) tekst:
+ j>i
+15) gdy i>j:16,inaczej 17
+16) tekst:
+ i>j
+17) gdy i=0.0:18,inaczej 19
+18) tekst:
+ i=0.
+19) gdy j>-3.5:20,inaczej 21
+20) tekst:
+ j>-3.5
+21) gdy 2>i:22,inaczej 23
+22) tekst:
+ 2>i
+23) gdy i=-0:24,inaczej 25
+24) tekst:
+ i=-0
+25) gdy y=1.5:26,inaczej 27
+26) tekst:
+ y=1.5
+27) i=3◊i
+ j=-j
+ gdy j=3:28,inaczej 29
+28) tekst:
+ j=3
+29) stop 1
+koniec:0

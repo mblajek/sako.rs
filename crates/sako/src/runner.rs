@@ -128,7 +128,7 @@ where
         }
     };
     if settings.compiled {
-        return run_compiled(&program, settings, input, out);
+        return run_compiled(&program, settings, &keys, input, out);
     }
     let mut interp = match Interp::new(&program) {
         Ok(i) => i,
@@ -210,6 +210,7 @@ pub fn compile_source(source: &str) -> Result<crate::compile::Image, RunFailure>
 fn run_compiled<'a, F>(
     program: &crate::ast::Program,
     settings: &RunSettings,
+    keys: &[u8],
     input: F,
     out: &mut dyn Output,
 ) -> RunOutcome
@@ -232,14 +233,15 @@ where
             .max_steps
             .unwrap_or(crate::compile::rt::DEFAULT_MAX_STEPS),
         abort: settings.abort.clone(),
+        keys: keys.iter().fold(0u32, |r, &k| r | (1 << k)),
     };
-    let res = crate::compile::run(&image, input.as_mut(), out, &cfg);
+    let (res, machine) = crate::compile::run_machine(&image, input.as_mut(), out, &cfg);
     RunOutcome {
         result: res.map_err(|error| RunFailure {
             phase: Phase::Execution,
             error,
         }),
-        soft_errors: Vec::new(),
+        soft_errors: machine.soft.clone(),
         console: String::new(),
         drum: None,
         release_errors: Vec::new(),

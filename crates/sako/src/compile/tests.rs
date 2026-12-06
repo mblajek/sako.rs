@@ -138,6 +138,7 @@ fn step_limit_counts_instructions() {
     let cfg = RunConfig {
         max_steps: 100,
         abort: None,
+        keys: 0,
     };
     let mut out = String::new();
     let e = run(&img, &mut StringInput::new(""), &mut out, &cfg).unwrap_err();
@@ -155,6 +156,7 @@ fn abort_check_stops_program() {
     let cfg = RunConfig {
         max_steps: u64::MAX,
         abort: Some(AbortCheck(std::rc::Rc::new(|| Some("czas".to_string())))),
+        keys: 0,
     };
     let mut out = String::new();
     let e = run(&img, &mut StringInput::new(""), &mut out, &cfg).unwrap_err();
@@ -197,13 +199,13 @@ fn layout_and_symbols() {
     assert_eq!(l.code_base, 856);
     assert_eq!(l.const_base, 859);
     assert_eq!(l.work_base, 860);
-    assert_eq!(l.var_base, 862);
-    assert_eq!(l.end, 864);
-    assert_eq!(img.var_addr("Y"), Some(863));
+    assert_eq!(l.var_base, 864);
+    assert_eq!(l.end, 866);
+    assert_eq!(img.var_addr("Y"), Some(865));
     let at = |i: u32| img.mem[(856 + i) as usize];
     assert_eq!(at(0), (37 << 15) | 859);
-    assert_eq!(at(1), (32 << 15) | 863);
-    assert_eq!(at(2), (32 << 15) | 863); // X + 1 = Y
+    assert_eq!(at(1), (32 << 15) | 865);
+    assert_eq!(at(2), (32 << 15) | 865); // X + 1 = Y
     assert_eq!(img.mem[859], 9);
     // SO: wejścia usług mają pułapkę STO 508.
     assert_eq!(img.mem[Service::Koniec.entry() as usize + 1] & 0x1FF, 508);
@@ -413,7 +415,7 @@ fn unsupported_msg(body: &str) -> String {
     assert_eq!(e.kind, ErrorKind::Unsupported, "{e}");
     assert!(
         e.message
-            .starts_with("nieobsługiwane przez kompilator (K1): "),
+            .starts_with("nieobsługiwane przez kompilator (K2): "),
         "{e}"
     );
     e.message
@@ -421,12 +423,8 @@ fn unsupported_msg(body: &str) -> String {
 
 #[test]
 fn unsupported_constructs_are_reported() {
-    assert!(unsupported_msg(" x=1.5\n stop 1\n").contains("ułamkow"));
-    assert!(unsupported_msg(" a=1/2\n stop 1\n").contains("dzielenie"));
-    assert!(unsupported_msg(" a=2◊3\n a=a◊2\n czytaj:a\n").contains("CZYTAJ"));
-    assert!(unsupported_msg(" drukuj(3,2):1\n stop 1\n").contains("DRUKUJ"));
-    assert!(unsupported_msg(" a=ent(sin(1))\n stop 1\n").contains("funkcja"));
-    assert!(unsupported_msg("*) a=1\n powtorz:i=0(1)3\n stop 1\n").contains("POWTORZ"));
+    assert!(unsupported_msg(" blok(5):e\n e(1)=2\n stop 1\n").contains("BLOK"));
+    assert!(unsupported_msg(" a=sum(i,3,i)\n stop 1\n").contains("SUM"));
 }
 
 #[test]
@@ -434,4 +432,51 @@ fn static_errors_come_from_the_interpreter_analysis() {
     let prog = parse_program(&wrap(" skocz do 9\n stop 1\n")).unwrap();
     let e = compile(&prog).unwrap_err();
     assert_eq!(e.kind, ErrorKind::Program);
+}
+
+/// K2: zmienne i stałe ułamkowe, konwersje i działania natywne dają słowa z interpretera.
+#[test]
+fn float_arithmetic_matches_interpreter() {
+    let src = wrap(" x=1.5\n y=x*2+0.25\n z=y/3\n i=7\n w=i/2\n j=2.5\n stop 1\n");
+    let prog = parse_program(&src).unwrap();
+    let img = compile(&prog).unwrap();
+    let (r, m, ..) = {
+        let mut out = String::new();
+        let (r, m) = run_machine(
+            &img,
+            &mut StringInput::new(""),
+            &mut out,
+            &RunConfig::default(),
+        );
+        (r, m, out)
+    };
+    assert!(r.is_ok());
+    let mut it = crate::interp::Interp::new(&prog).unwrap();
+    it.run(&mut StringInput::new(""), &mut String::new())
+        .unwrap();
+    for n in ["X", "Y", "Z", "W"] {
+        assert_eq!(m.flt_var(&img, n), it.flt_var(n), "{n}");
+    }
+    assert_eq!(m.int_var(&img, "J"), it.int_var("J"));
+    assert_eq!(m.int_var(&img, "I"), Some(7));
+}
+
+/// K2: pętla `POWTORZ` z gwiazdką ma etykietę powrotu i test przez `POB`.
+#[test]
+fn powtorz_listing_has_back_label() {
+    let src = wrap(" *) a=a+i\n powtorz:i=1(1)4\n stop 1\n");
+    let img = compile(&parse_program(&src).unwrap()).unwrap();
+    assert!(
+        img.listing.contains("POB") && img.listing.contains("P"),
+        "{}",
+        img.listing
+    );
+    let mut out = String::new();
+    let (_, m) = run_machine(
+        &img,
+        &mut StringInput::new(""),
+        &mut out,
+        &RunConfig::default(),
+    );
+    assert_eq!(m.int_var(&img, "A"), Some(10));
 }

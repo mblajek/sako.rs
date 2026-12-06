@@ -1,0 +1,44 @@
+p:sako,program,zako;
+t:ulamkowe.
+translacja
+rozdzial:0
+calkowite:i,j,k
+ x=1.5
+ y=x◊2+0.25
+ z=y/3
+ w=-z
+ i=7
+ j=i/2
+ k=x+i
+ drukuj(8,3):x,y,z,w,j
+ linia
+ drukuj(9,3,4):x,y,z,w
+ linia
+ drukuj(3,2):i
+ linia
+ i=2.5
+ j=-2.5
+ drukuj(3):i,j
+ linia
+ x=i
+ y=x*2
+ z=x*3+y*1
+ drukuj(8,3):x,y,z,2*x,x*3
+ linia
+ a=sin(0.5)
+ b=cos(i)
+ c=exp(1)
+ d=ln(x)
+ e=pwk(2)
+ drukuj(9,6):a,b,c,d,e
+ linia
+ i=ent(3.7)
+ j=abs(-4)
+ k=max(i,j,2)
+ b=min(1.5,i)
+ drukuj(3):i,j,k,mod(17,5),div(17,5),sgn(3,-1)
+ drukuj(6,2):b,abs(-1.5),max(1,2.5),sgn(2.5,-1)
+ linia
+ i=2.5◊4
+ stop 1
+koniec:0

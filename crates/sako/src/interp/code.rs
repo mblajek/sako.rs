@@ -12,7 +12,7 @@ use super::*;
 
 /// Funkcja standardowa rozpoznana przy kompilacji (zamiast porównań napisów) [04 §4.2].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StdFn {
+pub(crate) enum StdFn {
     Abs,
     Ent,
     Sin,
@@ -39,7 +39,7 @@ pub(super) enum StdFn {
 
 impl StdFn {
     /// Funkcja z klucza 3 znaków (`"SIN"`).
-    pub(super) fn from_key(key: &str) -> StdFn {
+    pub(crate) fn from_key(key: &str) -> StdFn {
         match key {
             "ABS" => StdFn::Abs,
             "ENT" => StdFn::Ent,
@@ -72,7 +72,7 @@ impl StdFn {
     }
 
     /// Nazwa (3 znaki) do komunikatów.
-    pub(super) fn name(self) -> String {
+    pub(crate) fn name(self) -> String {
         match self {
             StdFn::Abs => "ABS".into(),
             StdFn::Ent => "ENT".into(),
