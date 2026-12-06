@@ -63,6 +63,17 @@ Metadane to wiersze `klucz: wartość` zaraz pod tytułem, do pierwszego pustego
 
 Przy `porównanie: spacje-luźne` ciągi spacji liczą się jak jedna, a spacje na początku i końcu wiersza się pomija. Używa się tego dla wydruków odczytanych ze skośnych skanów, gdzie odstępy są przybliżone.
 
+### Wydruki maszynowe JL w harnessie
+
+Plik `## Wynik`, który zawiera wiersz `ZAM 41 - SO …`, to pełny wydruk maszyny (nagłówek systemu,
+wydruk programu, od pierwszego wiersza `====` przyczyna zakończenia, słownik etykiet i POST MORTEM).
+Harness (`crates/sako/tests/from_books.rs`) porównuje tylko wydruk programu: wiersze między
+`SUPERVISOR = …` a pierwszym `====`, bez wiersza tytułu (`TYTUL`) i bez bloku `OPIS ROZDZIALU`
+(`OPISZ PROGRAM`) do wiersza `WYMAGANY BEBEN`. Dodatkowa reguła luźna: puste wiersze pomija się
+po obu stronach (na brzegach i w środku, bo liczba wierszy `|` w transkrypcji nie odpowiada
+`LINIA n` programu), usuwa się znak `STRONA`, a litery porównuje się bez rozróżniania wielkości
+i ogonków (drukarka maszyny ma tylko wielkie litery KW6).
+
 ### Sekcje i przypadki
 
 - **Rodzaje sekcji:**

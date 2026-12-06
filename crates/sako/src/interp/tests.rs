@@ -133,8 +133,8 @@ fn negative_power_is_soft_error() {
 
 #[test]
 fn unsupported_is_not_program_error() {
-    // bęben i taśmy: następna porcja M4
-    for src in ["BLOK (1) : A\nPISZ NA BEBEN OD 0 : *A", "OTWORZ : 1,2"] {
+    // taśmy magnetyczne: M6 (bęben od M4b)
+    for src in ["ZNAJDZ 0 : DANE", "OTWORZ : 1,2"] {
         assert_eq!(err(src).kind, ErrorKind::Unsupported, "{src}");
     }
 }

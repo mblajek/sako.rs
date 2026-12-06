@@ -577,6 +577,22 @@ impl<'a> Cur<'a> {
         self.eat(Tok::Colon);
     }
 
+    /// Lista `CZYTAJ`-podobna: `a`, `*A`, `B(3)` rozdzielone przecinkami [G 129, 152].
+    fn read_items(&mut self) -> R<Vec<ReadItem>> {
+        let mut items = Vec::new();
+        loop {
+            if self.eat(Tok::Star) {
+                items.push(ReadItem::Block(self.expect_name("nazwa bloku po „*”")?));
+            } else {
+                items.push(ReadItem::Var(self.lvalue()?));
+            }
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        Ok(items)
+    }
+
     /// Etykieta lub `NASTEPNY` [G 42].
     fn target(&mut self) -> R<Target> {
         let Some(t) = self.peek() else {
@@ -1191,19 +1207,21 @@ fn parse_keyword(kw: Keyword, len: usize, rest: &[Token], eof: (u32, u32)) -> R<
             c.opt_colon();
             Stmt::Strona
         }
+        // `PISZ NA BEBEN OD a : lista`, `CZYTAJ Z BEBNA OD a : lista`: lista jak w `CZYTAJ`,
+        // pozycje to zmienne proste lub bloki z gwiazdką [G 152, 155, 09 §1.3–1.4].
+        Keyword::PiszNaBeben | Keyword::CzytajZBebna => {
+            let addr = c.expr()?;
+            c.opt_colon();
+            let items = c.read_items()?;
+            if kw == Keyword::PiszNaBeben {
+                Stmt::PiszNaBeben { addr, items }
+            } else {
+                Stmt::CzytajZBebna { addr, items }
+            }
+        }
         Keyword::Czytaj | Keyword::CzytajOktalnie => {
             c.opt_colon();
-            let mut items = Vec::new();
-            loop {
-                if c.eat(Tok::Star) {
-                    items.push(ReadItem::Block(c.expect_name("nazwa bloku po „*”")?));
-                } else {
-                    items.push(ReadItem::Var(c.lvalue()?));
-                }
-                if !c.eat(Tok::Comma) {
-                    break;
-                }
-            }
+            let items = c.read_items()?;
             if kw == Keyword::CzytajOktalnie {
                 Stmt::CzytajOktalnie(items)
             } else {
@@ -2166,9 +2184,18 @@ mod tests {
             stmt("GDY KLUCZ 7 : 1A, INACZEJ 2"),
             Stmt::GdyKlucz { .. }
         ));
+        // Bęben jest obsługiwany (M4b), taśmy dalej nie [09 §2].
+        assert!(matches!(
+            stmt("PISZ NA BEBEN OD 1 : A, *B"),
+            Stmt::PiszNaBeben { .. }
+        ));
+        assert!(matches!(
+            stmt("CZYTAJ Z BEBNA OD J*2 : *B,A"),
+            Stmt::CzytajZBebna { .. }
+        ));
         assert_eq!(
-            kind("PISZ NA BEBEN OD 1 : A"),
-            UnsupportedKind::Keyword(Keyword::PiszNaBeben)
+            kind("ZNAJDZ 0 : DANE"),
+            UnsupportedKind::Keyword(Keyword::Znajdz)
         );
         let Stmt::Unsupported { tokens, .. } = stmt("OTWORZ : 1,2") else {
             panic!()

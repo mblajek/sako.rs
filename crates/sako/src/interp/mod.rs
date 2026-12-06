@@ -10,7 +10,7 @@
 //! `PODSTAW`, `WROC`, rozdziały i `IDZ DO ROZDZIALU` [08].
 //!
 //! Rdzeń nie używa `std::io`: wejście i wyjście to traity [`Input`] i [`Output`].
-//! Wszystko, czego nie umie jeszcze (bęben, taśmy, translacja warunkowa…), kończy wykonanie błędem [`ErrorKind::Unsupported`], odróżnialnym od
+//! Wszystko, czego nie umie jeszcze (taśmy magnetyczne…), kończy wykonanie błędem [`ErrorKind::Unsupported`], odróżnialnym od
 //! błędu programu.
 
 mod format;
@@ -20,8 +20,13 @@ mod units;
 
 pub use format::fmt_int;
 pub use io::{Input, Output, StringInput};
+mod drum;
+mod system;
+pub use drum::{DEFAULT_DRUM_WORDS, DRUM_OUT_OF_RANGE_IS_ERROR};
 use memory::{parse_octal_value, plan_chapter, BlockDecl, UnitIn};
 pub use memory::{IL_IS_FATAL, MAX_POOL_WORDS, OUT_OF_POOL_IS_ERROR};
+pub use system::{cause_number, DEFAULT_ERROR_CAUSE, POST_MORTEM_BLOCK_LIMIT};
+use system::{header_conditional, header_programs, Conditional};
 use units::{fkey, split, Chapter, Ctx, Flow, Io, Unit, UnitSpan};
 pub use units::{MAX_CHAPTERS, RECURSION_IS_ERROR, STRICT_TYPES, UNSET_VALUE_IS_ERROR};
 
@@ -433,6 +438,14 @@ pub struct Interp<'p> {
     mem: Vec<u32>,
     /// Indeks wykonywanego zdania (wymiary `STRUKTURA` zależą od położenia w tekście).
     cur: usize,
+    /// Bęben: słowa 24-bitowe, trwa między rozdziałami i wykonaniami [09 §1].
+    drum: Vec<u32>,
+    /// `URUCHAMIANIE`: które zdania warunkowe są tłumaczone [10 §2.3].
+    conditional: Conditional,
+    /// Liczba wykonań programu (`PROGRAM` w `PROBLEM`) [10 §1.1].
+    programs: usize,
+    /// Tryb diagnostyczny: przyczyna zakończenia i POST MORTEM po wykonaniu [10 §3.4].
+    postmortem: bool,
 }
 
 impl<'p> Interp<'p> {
@@ -575,6 +588,10 @@ impl<'p> Interp<'p> {
             loop_start,
             mem: vec![0; mem_len],
             cur: 0,
+            drum: vec![0; DEFAULT_DRUM_WORDS],
+            conditional: header_conditional(prog)?,
+            programs: header_programs(prog),
+            postmortem: false,
         };
         it.check_all()?;
         Ok(it)
@@ -1001,6 +1018,10 @@ impl<'p> Interp<'p> {
     /// Błędy wykrywane przed uruchomieniem: etykiety i typy parametrów [G 111–112, 118–121].
     fn check_range(&self, start: usize, end: usize) -> Result<(), RunError> {
         for s in &self.prog.sentences[start..end] {
+            // Zdanie warunkowe nietłumaczone nie podlega kontroli [G 221, 10 §2.3].
+            if s.conditional && !self.conditional.allows(self.chapters[self.cur_ch].number) {
+                continue;
+            }
             let line = s.line;
             for e in stmt_exprs(&s.node) {
                 self.typecheck(e, line)?;
@@ -1105,6 +1126,22 @@ impl<'p> Interp<'p> {
                                     ),
                                 ));
                             }
+                        }
+                    }
+                }
+                Stmt::PiszNaBeben { addr, items } | Stmt::CzytajZBebna { addr, items } => {
+                    // Adres całkowity (`J/2` to błąd) [G 152, 154, 09 §1.3].
+                    self.need_int(addr, line, "adres bębnowy")?;
+                    for it in items {
+                        match it {
+                            ReadItem::Block(n) => self.need_block(n, line)?,
+                            ReadItem::Var(LValue::Elem { name, indices }) => {
+                                self.need_block(name, line)?;
+                                for i in indices {
+                                    self.need_int(i, line, "indeks")?;
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -1537,6 +1574,28 @@ impl<'p> Interp<'p> {
         input: &mut dyn Input,
         out: &mut dyn Output,
     ) -> Result<Termination, RunError> {
+        // `PROBLEM : SAKO, PROGRAM, PROGRAM` wykonuje program kilka razy, dane czytane kolejno
+        // [G 228, 10 §1.1]; przerwanie błędem kończy całość.
+        let mut res = self.run_once(input, out);
+        for _ in 1..self.programs {
+            if res.is_err() {
+                break;
+            }
+            self.reset_for_rerun();
+            res = self.run_once(input, out);
+        }
+        if self.postmortem {
+            self.print_postmortem(&res, out);
+        }
+        res
+    }
+
+    /// Jedno wykonanie programu od rozdziału startowego.
+    fn run_once(
+        &mut self,
+        input: &mut dyn Input,
+        out: &mut dyn Output,
+    ) -> Result<Termination, RunError> {
         let mut io = Io { input, out };
         let rn = |n: i64, line: u32| {
             // Błąd RN: nie istnieje rozdział o tym numerze; stop, przyczyna 2 [G 389, 10 §3.2].
@@ -1622,11 +1681,11 @@ impl<'p> Interp<'p> {
             let s = &prog.sentences[pc];
             let line = s.line;
             self.cur = pc;
-            if s.conditional {
-                return Err(unsupported(
-                    line,
-                    "translacja warunkowa (apostrof): nieobsługiwana",
-                ));
+            // Zdanie `'`/`?` bez `URUCHAMIANIE` nie istnieje w programie wynikowym [G 221, 239].
+            // PO 4.10: jego etykiety zostają w tablicy i skok na nie trafia w pusty krok.
+            if s.conditional && !self.conditional.allows(self.chapters[self.cur_ch].number) {
+                pc += 1;
+                continue;
             }
             // Inicjalizacje zasięgów `*)` zastępują zdania `i = j` [05 §6.3, G 93].
             if let Some(list) = self.inits.get(&pc) {
@@ -1790,6 +1849,12 @@ impl<'p> Interp<'p> {
                     io.out.put_str(&" ".repeat(n));
                 }
                 Stmt::Strona => io.out.put_str("\x0c"),
+                Stmt::PiszNaBeben { addr, items } => {
+                    self.exec_pisz_na_beben(io, addr, items, line)?
+                }
+                Stmt::CzytajZBebna { addr, items } => {
+                    self.exec_czytaj_z_bebna(io, addr, items, line)?
+                }
                 Stmt::Czytaj(items) => self.exec_czytaj(io, items, line, false)?,
                 Stmt::CzytajOktalnie(items) => self.exec_czytaj(io, items, line, true)?,
                 Stmt::DrukujOktalnie(items) => {
@@ -2079,6 +2144,17 @@ fn stmt_names(s: &Stmt, out: &mut HashSet<String>) {
                 }
             }
         }
+        Stmt::PiszNaBeben { addr, items } | Stmt::CzytajZBebna { addr, items } => {
+            expr(addr, out);
+            for it in items {
+                match it {
+                    ReadItem::Var(l) => lvalue(l, out),
+                    ReadItem::Block(n) => {
+                        out.insert(key4(n));
+                    }
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -2221,6 +2297,14 @@ fn stmt_exprs(s: &Stmt) -> Vec<&Expr> {
                 }
             }
         }
+        Stmt::PiszNaBeben { addr, items } | Stmt::CzytajZBebna { addr, items } => {
+            v.push(addr);
+            for it in items {
+                if let ReadItem::Var(l) = it {
+                    lvalue(l, &mut v);
+                }
+            }
+        }
         Stmt::Blok { dims, .. }
         | Stmt::Tablica { dims, .. }
         | Stmt::TablicaOktalna { dims, .. }
@@ -2247,6 +2331,9 @@ pub fn run_source(source: &str, data: &str) -> (String, Result<Termination, RunE
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_system;
 
 #[cfg(test)]
 mod tests_units;

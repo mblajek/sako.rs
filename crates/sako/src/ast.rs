@@ -421,6 +421,16 @@ pub enum Stmt {
         name: Name,
         data: Vec<RawLine>,
     },
+    /// `PISZ NA BEBEN OD a : lista` [G 152, 09 §1.3].
+    PiszNaBeben {
+        addr: Expr,
+        items: Vec<ReadItem>,
+    },
+    /// `CZYTAJ Z BEBNA OD a : lista` [G 155, 09 §1.4].
+    CzytajZBebna {
+        addr: Expr,
+        items: Vec<ReadItem>,
+    },
     /// `CZYTAJ OKTALNIE : lista` [G 136].
     CzytajOktalnie(Vec<ReadItem>),
     /// `DRUKUJ OKTALNIE : wyrażenia` [G 138].

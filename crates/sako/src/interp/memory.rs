@@ -536,6 +536,10 @@ impl Interp<'_> {
         Ok((b.base as i64).wrapping_add(pos.wrapping_mul(w)))
     }
 
+    pub(super) fn out_of_pool_error(&self, line: u32) -> Result<(), RunError> {
+        self.out_of_pool(line)
+    }
+
     fn out_of_pool(&self, line: u32) -> Result<(), RunError> {
         if OUT_OF_POOL_IS_ERROR {
             Err(program_error(
