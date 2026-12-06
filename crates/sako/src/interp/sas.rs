@@ -130,6 +130,36 @@ pub(super) struct SasPlan {
     surr: Surrogates,
 }
 
+/// Zatrzymanie procesora, które jest błędem programu: rozkaz nielegalny (512) i dostęp poza
+/// pamięć (511) [rozkazy §7.2].
+pub(super) fn stop_error(st: Stop, line: u32) -> RunError {
+    match st {
+        Stop::Illegal { addr, word } => {
+            let mut e = program_error(
+                line,
+                None,
+                format!(
+                    "nielegalny rozkaz we wstawce SAS (adres {addr}, słowo {word:08o}; przyczyna 512)"
+                ),
+            );
+            e.cause = Some(512);
+            e
+        }
+        Stop::Memory { addr } => {
+            let mut e = program_error(
+                line,
+                None,
+                format!(
+                    "dostęp poza pamięć programu (adres {addr}; nielegalny rozkaz, przyczyna 511)"
+                ),
+            );
+            e.cause = Some(DEFAULT_ERROR_CAUSE);
+            e
+        }
+        Stop::Sto(_) | Stop::Sdy { .. } => unreachable!("obsługiwane w pętli wstawki"),
+    }
+}
+
 fn sas_error(line: u32, e: asm::SasError) -> RunError {
     translator_error(if e.line == 0 { line } else { e.line }, e.code, e.message)
 }
@@ -282,6 +312,8 @@ pub(super) struct Assembled {
     /// Dla każdego rozdziału: (adres, słowa).
     pub images: Vec<Vec<(usize, Vec<u32>)>>,
     pub surr: Surrogates,
+    /// Adres znacznika makrorozkazu → makro.
+    pub macros: HashMap<usize, asm::Macro>,
 }
 
 /// Faza 2 (po przydziale bloków): asemblacja z adresami bloków i zmiennych [§3.7].
@@ -291,6 +323,7 @@ pub(super) fn assemble(
 ) -> Result<Assembled, RunError> {
     let mut inserts = HashMap::default();
     let mut images = vec![Vec::new(); layouts.len()];
+    let mut macros = HashMap::default();
     for p in plan.items {
         let mut addrs: HashMap<&str, u32> = HashMap::default();
         let mut slots = Vec::new();
@@ -319,6 +352,9 @@ pub(super) fn assemble(
             .assemble(p.base as u32, &|n| addrs.get(n).copied())
             .map_err(|e| sas_error(p.line, e))?;
         let len = words.len();
+        for (a, m) in p.insert.macro_sites(p.base as u32) {
+            macros.insert(a as usize, m);
+        }
         images[p.ch].push((p.base, words));
         inserts.insert(
             p.stmt,
@@ -334,6 +370,7 @@ pub(super) fn assemble(
         inserts,
         images,
         surr: plan.surr,
+        macros,
     })
 }
 
@@ -565,31 +602,22 @@ impl Interp<'_> {
                     e.cause = Some(x as u16);
                     return Err(e);
                 }
-                Err(Stop::Illegal { addr, word }) => {
-                    let mut e = program_error(
-                        line,
-                        None,
-                        format!(
-                            "nielegalny rozkaz we wstawce SAS (adres {addr}, słowo {word:08o}; przyczyna 512)"
-                        ),
-                    );
-                    e.cause = Some(512);
-                    return Err(e);
+                // Znacznik makrorozkazu wykonuje gospodarz; słowo zmienione (kod samomodyfikujący)
+                // to zwykły rozkaz nielegalny [§3.7, PO 10.9].
+                Err(Stop::Illegal { addr, word })
+                    if self
+                        .sas_macros
+                        .get(&(addr as usize))
+                        .is_some_and(|m| m.marker() == word) =>
+                {
+                    let m = self.sas_macros[&(addr as usize)];
+                    self.exec_macro(m, addr, line)?;
                 }
+                Err(st @ Stop::Illegal { .. }) => return Err(stop_error(st, line)),
                 Err(Stop::Sdy { param }) => {
                     return Err(unsupported(line, format!("SDY z parametrem {param}")))
                 }
-                Err(Stop::Memory { addr }) => {
-                    let mut e = program_error(
-                        line,
-                        None,
-                        format!(
-                            "dostęp poza pamięć programu (adres {addr}; nielegalny rozkaz, przyczyna 511)"
-                        ),
-                    );
-                    e.cause = Some(DEFAULT_ERROR_CAUSE);
-                    return Err(e);
-                }
+                Err(st @ Stop::Memory { .. }) => return Err(stop_error(st, line)),
             }
         }
     }

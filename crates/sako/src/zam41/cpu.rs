@@ -131,6 +131,13 @@ impl Cpu {
         }
     }
 
+    /// Adres efektywny słowa `w` (bity B i P, 15-bitowy adres; kod pomijany jako pojedynczy)
+    /// wg rys. 11 [ARCH §4], dla bieżącego B. Służy gospodarzowi do odczytu parametrów
+    /// makrorozkazów („adres lub adres adresu”, 13 §2.10, §4) tak samo jak rozkaz.
+    pub fn effective_address(&self, mem: &[u32], w: u32) -> Result<u32, Stop> {
+        self.eff_addr(mem, w, 0)
+    }
+
     /// Adres efektywny wg rys. 11 [ARCH §4, KO 68–70]. D = 0.
     fn eff_addr(&self, mem: &[u32], w: u32, code: u32) -> Result<u32, Stop> {
         // Podwójne b dla rozkazów dwuwyrazowych i zmiennoprzecinkowych.

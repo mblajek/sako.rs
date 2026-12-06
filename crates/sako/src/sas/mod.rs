@@ -6,7 +6,10 @@
 
 mod addr;
 mod lex;
+mod macros;
 mod number;
+
+pub use macros::Macro;
 
 use std::collections::{HashMap, HashSet};
 
@@ -61,9 +64,17 @@ const MAX_REZE: u32 = 1 << 15;
 
 #[derive(Clone, Debug)]
 enum Item {
-    Op { op: &'static Op, addr: Addr },
+    Op {
+        op: &'static Op,
+        addr: Addr,
+    },
     Words(Vec<u32>),
     Reserve(usize),
+    /// Makrorozkaz: znacznik i po jednym słowie na parametr (długość 1 + n).
+    Macro {
+        mac: Macro,
+        args: Vec<Addr>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -111,7 +122,12 @@ fn parse_instruction(s: &str, line: u32) -> Result<Option<(Item, usize)>, SasErr
         c0 if c0.is_ascii_alphabetic() => {
             let ident_len = c.iter().take_while(|ch| ch.is_ascii_alphanumeric()).count();
             if c.get(ident_len) == Some(&'(') {
-                return Err(macro_error(&c, ident_len, line));
+                let item = parse_macro(&c, ident_len, line)?;
+                let n = 1 + match &item {
+                    Item::Macro { args, .. } => args.len(),
+                    _ => 0,
+                };
+                return Ok(Some((item, n)));
             }
             if let Some(rest) = s.strip_prefix("REZE") {
                 return parse_reze(rest, line).map(Some);
@@ -160,12 +176,17 @@ fn parse_reze(rest: &str, line: u32) -> Result<(Item, usize), SasError> {
     Ok((Item::Reserve(n as usize), n as usize))
 }
 
-/// Makrorozkaz `n(a1,…,an)` [G 353–354]: sprawdza składnię argumentów (adresy), a potem
-/// zgłasza brak biblioteki M-SAS (48). Biblioteki makrorozwinięć nie ma w korpusie.
-fn macro_error(c: &[char], ident_len: usize, line: u32) -> SasError {
+/// Makrorozkaz `n(a1,…,an)` [G 353–354]: sprawdza składnię argumentów (adresy), potem nazwę
+/// i liczbę argumentów. Nazwy spoza siedmiu makr elementarnych: 48 (biblioteki M-SAS nie ma
+/// w korpusie). Za mało argumentów: 50, za dużo: 47 [wniosek, G 379–380]. PO 10.9.
+fn parse_macro(c: &[char], ident_len: usize, line: u32) -> Result<Item, SasError> {
     let name: String = c[..ident_len].iter().collect();
     if ident_len > 20 {
-        return SasError::new(16, line, format!("niepoprawna makrooperacja: {name}"));
+        return Err(SasError::new(
+            16,
+            line,
+            format!("niepoprawna makrooperacja: {name}"),
+        ));
     }
     let syntax = |m: &str| {
         SasError::new(
@@ -175,27 +196,70 @@ fn macro_error(c: &[char], ident_len: usize, line: u32) -> SasError {
         )
     };
     let Some(&')') = c.last() else {
-        return syntax("brak nawiasu zamykającego");
+        return Err(syntax("brak nawiasu zamykającego"));
     };
     let inner: String = c[ident_len + 1..c.len() - 1].iter().collect();
     if inner.is_empty() {
-        return syntax("pusta lista argumentów");
+        return Err(syntax("pusta lista argumentów"));
     }
+    let mut args = Vec::new();
     for arg in inner.split(',') {
         if arg.is_empty() || arg.contains(['(', ')']) {
-            return syntax("niepoprawna lista argumentów");
+            return Err(syntax("niepoprawna lista argumentów"));
         }
         match addr::parse(arg) {
-            Ok(_) => {}
-            Err((54, m)) => return SasError::new(54, line, m),
-            Err((_, m)) => return syntax(&format!("argument nie jest adresem ({m})")),
+            Ok(a) => args.push(a),
+            Err((54, m)) => return Err(SasError::new(54, line, m)),
+            Err((_, m)) => return Err(syntax(&format!("argument nie jest adresem ({m})"))),
         }
     }
-    SasError::new(
-        48,
-        line,
-        format!("brak makrooperacji {name} w bibliotece M-SAS"),
-    )
+    let Some(mac) = Macro::from_name(&name) else {
+        return Err(SasError::new(
+            48,
+            line,
+            format!("brak makrooperacji {name} w bibliotece M-SAS"),
+        ));
+    };
+    match args.len().cmp(&mac.arity()) {
+        std::cmp::Ordering::Less => {
+            return Err(SasError::new(
+                50,
+                line,
+                format!(
+                    "makrorozkaz {name}: za mało argumentów ({} z {})",
+                    args.len(),
+                    mac.arity()
+                ),
+            ))
+        }
+        std::cmp::Ordering::Greater => {
+            return Err(syntax(&format!(
+                "za dużo argumentów ({} z {})",
+                args.len(),
+                mac.arity()
+            )))
+        }
+        std::cmp::Ordering::Equal => {}
+    }
+    // `*` liczyłby się względem rozkazu w rozwinięciu, nie makrorozkazu [G 354].
+    if args.iter().any(|a| a.base == Base::Star) {
+        return Err(syntax("adres względny `*` w argumencie jest niedozwolony"));
+    }
+    for a in &args {
+        if let Some(v) = a.constant() {
+            if !(0..ADDR_LIMIT).contains(&v) {
+                return Err(SasError::new(
+                    13,
+                    line,
+                    format!(
+                        "adres argumentu {name} poza zakresem 0..{}: {v}",
+                        ADDR_LIMIT - 1
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(Item::Macro { mac, args })
 }
 
 /// Zakres wartości części adresowej rozkazu wg rodzaju [ARCH §3.1–3.2].
@@ -250,7 +314,12 @@ pub fn parse(lines: &[RawLine], sako_names: &HashSet<String>) -> Result<Insert, 
     // Każdy identyfikator w adresie to zmienna z listy albo etykieta.
     let mut vars: Vec<String> = Vec::new();
     for p in &items {
-        if let Item::Op { addr, .. } = &p.item {
+        let addrs: &[Addr] = match &p.item {
+            Item::Op { addr, .. } => std::slice::from_ref(addr),
+            Item::Macro { args, .. } => args,
+            _ => &[],
+        };
+        for addr in addrs {
             if let Base::Name(n) = &addr.base {
                 if labels.contains_key(n) {
                     continue;
@@ -302,6 +371,18 @@ fn define_label(
     Ok(())
 }
 
+/// Słowo rozkazu: część operacyjna | bity B i pośredniego | adres [G 351].
+fn addr_word(op: u32, v: i64, addr: &Addr) -> u32 {
+    let mut w = op | v as u32;
+    if addr.modify_b {
+        w |= BIT_B;
+    }
+    if addr.indirect {
+        w |= BIT_IND;
+    }
+    w
+}
+
 impl Insert {
     /// Długość wstawki w słowach (znana przed przydziałem pamięci).
     pub fn len(&self) -> usize {
@@ -322,6 +403,38 @@ impl Insert {
         self.labels.get(key).copied()
     }
 
+    /// Wartość adresu (bez modyfikacji B i pośredniości) dla instrukcji `p`.
+    fn resolve(
+        &self,
+        addr: &Addr,
+        p: &Placed,
+        base: u32,
+        var_addr: &dyn Fn(&str) -> Option<u32>,
+    ) -> Result<i64, SasError> {
+        let first = match &addr.base {
+            Base::None => 0,
+            Base::Star => i64::from(base) + p.offset as i64,
+            Base::Name(n) => match self.labels.get(n) {
+                Some(&o) => i64::from(base) + o as i64,
+                None => i64::from(var_addr(n).ok_or_else(|| {
+                    SasError::new(13, p.line, format!("brak adresu zmiennej {n}"))
+                })?),
+            },
+        };
+        Ok(first + addr.add)
+    }
+
+    /// Makrorozkazy wstawki dla adresu początku `base`: (adres znacznika, makro).
+    pub fn macro_sites(&self, base: u32) -> Vec<(u32, Macro)> {
+        self.items
+            .iter()
+            .filter_map(|p| match &p.item {
+                Item::Macro { mac, .. } => Some((base + p.offset as u32, *mac)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Słowa wstawki dla adresu początku `base`; `var_addr` daje adres zmiennej z listy
     /// (`None` = błąd 13). Słowo rozkazu = kod | bity B i pośredniego | adres [G 351].
     pub fn assemble(
@@ -335,26 +448,23 @@ impl Insert {
                 Item::Words(w) => out.extend_from_slice(w),
                 Item::Reserve(n) => out.resize(out.len() + n, 0),
                 Item::Op { op, addr } => {
-                    let first = match &addr.base {
-                        Base::None => 0,
-                        Base::Star => i64::from(base) + p.offset as i64,
-                        Base::Name(n) => match self.labels.get(n) {
-                            Some(&o) => i64::from(base) + o as i64,
-                            None => i64::from(var_addr(n).ok_or_else(|| {
-                                SasError::new(13, p.line, format!("brak adresu zmiennej {n}"))
-                            })?),
-                        },
-                    };
-                    let v = first + addr.add;
+                    let v = self.resolve(addr, p, base, var_addr)?;
                     check_range(op, v).map_err(|m| SasError::new(13, p.line, m))?;
-                    let mut w = op.word | v as u32;
-                    if addr.modify_b {
-                        w |= BIT_B;
+                    out.push(addr_word(op.word, v, addr));
+                }
+                Item::Macro { mac, args } => {
+                    out.push(mac.marker());
+                    for a in args {
+                        let v = self.resolve(a, p, base, var_addr)?;
+                        if !(0..ADDR_LIMIT).contains(&v) {
+                            return Err(SasError::new(
+                                13,
+                                p.line,
+                                format!("adres argumentu {} poza zakresem: {v}", mac.name()),
+                            ));
+                        }
+                        out.push(addr_word(0, v, a));
                     }
-                    if addr.indirect {
-                        w |= BIT_IND;
-                    }
-                    out.push(w);
                 }
             }
         }

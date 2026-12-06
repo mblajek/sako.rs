@@ -13,7 +13,8 @@ pub use decimal::{
     parse_flt_literal, DataError, DataNumber, LiteralError, PrintError,
 };
 pub use elem::{
-    acs, arc, asn, atg, cos, exp, ln, pow as pow_frac, pwk, pws, sin, tg, ElemError, ElemResult,
+    acs, arc, asn, atg, cos, ctg, exp, exp2, ln, pow as pow_frac, pwk, pws, root, sin, tg,
+    ElemError, ElemResult,
 };
 pub use flt48::{Flt48, FltError, FltResult, OverflowMode};
 pub use int24::{Int24, OverflowFlag};

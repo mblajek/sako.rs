@@ -450,3 +450,37 @@ fn mutated_lines_never_panic() {
     }
     assert!(ok > 50, "za mało poprawnych wstawek: {ok}");
 }
+
+// 13 §2.10, §4: makrorozkazy funkcji elementarnych (etap 3)
+#[test]
+fn elementary_macros_expand_to_marker_and_parameter_words() {
+    let ins = parse_with("SCT (A,B+,I*)\nART (A,B)", &["A", "B", "I"]).unwrap();
+    // 1 + 3 oraz 1 + 2 słowa (długość różna od oryginału, który nie jest znany)
+    assert_eq!(ins.len(), 7);
+    let w = ins
+        .assemble(100, &|n| Some(200 + (n.as_bytes()[0] - b'A') as u32))
+        .unwrap();
+    assert_eq!(w[0], Macro::Sct.marker());
+    assert_eq!(&w[1..4], [200, (1 << 22) | 201, (1 << 21) | 208]);
+    assert_eq!(w[4], Macro::Art.marker());
+    assert_eq!(ins.macro_sites(100), [(100, Macro::Sct), (104, Macro::Art)]);
+    // znacznik to OWW (rozkaz nielegalny dla procesora) z numerem makra
+    assert_eq!(Macro::Sct.marker() & !0xFF, op("OWW"));
+    assert_eq!(Macro::from_marker(Macro::Pwn.marker()), Some(Macro::Pwn));
+    assert_eq!(Macro::from_marker(op("OWW")), None);
+    // LNX ma Q przed WYNIK, ale to tylko kolejność parametrów: arność 3
+    assert_eq!(
+        parse_with("LNX (A,B,I)", &["A", "B", "I"]).unwrap().len(),
+        4
+    );
+}
+
+#[test]
+fn macro_argument_count_errors() {
+    assert_eq!(code("SCT (A,B)"), 50);
+    assert_eq!(code("PWN (A,B,I)"), 50);
+    assert_eq!(code("SCT (A,B,I,A)"), 47);
+    assert_eq!(code("ART (A,B,I)"), 47);
+    assert_eq!(code("SCT (A,*,I)"), 47);
+    assert_eq!(code("GAM (A,B)"), 48);
+}

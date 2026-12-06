@@ -752,6 +752,46 @@ pub fn pow(x: Flt48, y: Flt48) -> ElemResult {
     map_exp(exp_ext(p), x)
 }
 
+/// `CTG(X)` = `COS/SIN`; `SIN = 0` daje błąd `TG` z wartością 0 (jak `TG` przy `COS = 0`).
+/// Tylko dla makrorozkazu `SCT` z `K = 16` [13 §4, G 357]; język SAKO nie ma `CTG`. // PO 10.9
+pub fn ctg(x: Flt48) -> ElemResult {
+    let (s, c) = sin_cos(x);
+    if s.is_zero() {
+        return Err(ElemError::Tg);
+    }
+    finish(c.div(s))
+}
+
+/// `2^X`; błędy jak `EXP` (nadmiar `EX` z wartością = argument, niedomiar `ZP`).
+/// Tylko dla makrorozkazu `EXP` z `K = 4` [13 §4, G 358]. // PO 10.9
+pub fn exp2(x: Flt48) -> ElemResult {
+    map_exp(exp_ext(Ext::from_flt(x).mul(LN2)), x)
+}
+
+/// Pierwiastek `n`-tego stopnia z `X` (`n ≥ 1`) dla makrorozkazów `PKS`, `PWN` [13 §4, G 358].
+/// `n = 2` i `n = 3` to dokładnie `|X|` przez te same iteracje co `PWK` i `PWS`; dla `n ≥ 4`
+/// `exp(ln|X| / n)` w arytmetyce `Ext` i jedno zaokrąglenie. Nieparzyste `n` zachowuje znak
+/// `X`; parzyste `n` z ujemnej liczby daje błąd `LN` z wartością = argument (dziedzina, w
+/// makrorozkazie skok pod `Q`). `X = 0` daje 0. // PO 10.9
+pub fn root(x: Flt48, n: u32) -> ElemResult {
+    if x.is_zero() || n == 1 {
+        return Ok(x);
+    }
+    let a = Ext::from_flt(x);
+    if a.neg && n.is_multiple_of(2) {
+        return Err(ElemError::Ln { value: x });
+    }
+    let r = match n {
+        2 => a.abs().sqrt(),
+        3 => a.abs().cbrt(),
+        _ => match exp_ext(ln_ext(a.abs()).div(Ext::from_u64(u64::from(n)))) {
+            Ok(v) => v,
+            Err(_) => return Err(ElemError::Underflow),
+        },
+    };
+    finish(if a.neg { r.neg() } else { r })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

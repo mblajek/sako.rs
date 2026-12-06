@@ -779,3 +779,20 @@ fn random_words_never_panic() {
         mem[k] = next();
     }
 }
+
+#[test]
+fn effective_address_public_matches_instruction() {
+    // Publiczna funkcja dla parametrów makrorozkazów: B, pośrednie i ich złożenie [13 §2.10].
+    let mut t = T::new();
+    t.cpu.b = 10;
+    t.mem[400] = 500; // słowo pośrednie: adres 500
+    t.mem[401] = (1 << 22) | 600; // pośrednie z modyfikacją B → 610
+    assert_eq!(t.cpu.effective_address(&t.mem, 300), Ok(300));
+    assert_eq!(t.cpu.effective_address(&t.mem, (1 << 22) | 300), Ok(310));
+    assert_eq!(t.cpu.effective_address(&t.mem, (1 << 21) | 400), Ok(500));
+    assert_eq!(t.cpu.effective_address(&t.mem, (1 << 21) | 401), Ok(610));
+    // ten sam adres daje rozkaz UMA
+    t.mem[500] = 42;
+    t.ok(ins("UMA", 0, 1, 400));
+    assert_eq!(t.cpu.a, 42);
+}

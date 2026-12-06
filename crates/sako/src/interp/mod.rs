@@ -48,6 +48,7 @@ pub use tape::{
 };
 
 mod sas;
+mod sas_macros;
 pub use crate::hcode::{cause_number, DEFAULT_ERROR_CAUSE};
 use memory::{parse_octal_value, plan_chapter, BlockDecl, UnitIn};
 pub use memory::{IL_IS_FATAL, MAX_POOL_WORDS, OUT_OF_POOL_IS_ERROR};
@@ -237,6 +238,8 @@ pub struct Interp<'p> {
     sas_inserts: HashMap<usize, sas::PlacedInsert>,
     /// Adresy zastępcze funkcji w ramkach podprogramów (wstawki, etap 2).
     sas_surr: sas::Surrogates,
+    /// Adres znacznika makrorozkazu → makro (z asemblacji wstawek, interpreter.md §3.7 etap 3).
+    sas_macros: HashMap<usize, crate::sas::Macro>,
     /// Indeks wykonywanego zdania (wymiary `STRUKTURA` zależą od położenia w tekście).
     cur: usize,
     /// Bęben: słowa 24-bitowe, trwa między rozdziałami i wykonaniami [09 §1].
@@ -365,6 +368,7 @@ impl<'p> Interp<'p> {
             inserts,
             images,
             surr,
+            macros,
         } = sas::assemble(sas_plan, &layouts)?;
         let pool_top = pool_top + shift;
         let mut chapters = Vec::new();
@@ -491,6 +495,7 @@ impl<'p> Interp<'p> {
             cpu: Cpu::default(),
             sas_inserts: inserts,
             sas_surr: surr,
+            sas_macros: macros,
             cur: 0,
             drum: vec![0; DEFAULT_DRUM_WORDS],
             tapes: vec![Tape::default(); 8],
@@ -642,6 +647,8 @@ mod tests_tape;
 
 #[cfg(test)]
 mod tests_sas;
+#[cfg(test)]
+mod tests_sas_macros;
 
 #[cfg(test)]
 mod tests_units;
