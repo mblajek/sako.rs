@@ -176,6 +176,18 @@ pub fn parse_key_list(text: &str) -> Result<Vec<u8>, String> {
 /// Domyślny limit kroków (ochrona przed pętlą nieskończoną).
 pub const DEFAULT_MAX_STEPS: u64 = 50_000_000;
 
+/// Zewnętrzne przerwanie programu (limit czasu): wywołanie zwrotne gospodarza, sprawdzane co
+/// 2^16 kroków. Zwraca `Some(komunikat)`, gdy program ma się zakończyć przyczyną 513 [10 §3.4].
+/// Rdzeń nie mierzy czasu sam (`Instant` nie działa w `wasm32-unknown-unknown`).
+#[derive(Clone)]
+pub struct AbortCheck(pub Rc<dyn Fn() -> Option<String>>);
+
+impl std::fmt::Debug for AbortCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AbortCheck")
+    }
+}
+
 /// Klucz zmiennej lub bloku (4 znaki) jako liczba.
 fn key4(n: &Name) -> NameKey {
     n.key4()
@@ -211,6 +223,8 @@ pub struct Interp<'p> {
     /// Komunikaty dla konsoli operatora (osobno od wydruku programu).
     console_log: String,
     max_steps: u64,
+    /// Przerwanie z zewnątrz (limit czasu), sprawdzane co 2^16 kroków.
+    abort: Option<AbortCheck>,
     /// Rejestr kluczy: bit `n` = klucz `n` w stanie 1 [G 105].
     keys: u32,
     /// Czołówka miała `KLUCZE`: ma pierwszeństwo przed [`Interp::set_default_keys`] [10 §2.4].
@@ -484,6 +498,7 @@ impl<'p> Interp<'p> {
             soft_errors: Vec::new(),
             console_log: String::new(),
             max_steps: DEFAULT_MAX_STEPS,
+            abort: None,
             keys: header_keys.unwrap_or(0),
             keys_from_header: header_keys.is_some(),
             inits: inits_v,
@@ -518,6 +533,11 @@ impl<'p> Interp<'p> {
     /// Zmienia limit kroków.
     pub fn set_max_steps(&mut self, n: u64) {
         self.max_steps = n;
+    }
+
+    /// Ustawia wywołanie zwrotne przerwania (limit czasu mierzony przez gospodarza).
+    pub fn set_abort_check(&mut self, check: Option<AbortCheck>) {
+        self.abort = check;
     }
 
     /// Ustawia klucze domyślne (opcja CLI, plik konfiguracji); czołówka `KLUCZE` ma pierwszeństwo

@@ -136,6 +136,74 @@ fn step_limit_option_ini_and_bundle() {
 }
 
 #[test]
+fn limit_option_time_steps_ini_and_bundle() {
+    let d = dir("limit");
+    std::fs::write(d.join("loop.sako"), "1) SKOCZ DO 1\nKONIEC\n").unwrap();
+    let p = d.join("loop.sako");
+    // K: z przyrostkiem
+    let (_, err, code) = run(Command::new(SAKO).args(["--limit", "K:20k"]).arg(&p), b"");
+    assert_eq!(code, 1);
+    assert!(err.contains("limit 20000 kroków"), "{err}");
+    // czas: pętla nieskończona kończy się w rozsądnym czasie
+    let t = std::time::Instant::now();
+    let (_, err, code) = run(Command::new(SAKO).args(["--limit", "S:0.3"]).arg(&p), b"");
+    assert_eq!(code, 1);
+    assert!(err.contains("przekroczono limit czasu 0.3 s"), "{err}");
+    assert!(t.elapsed().as_secs_f64() < 10.0);
+    // dwa limity: pierwszy, który padnie, kończy
+    let (_, err, _) = run(
+        Command::new(SAKO)
+            .args(["--limit", "S:30", "--limit", "K:5k"])
+            .arg(&p),
+        b"",
+    );
+    assert!(err.contains("limit 5000 kroków"), "{err}");
+    // POST MORTEM: przyczyna 513 także dla czasu
+    let (out, _, _) = run(
+        Command::new(SAKO)
+            .args(["--limit", "S:0.2", "--postmortem"])
+            .arg(&p),
+        b"",
+    );
+    assert!(out.contains("513"), "{out}");
+    // `limit=` w ini (kilka wartości), opcja nadpisuje składnik
+    std::fs::write(d.join("m.ini"), "limit = S:30, K:20k\n").unwrap();
+    let m = d.join("m.ini");
+    let (_, err, _) = run(Command::new(SAKO).arg("-m").arg(&m).arg(&p), b"");
+    assert!(err.contains("limit 20000 kroków"), "{err}");
+    let (_, err, _) = run(
+        Command::new(SAKO)
+            .arg("-m")
+            .arg(&m)
+            .args(["--limit", "S:0.2,K:0"])
+            .arg(&p),
+        b"",
+    );
+    assert!(err.contains("limit czasu 0.2 s"), "{err}");
+    // -z: limit wbudowany i nadpisywany
+    let exe = d.join("loop");
+    let (_, err, code) = run(
+        Command::new(SAKO)
+            .arg("-z")
+            .arg(&exe)
+            .args(["--limit", "K:2k"])
+            .arg(&p),
+        b"",
+    );
+    assert_eq!(code, 0, "{err}");
+    let (_, err, _) = run(&mut Command::new(&exe), b"");
+    assert!(err.contains("limit 2000 kroków"), "{err}");
+    let (_, err, _) = run(Command::new(&exe).args(["--limit", "K:1M"]), b"");
+    assert!(err.contains("limit 1000000 kroków"), "{err}");
+    // błędy składni: kod 2 i jasny komunikat
+    for bad in ["20k", "X:1", "K:abc", "S:-1", "S:x"] {
+        let (_, err, code) = run(Command::new(SAKO).args(["--limit", bad]).arg(&p), b"");
+        assert_eq!(code, 2, "{bad}");
+        assert!(err.contains("zły limit"), "{err}");
+    }
+}
+
+#[test]
 fn drum_size_limit() {
     let d = dir("drum");
     std::fs::write(d.join("p.sako"), "KONIEC\n").unwrap();

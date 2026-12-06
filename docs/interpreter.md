@@ -302,7 +302,7 @@ sako -m zam.ini kod.sako
 | `-b`, `--beben N` | Bęben o pojemności N słów, tylko w pamięci. Znika po zakończeniu programu. Domyślnie 40k. |
 | `-b`, `--beben N:PLIK` | Bęben trwały, który przechowuje dane między uruchomieniami. Na starcie wczytuje zawartość pliku, na końcu ją zapisuje. Plik krótszy niż N jest dopełniany zerami. Z dłuższego widać tylko pierwsze N słów, a reszta pliku zostaje nietknięta. |
 | `--czekaj S` | Czekanie najwyżej S sekund (liczba, może być ułamkowa) na plik zajęty przez inny proces (pętla `try_lock` co ok. 50 ms); `0` = bez czekania; bez opcji czekanie bez limitu. Przekroczenie przy starcie: „plik zajęty: PLIK”, kod 2; przy `ZMIEN`: błąd wykonania (kod 1). Wbudowywane w plik z `-z` jako domyślne. |
-| `--kroki N` | Limit kroków programu (`DEFAULT_MAX_STEPS` = 50 mln; `0` = bez limitu), także `kroki=` w `sako.ini` i wbudowywany w plik z `-z`. Przekroczenie: błąd wykonania (kod 1), w POST MORTEM przyczyna 513 [10 §3.3]. |
+| `--limit S:N` / `--limit K:N` | Limit czasu (sekundy, także ułamek: `S:0.5`) albo kroków (`K:20k`; przyrostki `k` = ×1000, `M` = ×10⁶); opcję można podać dwa razy, kończy limit, który padnie pierwszy; `0` = bez tego limitu. Domyślnie `S:60` i bez limitu kroków. Także `limit=` w `sako.ini` (kilka wartości po przecinku, np. `S:2,K:20k`) i wbudowywany w plik z `-z`. Przekroczenie: błąd wykonania (kod 1, „przekroczono limit czasu 2 s” / „limit N kroków”), w POST MORTEM przyczyna 513 „wyczerpany czas” [10 §3.3–3.4, G 287]. Ukryty alias zgodności: `--kroki N` = `--limit K:N` (też klucz `kroki=`). Czas mierzy gospodarz (CLI), nie rdzeń: `RunSettings.abort` (`AbortCheck`) to wywołanie zwrotne sprawdzane w `count_step` co 2^16 kroków, bo `Instant` nie działa w `wasm32-unknown-unknown`; WASM go nie ustawia i zostaje przy limicie kroków z pola UI. |
 | `--postmortem` | Włącza POST MORTEM po zakończeniu programu (§5.2). |
 | `-t`, `--tasma S[:N]:PLIK` | Stacja taśmowa S (`A`–`H` = stacje 0–7 albo cyfra 0–7) z kompletem szpul w plikach (§3.6); opcję można powtarzać. `N` (0–99) jest największym numerem szpuli, w analogii do `BLOK(N)` (elementy 0…N): szpule 0…N, czyli N+1 plików. Nazwa pliku szpuli `i` = `PLIK` z `i` przed ostatnim rozszerzeniem (`plik_a.xxx` → `plik_a.2.xxx`; bez rozszerzenia `plik.2`; kropka w katalogu ani początkowa kropka nazwy nie jest rozszerzeniem). `-t A:0:PLIK` = jedna szpula w `PLIK.0`. Na starcie wczytuje istniejące pliki (brak lub pusty plik = pusta szpula) i zakłada szpulę 0; zakłada szpulę 0 (blokady dynamiczne, niżej). `ZMIEN` przełącza cyklicznie 0 → 1 → … → N → 0 (dla jednej szpuli zakłada ją ponownie). `-t S:PLIK` bez liczby = jedna szpula w pliku `PLIK` bez numeru. Złe `N` (spoza 0–99, nie liczba) = błąd wywołania (kod 2). |
 | `-m`, `--maszyna PLIK` | Plik konfiguracji maszyny (INI). Domyślnie `sako.ini` w bieżącym katalogu, jeśli istnieje. |
@@ -314,7 +314,7 @@ Plik konfiguracji opisuje „maszynę i pulpit operatora”, czyli to, co w oryg
 beben = 40k            ; albo 40k:beben.bin
 klucze = 1,5,7         ; klucze pulpitu dla GDY KLUCZ
 czekaj = 5             ; jak --czekaj (sekundy)
-kroki = 200000000      ; jak --kroki (0 = bez limitu)
+limit = S:2,K:20k      ; jak --limit (czas i/lub kroki; stary klucz kroki= też działa)
 postmortem = tak       ; jak --postmortem
 ```
 
@@ -581,16 +581,16 @@ Zależności w rdzeniu: `num` ← `lexer`/`parser` ← `interp`. Moduł `num` ni
 **Stan: zrobione (M6, część „plik wykonywalny”).** Wybrany wariant: dołączony ładunek (trailer), jak w QuickJS i `deno compile`. Binarka `sako` zawiera cały interpreter; `sako -z PLIK` kopiuje ją i dopisuje na końcu program z ustawieniami.
 
 ```
-sako -z PLIK [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--kroki N] [--postmortem] kod.sako
+sako -z PLIK [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--limit S:N|K:N] [--postmortem] kod.sako
 ```
 
 Nazwa opcji opisuje wynik (plik wykonywalny), nie mechanizm. Zarezerwowane, niezaimplementowane: `-k`, `--kompiluj`. Ten sam interfejs, ale w środku emulator ZAM-41 ze skompilowanym kodem maszynowym zamiast interpretera (M9). Osobnego podpolecenia nie ma, więc program o nazwie `bundle` nie wymaga `./bundle`.
 
 - `-z PLIK` zamiast uruchamiać program buduje plik. Pozostałe opcje jak w §4.5; program jest sprawdzany parserem już przy tworzeniu. Plik wynikowy dostaje prawa 0755 na Uniksie.
-- **Wbudowane ustawienia domyślne** (po scaleniu `sako.ini`/`-m` z opcjami, opcje wygrywają): program (tekst); dane z `-d` (**zawartość** pliku); `klucze` (tekst); `postmortem`; `kroki`; bęben (**tekst `N[:PLIK]`**, czyli rozmiar i ścieżka, nie zawartość pliku bębna); taśmy (**lista `S:N:PLIK` albo `S:PLIK`** z `-t` i `tasma_a`…`tasma_h`: ścieżki i liczba szpul kompletu, nie zawartość). Pliki bębna i taśm są czytane i zapisywane przy każdym uruchomieniu, jak w zwykłym `sako`, a ścieżki względne liczą się od bieżącego katalogu.
+- **Wbudowane ustawienia domyślne** (po scaleniu `sako.ini`/`-m` z opcjami, opcje wygrywają): program (tekst); dane z `-d` (**zawartość** pliku); `klucze` (tekst); `postmortem`; `limit` (tekst w składni `--limit`, np. `S:2,K:20k`; stary tekst liczbowy czytany jako kroki); bęben (**tekst `N[:PLIK]`**, czyli rozmiar i ścieżka, nie zawartość pliku bębna); taśmy (**lista `S:N:PLIK` albo `S:PLIK`** z `-t` i `tasma_a`…`tasma_h`: ścieżki i liczba szpul kompletu, nie zawartość). Pliki bębna i taśm są czytane i zapisywane przy każdym uruchomieniu, jak w zwykłym `sako`, a ścieżki względne liczą się od bieżącego katalogu.
 - Plik czyta przy starcie swoją stopkę (`current_exe`, odczyt z końca). Jeśli ma znacznik, wykonuje osadzony program; jeśli nie, działa jak zwykłe `sako`. Uszkodzony ładunek (zła suma, długość, wersja) kończy się błędem, kod wyjścia 2.
 - Ładunek jest doklejany do **czystej** binarki: gdy `-z` uruchomiono z pliku, który ma już ładunek, kopiowana jest tylko część przed nim, więc ładunki się nie dublują.
-- Argumenty pliku z ładunkiem nadpisują wbudowane wartości: `-d PLIK` (dane zamiast osadzonych), `-b N[:PLIK]` (bęben), `-t S[:N]:PLIK` (komplet tej stacji zastępuje wbudowany, inne zostają), `--kroki N`, `--postmortem` (włącza); inne argumenty są błędem (w tym `-m`: konfiguracja jest wbudowana przy tworzeniu). Kolejność źródeł danych: `DANE` w programie, `-d`, dane osadzone, stdin.
+- Argumenty pliku z ładunkiem nadpisują wbudowane wartości: `-d PLIK` (dane zamiast osadzonych), `-b N[:PLIK]` (bęben), `-t S[:N]:PLIK` (komplet tej stacji zastępuje wbudowany, inne zostają), `--limit S:N|K:N` (też `--kroki N`), `--postmortem` (włącza); inne argumenty są błędem (w tym `-m`: konfiguracja jest wbudowana przy tworzeniu). Kolejność źródeł danych: `DANE` w programie, `-d`, dane osadzone, stdin.
 
 Format (little-endian; kod w `crates/sako-cli/src/bundle.rs`): `[binarka][ładunek][stopka 24 B]`.
 Stopka: `długość ładunku u64 | CRC32 ładunku u32 | wersja u32 (=1) | "SAKOEXE1"`.

@@ -3,7 +3,7 @@
 //! po stronie wywołującego, który podaje dane bębna i magazyn szpul, a stan bębna dostaje z powrotem.
 
 use crate::interp::{
-    parse_key_list, Input, Interp, Output, ReelStore, RunError, SoftError, StringInput,
+    parse_key_list, AbortCheck, Input, Interp, Output, ReelStore, RunError, SoftError, StringInput,
     Termination, KEY_LIST_ERROR, MAX_DRUM_WORDS,
 };
 use crate::parser::parse_program;
@@ -13,6 +13,8 @@ use crate::parser::parse_program;
 pub struct RunSettings {
     /// Limit kroków; `None` = domyślny interpretera, `Some(u64::MAX)` = praktycznie bez limitu.
     pub max_steps: Option<u64>,
+    /// Limit czasu: wywołanie zwrotne gospodarza (rdzeń nie mierzy czasu), patrz [`AbortCheck`].
+    pub abort: Option<AbortCheck>,
     /// Pojemność bębna w słowach; `None` = domyślna.
     pub drum_words: Option<usize>,
     /// Początkowa zawartość bębna (np. z pliku); gdy podana, wynik zwraca końcowy stan bębna.
@@ -134,6 +136,7 @@ where
     if let Some(n) = settings.max_steps {
         interp.set_max_steps(n);
     }
+    interp.set_abort_check(settings.abort.clone());
     if let Some(w) = settings.drum_words {
         if w > MAX_DRUM_WORDS {
             return failed(call_error(format!(

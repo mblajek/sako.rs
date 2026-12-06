@@ -85,6 +85,21 @@ impl<'p> Interp<'p> {
                 message: format!("przekroczono limit {} kroków", self.max_steps),
             });
         }
+        // Limit czasu: gospodarz sprawdzany rzadko, koszt pomijalny.
+        if self.steps & 0xFFFF == 0 {
+            if let Some(check) = &self.abort {
+                if let Some(message) = (check.0)() {
+                    return Err(RunError {
+                        kind: ErrorKind::StepLimit,
+                        code: None,
+                        translator_code: None,
+                        cause: None,
+                        line,
+                        message,
+                    });
+                }
+            }
+        }
         Ok(())
     }
 
