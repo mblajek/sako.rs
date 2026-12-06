@@ -76,6 +76,20 @@ const SGN_ZERO_GIVES_ZERO: bool = false;
 // PO 3.1 — decyzja: jak `STOP` z przyczyną zakończenia; zmiana na `true` robi z tego błąd.
 pub const KONIEC_WITHOUT_STOP_IS_ERROR: bool = false;
 
+/// Skok z zewnątrz na zdanie wewnątrz zasięgu `POWTORZ` (za zdaniem wskaźnika `*)`) omija
+/// `i = j`, więc zmienna sterująca nie ma wartości początkowej; G nazywa to „niedozwolonym”
+/// [G 94 wniosek 4, G 98, 05 §6.2], ale nie podaje błędu translacji: `false` = bez kontroli.
+// PO: brak numeru; przyjęto błąd wykonania.
+pub const JUMP_INTO_LOOP_IS_ERROR: bool = true;
+
+/// `CALKOWITE` po użyciu nazwy: G 65 mówi o „błędzie programisty” i o dwóch różnych wielkościach
+/// (całkowita bez wartości, ułamkowa z wartością), a nie o błędzie translacji [G 65, 06 §2.3].
+/// Typ zmiennej wynika w interpreterze statycznie z nazwy (`declared`), więc modelowanie dwóch
+/// zmiennych o jednym kluczu nie jest możliwe bez rozdzielenia tablicy symboli: `true` = odrzucamy
+/// program (polityka ostrzegawcza), `false` nie jest zaimplementowane.
+// PO: brak numeru; zob. docs/interpreter.md §6.2.
+pub const DECLARE_AFTER_USE_IS_ERROR: bool = true;
+
 /// Liczba kluczy rejestru kluczy ZAM-41: 0..=23 [G 105, 05 §8].
 pub const KEY_COUNT: u8 = 24;
 
@@ -299,7 +313,7 @@ fn analyze_unit(
             Stmt::Calkowite(items) => {
                 for it in items {
                     let (DeclItem::Var(n) | DeclItem::Block(n) | DeclItem::Func(n)) = it;
-                    if used.contains(&key4(n)) {
+                    if DECLARE_AFTER_USE_IS_ERROR && used.contains(&key4(n)) {
                         return Err(program_error(
                             s.line,
                             None,
@@ -385,6 +399,15 @@ fn analyze_unit(
     Ok(UnitStatic { declared, labels })
 }
 
+/// Rozkład `SUM`/`ILN` w RPN: `N` w `[n, w)`, `W` w `[w, call)`, `call` = indeks wywołania.
+#[derive(Clone, Copy)]
+struct SumPlan {
+    n: usize,
+    w: usize,
+    call: usize,
+    product: bool,
+}
+
 /// Jak sterowanie wchodzi na zdanie: decyduje, które inicjalizacje zasięgów `POWTORZ` się wykonują.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Entry {
@@ -436,6 +459,8 @@ pub struct Interp<'p> {
     loop_start: HashMap<usize, usize>,
     /// Płaska pamięć bloków w słowach 24-bitowych [06 §10.1].
     mem: Vec<u32>,
+    /// Wierzchołek pola bloków programu głównego; bloki główne leżą poniżej [06 §6.3].
+    pool_top: usize,
     /// Indeks wykonywanego zdania (wymiary `STRUKTURA` zależą od położenia w tekście).
     cur: usize,
     /// Bęben: słowa 24-bitowe, trwa między rozdziałami i wykonaniami [09 §1].
@@ -587,6 +612,7 @@ impl<'p> Interp<'p> {
             inits,
             loop_start,
             mem: vec![0; mem_len],
+            pool_top,
             cur: 0,
             drum: vec![0; DEFAULT_DRUM_WORDS],
             conditional: header_conditional(prog)?,
@@ -1292,7 +1318,18 @@ impl<'p> Interp<'p> {
         st: &mut Vec<Value>,
         line: u32,
     ) -> Result<(), RunError> {
+        let sums = self.find_sums(items);
+        let mut skip_to = 0;
         for (pi, it) in items.iter().enumerate() {
+            if pi < skip_to {
+                continue;
+            }
+            if let Some(&sp) = sums.get(&pi) {
+                let v = self.eval_sum(io, items, sp, line)?;
+                st.push(v);
+                skip_to = sp.call + 1;
+                continue;
+            }
             match it {
                 Item::Num(n) => {
                     if n.kind == NumKind::Int {
@@ -1375,6 +1412,113 @@ impl<'p> Interp<'p> {
             }
         }
         Ok(())
+    }
+
+    /// Początek (indeks) wyrażenia kończącego się tuż przed `end` w RPN: cofanie ze zliczaniem
+    /// operandów (każdy element zdejmuje `pops` i kładzie jeden).
+    fn expr_start(items: &[Item], end: usize) -> usize {
+        let mut need = 1usize;
+        let mut i = end;
+        while need > 0 && i > 0 {
+            i -= 1;
+            let pops = match &items[i] {
+                Item::Num(_) | Item::Var(_) => 0,
+                Item::Index { argc, .. } | Item::Call { argc, .. } => *argc,
+                Item::UserCall { args, .. } => {
+                    args.iter().filter(|a| matches!(a, ArgSpec::Expr)).count()
+                }
+                Item::Neg { .. } | Item::Pos { .. } => 1,
+                Item::Bin { .. } => 2,
+            };
+            need = need + pops - 1;
+        }
+        i
+    }
+
+    /// Miejsca `SUM(I,N,W)` / `ILN(I,N,W)` w RPN: klucz to indeks zmiennej `I`. Argumenty tych
+    /// funkcji nie są obliczane z góry, bo `W` liczy się przy każdej wartości `I` [G 305–306].
+    fn find_sums(&self, items: &[Item]) -> HashMap<usize, SumPlan> {
+        let mut m = HashMap::new();
+        for (ci, it) in items.iter().enumerate() {
+            let Item::Call { func, argc: 3 } = it else {
+                continue;
+            };
+            let k3 = func.key3().to_uppercase();
+            if (k3 != "SUM" && k3 != "ILN") || self.ctx.blocks.contains_key(&key4(func)) {
+                continue;
+            }
+            let w = Self::expr_start(items, ci);
+            let n = Self::expr_start(items, w);
+            if n == 0 || !matches!(items[n - 1], Item::Var(_)) {
+                continue;
+            }
+            m.insert(
+                n - 1,
+                SumPlan {
+                    n,
+                    w,
+                    call: ci,
+                    product: k3 == "ILN",
+                },
+            );
+        }
+        m
+    }
+
+    /// `SUM(I,N,W)` ≡ `SUM = 0; *) SUM = SUM + W(I); POWTORZ : I = N(-1)0`; `ILN` analogicznie
+    /// od 1; po wykonaniu `I = 0` [04 §4, G 305–306]. Typ wyniku jak typ `W`.
+    fn eval_sum(
+        &mut self,
+        io: &mut Io<'_>,
+        items: &[Item],
+        sp: SumPlan,
+        line: u32,
+    ) -> Result<Value, RunError> {
+        let Item::Var(var) = &items[sp.n - 1] else {
+            unreachable!("find_sums sprawdza zmienną kontrolującą")
+        };
+        let fname = if sp.product { "ILN" } else { "SUM" };
+        if !self.is_int_name(var) {
+            return Err(program_error(
+                line,
+                None,
+                format!("{fname}: zmienna kontrolująca {var} musi być całkowita"),
+            ));
+        }
+        let mut tmp = Vec::new();
+        self.eval_items(io, &items[sp.n..sp.w], &mut tmp, line)?;
+        let n = match tmp.pop().expect("RPN: puste wyrażenie") {
+            Value::Int(i) => i.to_i32(),
+            Value::Flt(_) => {
+                return Err(program_error(
+                    line,
+                    None,
+                    format!("{fname}: N musi być całkowite"),
+                ))
+            }
+        };
+        // POWTORZ : I = N(-1)0 wykonuje się co najmniej raz i dla N < 0 nie kończy się [05 §6.3].
+        if n < 0 {
+            return Err(program_error(
+                line,
+                None,
+                format!("{fname}: ujemne N ({n}) daje pętlę bez końca"),
+            ));
+        }
+        let op = if sp.product { BinOp::Mul } else { BinOp::Add };
+        let mut acc: Option<Value> = None;
+        for i in (0..=n).rev() {
+            self.set_simple(var, Value::Int(Int24::from_i64(i64::from(i)).0), line)?;
+            let mut st = Vec::new();
+            self.eval_items(io, &items[sp.w..sp.call], &mut st, line)?;
+            let w = st.pop().expect("RPN: puste wyrażenie");
+            // 0 + w1 = w1, 1 · w1 = w1: pierwszy składnik zastępuje element neutralny.
+            acc = Some(match acc {
+                None => w,
+                Some(a) => self.binary(op, a, w, line)?,
+            });
+        }
+        Ok(acc.expect("co najmniej jedno wykonanie"))
     }
 
     /// Wartość wyrażenia wymaganego jako całkowite (parametr wydruku, indeks…).
@@ -1639,6 +1783,7 @@ impl<'p> Interp<'p> {
         let unit_end = self.chapters[self.cur_ch].units[self.cur_unit].end;
         let mut pc = start;
         let mut entry = Entry::Fall;
+        let mut prev = pc;
         loop {
             // Koniec jednostki: program główny kończy się na `KONIEC`/końcu tekstu, a spadanie
             // do podprogramu lub z podprogramu bez `WROC` jest błędem programisty [G 197–198, 08 §2.2].
@@ -1686,6 +1831,20 @@ impl<'p> Interp<'p> {
             if s.conditional && !self.conditional.allows(self.chapters[self.cur_ch].number) {
                 pc += 1;
                 continue;
+            }
+            // Skok do wnętrza zasięgu `POWTORZ` z zewnątrz jest „niedozwolony” [G 94 wniosek 4, G 98].
+            if JUMP_INTO_LOOP_IS_ERROR && entry == Entry::Jump {
+                let into = self
+                    .loop_start
+                    .iter()
+                    .any(|(&p, &st)| pc > st && pc <= p && !(st..=p).contains(&prev));
+                if into {
+                    return Err(program_error(
+                        line,
+                        None,
+                        "skok do wnętrza zasięgu POWTORZ z zewnątrz (G 94, 98)",
+                    ));
+                }
             }
             // Inicjalizacje zasięgów `*)` zastępują zdania `i = j` [05 §6.3, G 93].
             if let Some(list) = self.inits.get(&pc) {
@@ -1919,6 +2078,7 @@ impl<'p> Interp<'p> {
                     ))
                 }
             }
+            prev = pc;
             pc = next;
         }
     }

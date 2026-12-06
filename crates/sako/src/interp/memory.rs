@@ -10,6 +10,16 @@ use super::*;
 use crate::num::decimal::DataError;
 use crate::num::octal::{parse_octal, parse_octal_lenient, OctError, OctWord};
 
+/// Kontekst pętli przypisania wielokrotnego: nazwa bloku, zakresy, zmienne kontrolujące,
+/// wyrażenia indeksowe (głębokość, pozycja, wyrażenie) i prawa strona.
+type MultiCtx<'a> = (
+    &'a Name,
+    &'a [usize],
+    &'a [(usize, &'a Name)],
+    &'a [(usize, usize, &'a Expr)],
+    &'a Expr,
+);
+
 /// Co robić z dostępem do słowa poza całą pamięcią programu (poza wszystkimi blokami).
 /// G nie sprawdza zakresów w ogóle [G 70, 06 §3.8], ale w modelu płaskim adres poza pulą nie ma
 /// odpowiednika w pamięci; 06 §10.2 zaleca błąd interpretera („nielegalny rozkaz”, przyczyna 511).
@@ -650,7 +660,8 @@ impl Interp<'_> {
 
     /// Zdanie przypisujące wielokrotne `A(l1,=i2,…) = w` [G 99–102, 05 §2.2]: zmienne
     /// kontrolujące biegną od zakresu do 0, ostatnia najszybciej, po zakończeniu mają 0;
-    /// zwykłe indeksy liczone raz przed pętlami.
+    /// wyrażenia indeksowe liczone na głębokości równej liczbie zmiennych kontrolujących na lewo
+    /// od nich (te bez takich zmiennych raz, przed pętlami).
     pub(super) fn assign_multi(
         &mut self,
         io: &mut Io<'_>,
@@ -671,40 +682,46 @@ impl Interp<'_> {
                 &format!("niewłaściwa ilość indeksów zmiennej {name}"),
             ));
         }
-        let mut idx: Vec<i64> = Vec::new();
+        let mut idx: Vec<i64> = vec![0; indices.len()];
         let mut ctrl: Vec<(usize, &Name)> = Vec::new();
+        // Wyrażenia indeksowe z głębokością = liczba zmiennych kontrolujących na lewo [G 102, przykład 3].
+        let mut exprs: Vec<(usize, usize, &Expr)> = Vec::new();
         for (p, m) in indices.iter().enumerate() {
             match m {
-                MultiIndex::Expr(e) => {
-                    idx.push(i64::from(self.eval_int(io, e, line, "indeks")?.to_i32()))
-                }
-                MultiIndex::Control(n) => {
-                    idx.push(0);
-                    ctrl.push((p, n));
-                }
+                MultiIndex::Expr(e) => exprs.push((ctrl.len(), p, e)),
+                MultiIndex::Control(n) => ctrl.push((p, n)),
             }
         }
-        let mut cnt: Vec<i64> = ctrl.iter().map(|&(p, _)| dims[p] as i64 - 1).collect();
-        loop {
-            for (&(p, n), &c) in ctrl.iter().zip(&cnt) {
-                idx[p] = c;
-                self.set_simple(n, Value::Int(Int24::from_i64(c).0), line)?;
+        self.multi_level(io, (name, &dims, &ctrl, &exprs, value), 0, &mut idx, line)
+    }
+
+    /// Poziom `k` pętli przypisania wielokrotnego: najpierw wyrażenia o głębokości `k`, potem
+    /// (dla `k` = liczba zmiennych kontrolujących) zapis, inaczej pętla zmiennej `k` od zakresu do 0.
+    fn multi_level(
+        &mut self,
+        io: &mut Io<'_>,
+        ctx: MultiCtx<'_>,
+        k: usize,
+        idx: &mut [i64],
+        line: u32,
+    ) -> Result<(), RunError> {
+        let (name, dims, ctrl, exprs, value) = ctx;
+        for &(d, p, e) in exprs {
+            if d == k {
+                idx[p] = i64::from(self.eval_int(io, e, line, "indeks")?.to_i32());
             }
+        }
+        if k == ctrl.len() {
             let v = self.eval(io, value, line)?;
-            self.write_elem(name, &idx, v, line)?;
-            let mut k = cnt.len();
-            loop {
-                if k == 0 {
-                    return Ok(());
-                }
-                k -= 1;
-                if cnt[k] > 0 {
-                    cnt[k] -= 1;
-                    break;
-                }
-                cnt[k] = dims[ctrl[k].0] as i64 - 1;
-            }
+            return self.write_elem(name, idx, v, line);
         }
+        let (p, n) = ctrl[k];
+        for c in (0..dims[p] as i64).rev() {
+            idx[p] = c;
+            self.set_simple(n, Value::Int(Int24::from_i64(c).0), line)?;
+            self.multi_level(io, ctx, k + 1, idx, line)?;
+        }
+        Ok(())
     }
 
     /// `STRUKTURA (w1,…) : nazwy` w zdaniu `pc` [G 79–82, 06 §5].
@@ -733,8 +750,14 @@ impl Interp<'_> {
             let k = key4(n);
             let b = &self.ctx.blocks[&k];
             let words = elems.and_then(|e| e.checked_mul(if b.int { 1 } else { 2 }));
-            // Nowy rozmiar nie może wyjść poza pole [G 82, 06 §5.5].
-            if words.is_none_or(|w| b.base + w > self.mem.len()) {
+            // Nowy rozmiar nie może wyjść poza pole [G 82, 06 §5.5]: dla bloku programu głównego
+            // polem są bloki do `pool_top`, nad nim leżą tablice i bloki podprogramów.
+            let limit = if b.base < self.pool_top {
+                self.pool_top
+            } else {
+                self.mem.len()
+            };
+            if words.is_none_or(|w| b.base + w > limit) {
                 return Err(program_error(
                     line,
                     None,

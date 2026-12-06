@@ -349,6 +349,8 @@ Niepewne reguły (`[wniosek]`, `[sprzeczność]`, pytania otwarte) są w kodzie 
 | `ROUNDING` | `num/flt48.rs` | `HalfUp` | zaokrąglanie mantysy wyniku działań: do najbliższej, połówka w górę co do modułu (inne: `Truncate`) | PO 1.1; 03 §3 |
 | `NEG_HALF` | `num/flt48.rs` | `AwayFromZero` | ujemna połówka przy przypisaniu ułamkowa → całkowita: −7,5 daje −8 (inne: −7) | PO 1.3; 03 §3 |
 | `SGN_ZERO_GIVES_ZERO` | `interp/mod.rs` | `false` | `SGN(X,Y)` dla `Y = 0` daje `+\|X\|`, a nie 0 (źródła milczą) | brak numeru; 04 §4.2, G 304 |
+| `DECLARE_AFTER_USE_IS_ERROR` | `interp/mod.rs` | `true` | `CALKOWITE : Z` po użyciu `Z` odrzuca program; G 65 (06 §2.3) mówi o „błędzie programisty” i dwóch różnych wielkościach (całkowita bez wartości), co wymagałoby rozdzielenia tablicy symboli (typ wynika z nazwy); `false` niezaimplementowane | brak numeru; 06 §2.3, G 65 |
+| `JUMP_INTO_LOOP_IS_ERROR` | `interp/mod.rs` | `true` | skok z zewnątrz na zdanie wewnątrz zasięgu `POWTORZ` (za `*)`) jest błędem wykonania; `false` = bez kontroli, pętla biegnie na resztkowej wartości zmiennej | G 94 wniosek 4, G 98; 05 §6.2 |
 | `KONIEC_WITHOUT_STOP_IS_ERROR` | `interp/mod.rs` | `false` | dojście do `KONIEC` bez `STOP` kończy program normalnie; `true` = błąd | PO 3.1; 05 |
 | `STOP_WITHOUT_LABEL_ALLOWED` | `parser.rs` | `false` | `STOP` bez etykiety jest błędem składni (dialekt M22 by go dopuścił) | PO 5.9; 05 |
 | `RECURSION_IS_ERROR` | `interp/units.rs` | `true` | wywołanie aktywnego podprogramu to błąd wykonania; `false` jest niemożliwe w modelu ramek statycznych | PO 6.1; 08 §4.8 |
@@ -392,7 +394,7 @@ Poprzednia wersja dokumentu zakładała przełączniki o nazwach `mant_round`, `
 | **1.7**, **1.10** zero ułamkowe, zakres literału | kanoniczne `+0`; ±8 388 607 | na stałe |
 | **2.1**, **2.2** minus, `◊` i `/` | reguła G dosłownie | na stałe w parserze |
 | **2.3** kolejność obliczania | lewa → prawa | na stałe |
-| **2.4** `PWK(x<0)`, `ARC`, `SUM`/`ILN` | `AP`; `ARC ∈ [0,2π)`; `ILN` od 1 | na stałe (`num/elem.rs`) |
+| **2.4** `PWK(x<0)`, `ARC`, `SUM`/`ILN` | `AP`; `ARC ∈ [0,2π)`; `ILN` od 1 | na stałe (`num/elem.rs`; `SUM`/`ILN` w `interp/mod.rs`: `eval_sum`) |
 | **3.1** `KONIEC` bez `STOP` | normalne zakończenie | stała `KONIEC_WITHOUT_STOP_IS_ERROR` |
 | **3.2** inicjalizacja przy wspólnym `* *)` | zewnętrzna pierwsza | na stałe |
 | **3.3** / **5.3** `SKOCZ WEDLUG`, indeksy | `0..n`, poza = błąd; indeks poza pamięcią = błąd | na stałe; `OUT_OF_POOL_IS_ERROR` (nie ma trybów `compat`/`safe`) |

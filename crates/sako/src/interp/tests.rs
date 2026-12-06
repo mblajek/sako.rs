@@ -1169,3 +1169,45 @@ fn czytaj_i_drukuj_wiersz_07_3_6_4_4() {
     let e = err("BLOK (3) : A\nDRUKUJ WIERSZ : A");
     assert!(e.message.contains("translacji 30"), "{e}");
 }
+
+#[test]
+fn multi_assign_index_expr_recomputed_g102_example3() {
+    // 05 §2.2 [G 102, przykład 3]: A(=I, I) = I daje A(k,k) = k; indeks `I` liczony po
+    // zmiennej kontrolującej w każdym kroku, nie raz przed pętlami.
+    let src = "CALKOWITE : A,I\nBLOK (3,3) : A\nA (=I, I) = I";
+    with_it(src, "", |it| {
+        for i in 0..4 {
+            for j in 0..4 {
+                assert_eq!(int_at(it, "A", &[i, j]), if i == j { i as i32 } else { 0 });
+            }
+        }
+        assert_eq!(it.int_var("I"), Some(0));
+    });
+}
+
+#[test]
+fn sum_and_iln_g305() {
+    // 04 §4 [G 305–306]: SUM = Σ W(I), I = N..0, typ jak W; ILN od 1; po wykonaniu I = 0.
+    let src =
+        "CALKOWITE : I,N,K\nN = 3\nX = SUM (I, N, I + 0.5)\nDRUKUJ (4.1) : X\nDRUKUJ (1) : I\n\
+               K = SUM (I, N, I ◊ I)\nDRUKUJ (2) : K\nK = ILN (I, N, I + 1)\nDRUKUJ (2) : K, I\n\
+               N = 0\nK = SUM (I, N, 7)\nDRUKUJ (1) : K\nSTOP : 1\nKONIEC";
+    assert_eq!(out(src), "   +8.0 0 14 24  0 7");
+}
+
+#[test]
+fn jump_into_powtorz_scope_is_error() {
+    // 05 §6.2 [G 94 wniosek 4, G 98]: skok z zewnątrz do wnętrza zasięgu jest niedozwolony.
+    let bad = "CALKOWITE : I,N\nSKOCZ DO 5\n*) N = 1\n5) N = N + 1\nPOWTORZ : I = 0 (1) 2\nSTOP : 1\nKONIEC";
+    assert!(err(bad).message.contains("wnętrza zasięgu POWTORZ"));
+    // skok wewnątrz zasięgu i na zdanie ze wskaźnikiem jest w porządku
+    let ok = "CALKOWITE : I,N\nN = 0\nSKOCZ DO 5\n*) 5) N = N + 1\nPOWTORZ : I = 0 (1) 2\nDRUKUJ (1) : N\nSTOP : 1\nKONIEC";
+    assert_eq!(out(ok), " 3");
+}
+
+#[test]
+fn struktura_limited_to_block_field_g82() {
+    // 06 §5.5 [G 82]: pole bloków kończy się nad ostatnim blokiem; tablica nad nim nie jest polem.
+    let src = "BLOK (4) : A\nTABLICA (3) : T\n1. 2. 3. 4.\n*\nSTRUKTURA (5) : A\nSTOP : 1\nKONIEC";
+    assert!(err(src).message.contains("pole bloków"));
+}
