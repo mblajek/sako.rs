@@ -20,6 +20,7 @@ KONIEC
 
 ## Wynik
 ```
+
 123TO  JEST  TEKST 1234
 ```
 

@@ -3,8 +3,18 @@
 //!
 //! Klasy: PASS, FAIL, UNSUPPORTED (M1 nie umie: ułamkowe, bloki, `POWTORZ`…), PARSE-ERROR
 //! (parser odrzuca program, a test nie oczekiwał błędu), SKIP (`pomiń:` lub dialekt ZAM-2).
-//! Test przechodzi, gdy zbiór FAIL jest podzbiorem [`KNOWN_FAIL`] (i odwrotnie: wpis, który
-//! już przechodzi, trzeba usunąć). Podsumowanie na stderr (`cargo test -- --nocapture`).
+//! Test przechodzi, gdy zbiór FAIL jest równy [`KNOWN_FAIL`] (wpis, który już przechodzi, trzeba
+//! usunąć), zbiór PARSE-ERROR równy [`KNOWN_PARSE_ERROR`], a liczności klas równe
+//! [`EXPECTED_COUNTS`]. Dzięki temu każda zmiana klasy przypadku (np. PASS -> UNSUPPORTED) jest
+//! widoczna: po świadomej zmianie (nowy kamień milowy) aktualizujemy liczby w jednym miejscu.
+//! Wybrałem dokładne liczności zamiast listy KNOWN_UNSUPPORTED: lista ~100 wpisów rosłaby
+//! i malała z każdym kamieniem milowym, a liczba i tak zmusza do obejrzenia zmiany (wypisy
+//! `--nocapture`). PARSE-ERROR to z natury błędy do naprawy, więc ich lista jest krótka i jawna.
+//! Podsumowanie na stderr (`cargo test -- --nocapture`).
+//!
+//! Błędy: dla `G:nn` porównujemy numer translatora (`ParseError::translator_code`); `H:XX` to
+//! kod błędu wykonania; opis słowny wymaga tylko, by błąd wystąpił. Przy UNSUPPORTED w połowie
+//! programu dotychczasowy wydruk musi być prefiksem oczekiwanego.
 
 use sako::interp::{ErrorKind, Interp, StringInput};
 use sako::parser::parse_program;
@@ -24,6 +34,22 @@ const KNOWN_FAIL: &[(&str, u32, &str)] = &[
         "PO 4.4 / 07 §9 p. 3: druk G 124 bez spacji znaku przed 123, wbrew regule i G 121 (` 1234`)",
     ),
 ];
+
+/// Znane PARSE-ERROR (program z książki, którego parser nie przyjmuje, choć test nie oczekuje błędu).
+const KNOWN_PARSE_ERROR: &[&str] = &[
+    "programy/g-130-czytaj-abc.sako.md#1",
+    "programy/jl-016-przyklad-b.sako.md#1",
+    "programy/jl-119-przyklad04.sako.md#1",
+    "programy/sb-015-wyrazenie-arytmetyczne.sako.md#1",
+    "programy/sb-024-sinus-hiperboliczny.sako.md#1",
+    "programy/sb-070-silnia.sako.md#1",
+    "programy/sb-079-calka.sako.md#1",
+    "sterowanie/jl-skocz-wedlug.sako.md#1",
+    "tekst/jl-spacja-linia.sako.md#1",
+];
+
+/// Oczekiwane liczności klas: (PASS, FAIL, UNSUPPORTED, PARSE-ERROR, SKIP).
+const EXPECTED_COUNTS: [usize; 5] = [37, 2, 104, 9, 0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Class {
@@ -45,29 +71,102 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Czy `actual` (urwany w połowie programu) jest prefiksem `expected` (wiersze pełne zgodnie
+/// z trybem porównania, ostatni niepełny wiersz jako prefiks).
+fn is_output_prefix(expected: &str, actual: &str, mode: Compare) -> Result<(), String> {
+    let a: Vec<&str> = actual.split('\n').collect();
+    let e: Vec<&str> = expected.split('\n').collect();
+    let full = a.len() - 1;
+    if e.len() < a.len() {
+        return Err(format!("wydruk dłuższy niż oczekiwany: {actual:?}"));
+    }
+    if let Err(m) = sako_testfile::outputs_match(&e[..full].join("\n"), &a[..full].join("\n"), mode)
+    {
+        return Err(m.to_string());
+    }
+    let squeeze = |t: &str| -> String {
+        match mode {
+            Compare::LooseSpaces => t.split_whitespace().collect(),
+            _ => t.to_string(),
+        }
+    };
+    if squeeze(e[full]).starts_with(&squeeze(a[full])) {
+        Ok(())
+    } else {
+        Err(format!(
+            "wiersz {}: oczekiwano \"{}\", jest \"{}\"",
+            full + 1,
+            e[full],
+            a[full]
+        ))
+    }
+}
+
 /// Wynik jednego przypadku: klasa i opis (pierwsza różnica / powód).
 fn run_case(case: &sako_testfile::Case, mode: Compare) -> (Class, String) {
-    let expects_error = matches!(
-        &case.expect,
-        Expect::Error(ErrorSpec::Translation(_) | ErrorSpec::Described(_))
-    );
     let prog = match parse_program(&case.kod) {
         Ok(p) => p,
-        // Opis słowny lub błąd translacji: odrzucenie programu przez parser jest oczekiwane.
-        Err(_) if expects_error => return (Class::Pass, "błąd translacji".into()),
-        Err(e) => return (Class::ParseError, e.to_string()),
+        Err(e) => {
+            return match &case.expect {
+                Expect::Error(ErrorSpec::Translation(n)) => {
+                    if e.translator_code() == Some(*n) {
+                        (Class::Pass, String::new())
+                    } else {
+                        (
+                            Class::Fail,
+                            format!(
+                                "oczekiwano błędu G:{n}, jest {e} (numer {:?})",
+                                e.translator_code()
+                            ),
+                        )
+                    }
+                }
+                // Opis słowny: wystarczy, że translacja odrzuca program.
+                Expect::Error(ErrorSpec::Described(_)) => (Class::Pass, "błąd translacji".into()),
+                Expect::Error(ErrorSpec::Runtime(c)) => (
+                    Class::Fail,
+                    format!("oczekiwano błędu wykonania H:{c}, jest błąd translacji: {e}"),
+                ),
+                _ => (Class::ParseError, e.to_string()),
+            };
+        }
     };
     let mut out = String::new();
-    let res = Interp::new(&prog).and_then(|mut it| {
-        let mut input = StringInput::new(case.dane.as_deref().unwrap_or(""));
-        it.run(&mut input, &mut out)
-    });
+    // Analiza statyczna (`Interp::new`) to faza translacji: numerów G jeszcze nie przypisuje.
+    let mut it = match Interp::new(&prog) {
+        Ok(it) => it,
+        Err(e) if e.kind == ErrorKind::Unsupported => return (Class::Unsupported, e.to_string()),
+        Err(e) => {
+            return match &case.expect {
+                Expect::Error(ErrorSpec::Translation(_) | ErrorSpec::Described(_)) => {
+                    (Class::Pass, String::new())
+                }
+                _ => (Class::Fail, e.to_string()),
+            }
+        }
+    };
+    let mut input = StringInput::new(case.dane.as_deref().unwrap_or(""));
+    let res = it.run(&mut input, &mut out);
     match (&case.expect, res) {
-        (_, Err(e)) if e.kind == ErrorKind::Unsupported => (Class::Unsupported, e.to_string()),
+        (exp, Err(e)) if e.kind == ErrorKind::Unsupported => {
+            if let Expect::Output(exp) = exp {
+                if let Err(m) = is_output_prefix(exp, &out, mode) {
+                    return (
+                        Class::Fail,
+                        format!("UNSUPPORTED, ale wydruk do tej pory: {m}"),
+                    );
+                }
+            }
+            (Class::Unsupported, e.to_string())
+        }
         (Expect::Error(spec), Err(e)) if e.kind == ErrorKind::Program => match spec {
             ErrorSpec::Runtime(code) if e.code != Some(code.as_str()) => {
                 (Class::Fail, format!("oczekiwano błędu H:{code}, jest {e}"))
             }
+            ErrorSpec::Translation(n) => (
+                Class::Fail,
+                format!("oczekiwano błędu translacji G:{n}, jest błąd wykonania: {e}"),
+            ),
             _ => (Class::Pass, String::new()),
         },
         (Expect::Error(spec), Ok(_)) => (
@@ -75,18 +174,10 @@ fn run_case(case: &sako_testfile::Case, mode: Compare) -> (Class, String) {
             format!("oczekiwano błędu ({spec:?}), program zakończył się poprawnie"),
         ),
         (_, Err(e)) => (Class::Fail, e.to_string()),
-        (Expect::Output(exp), Ok(_)) => {
-            // Pierwszy NL z `LINIA` na początku wydruku G pomija (np. G 121); patrz 07 §7.5 L1.
-            let actual = if exp.starts_with('\n') {
-                out.as_str()
-            } else {
-                out.strip_prefix('\n').unwrap_or(&out)
-            };
-            match sako_testfile::outputs_match(exp, actual, mode) {
-                Ok(()) => (Class::Pass, String::new()),
-                Err(m) => (Class::Fail, m.to_string()),
-            }
-        }
+        (Expect::Output(exp), Ok(_)) => match sako_testfile::outputs_match(exp, &out, mode) {
+            Ok(()) => (Class::Pass, String::new()),
+            Err(m) => (Class::Fail, m.to_string()),
+        },
         (Expect::None, Ok(_)) => (Class::Pass, String::new()),
     }
 }
@@ -138,6 +229,24 @@ fn book_cases_pass_or_are_known_failures() {
     for (f, n, m) in &parse_errors {
         eprintln!("PARSE-ERROR {f} #{n}: {m}");
     }
+
+    let counts_now: [usize; 5] = counts;
+    assert_eq!(
+        counts_now, EXPECTED_COUNTS,
+        "zmiana liczności klas [PASS, FAIL, UNSUPPORTED, PARSE-ERROR, SKIP]; jeśli zamierzona, zaktualizuj EXPECTED_COUNTS"
+    );
+    let pe_now: Vec<String> = parse_errors
+        .iter()
+        .map(|(f, n, _)| format!("{f}#{n}"))
+        .collect();
+    let mut pe_known: Vec<String> = KNOWN_PARSE_ERROR.iter().map(|s| s.to_string()).collect();
+    pe_known.sort();
+    let mut pe_sorted = pe_now.clone();
+    pe_sorted.sort();
+    assert_eq!(
+        pe_sorted, pe_known,
+        "lista PARSE-ERROR różni się od KNOWN_PARSE_ERROR"
+    );
 
     let known = |f: &str, n: u32| KNOWN_FAIL.iter().any(|(kf, kn, _)| *kf == f && *kn == n);
     let unexpected: Vec<_> = fails.iter().filter(|(f, n, _)| !known(f, *n)).collect();

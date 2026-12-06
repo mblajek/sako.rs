@@ -264,6 +264,10 @@ fn compact_chars(body: &[SrcChar]) -> Result<Vec<C>, LexError> {
             col: sc.col,
             kind,
         };
+        // Tabulator = znak nieistotny (S4, patrz source::is_insignificant).
+        if sc.ch == '\t' {
+            continue;
+        }
         let Some(code) = kw6::from_char(sc.ch) else {
             return Err(err(LexErrorKind::Unknown(sc.ch)));
         };

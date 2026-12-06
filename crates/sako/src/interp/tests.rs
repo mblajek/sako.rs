@@ -186,3 +186,54 @@ fn step_limit() {
         .unwrap_err();
     assert_eq!(e.kind, ErrorKind::StepLimit);
 }
+
+// 03 §7.1 T35 [G 104]: GDY BYL NADMIAR zeruje wskaźnik, bez zmiany biegu.
+#[test]
+fn t35_gdy_byl_nadmiar_clears_flag() {
+    let src = "CALKOWITE : A\nA = 8388607\nA = A + 1\nGDY BYL NADMIAR : NASTEPNY, INACZEJ NASTEPNY\nDRUKUJ (1) : 7\nSTOP NASTEPNY";
+    let prog = crate::parser::parse_program(src).unwrap();
+    let mut it = Interp::new(&prog).unwrap();
+    let mut o = String::new();
+    it.run(&mut StringInput::new(""), &mut o).unwrap();
+    assert_eq!(o, " 7");
+    assert!(!it.overflow());
+}
+
+// 03 §7.1 T36 [G 104]: po przekroczeniu zakresu skok do 1E, bez przekroczenia dalej.
+#[test]
+fn t36_gdy_byl_nadmiar_branches() {
+    let prog = |b: &str, c: &str| {
+        format!("CALKOWITE : A,B,C\nB = {b}\nC = {c}\nA = B + C\nGDY BYL NADMIAR : NASTEPNY, INACZEJ 1E\nDRUKUJ (1) : 1\nSTOP NASTEPNY\n1E) DRUKUJ (1) : 2\nSTOP NASTEPNY")
+    };
+    assert_eq!(out(&prog("8000000", "7000000")), " 1");
+    assert_eq!(out(&prog("1", "2")), " 2");
+    // wskaźnik kasowany tylko tym zdaniem: drugie badanie widzi już NIE
+    let src = "CALKOWITE : A\nA = 8388607 + 1\nGDY BYL NADMIAR : 1A, INACZEJ 1B\n1A) GDY BYL NADMIAR : 1C, INACZEJ 1B\n1B) DRUKUJ (1) : 5\nSTOP NASTEPNY\n1C) DRUKUJ (1) : 9\nSTOP NASTEPNY";
+    assert_eq!(out(src), " 5");
+}
+
+// S5: BC w CZYTAJ to błąd miękki: wartość 0, program liczy dalej [07 §5, G 387].
+#[test]
+fn czytaj_bc_is_soft() {
+    for data in ["5.\n", "8388608\n"] {
+        let prog =
+            crate::parser::parse_program("CALKOWITE : A\nCZYTAJ : A\nDRUKUJ (1) : A + 1").unwrap();
+        let mut it = Interp::new(&prog).unwrap();
+        let mut o = String::new();
+        it.run(&mut StringInput::new(data), &mut o).unwrap();
+        assert_eq!(o, " 1", "{data}");
+        assert_eq!(it.soft_errors()[0].code, "BC");
+    }
+}
+
+// N4: TEKST przycina znaki nieistotne wg KW6 (ESC, DEL…), nie tylko spacje.
+#[test]
+fn tekst_trims_kw6_insignificant() {
+    assert_eq!(out("TEKST\n \u{7f} AB C \n"), "AB C");
+}
+
+// S4: BOM i tabulator nie wywalają programu.
+#[test]
+fn bom_and_tab_program() {
+    assert_eq!(out("\u{feff}\tDRUKUJ (1) :\t5"), " 5");
+}

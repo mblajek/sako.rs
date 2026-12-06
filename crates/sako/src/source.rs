@@ -80,6 +80,15 @@ pub enum SourceErrorKind {
     LineTooLong { significant: usize },
     /// `,-` na końcu ostatniego wiersza: brak wiersza do przeniesienia.
     ContinuationAtEnd,
+    /// Samotny `)` w prefiksie bez etykiety i bez gwiazdki przed nim (02 §4; N7).
+    StrayParen,
+    /// Za mało wierszy dosłownych dla `TEKST` (`with_count == false`) albo
+    /// `TEKST WIERSZY n` (`true`): 07 §3.4–3.5 [G 125, 378].
+    MissingRawLines {
+        wanted: usize,
+        got: usize,
+        with_count: bool,
+    },
 }
 
 /// Błąd z pozycją.
@@ -95,7 +104,9 @@ impl SourceError {
     pub fn translator_code(&self) -> Option<u32> {
         match self.kind {
             SourceErrorKind::LineTooLong { .. } => Some(1),
-            SourceErrorKind::ContinuationAtEnd => None,
+            SourceErrorKind::ContinuationAtEnd | SourceErrorKind::StrayParen => None,
+            // Błąd 7: niepoprawny parametr `TEKST WIERSZY` [G 378]; dla `TEKST` brak numeru.
+            SourceErrorKind::MissingRawLines { with_count, .. } => with_count.then_some(7),
         }
     }
 }
@@ -111,6 +122,31 @@ impl fmt::Display for SourceError {
             SourceErrorKind::ContinuationAtEnd => {
                 write!(f, "przeniesienie „,-” na końcu źródła")
             }
+            SourceErrorKind::StrayParen => {
+                write!(
+                    f,
+                    "samotny „)” w prefiksie zdania (bez etykiety i gwiazdki)"
+                )
+            }
+            SourceErrorKind::MissingRawLines {
+                wanted,
+                got,
+                with_count,
+            } => {
+                let what = if *with_count {
+                    "TEKST WIERSZY"
+                } else {
+                    "TEKST"
+                };
+                write!(
+                    f,
+                    "{what}: brak wierszy tekstu (potrzeba {wanted}, jest {got})"
+                )?;
+                if *with_count {
+                    write!(f, ", błąd 7")?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -123,8 +159,12 @@ fn class_of(ch: char) -> Option<CharClass> {
 
 /// Znak nieistotny wg KW6. Znaki spoza KW6 nie są nieistotne (zgłosi je lexer,
 /// chyba że stoją w komentarzu lub w wierszu surowym).
-fn is_insignificant(ch: char) -> bool {
-    class_of(ch) == Some(CharClass::Insignificant)
+///
+/// Tabulator traktujemy jak spację (S4): w KW6 go nie ma, ale pliki z edytorów
+/// windowsowych go zawierają. Decyzja interpretera, nie reguła G; nie dotyczy wierszy
+/// surowych (`TEKST` itd.), które nie przechodzą przez tę klasyfikację.
+pub(crate) fn is_insignificant(ch: char) -> bool {
+    ch == '\t' || class_of(ch) == Some(CharClass::Insignificant)
 }
 
 /// Znaki istotne wiersza, wielkimi literami.
@@ -151,6 +191,53 @@ fn is_translacja(sig: &[char]) -> bool {
     s == "TRANSLACJA" || s.starts_with("TRANSLACJA:")
 }
 
+/// Początki zdań programu: ich obecność przed `TRANSLACJA` oznacza, że to nie czołówka (S1).
+const PROGRAM_STARTS: &[&str] = &[
+    "TEKST",
+    "CZYTAJ",
+    "DRUKUJ",
+    "STOP",
+    "GDY",
+    "SKOCZ",
+    "POWTORZ",
+    "CALKOWITE",
+    "BLOK",
+    "LINIA",
+    "SPACJA",
+    "STRONA",
+    "KONIEC",
+    "TABLICA",
+    "JEZYKSAS",
+    "DANE",
+];
+
+/// Czy wiersz (znaki istotne) wygląda na zdanie programu, a nie czołówki (02 §6.4):
+/// zaczyna się zwrotem programu albo jest przypisaniem (`=` przed `:`/`;`, litera na początku).
+fn looks_like_program(sig: &[char]) -> bool {
+    let s: String = sig.iter().collect();
+    if PROGRAM_STARTS.iter().any(|p| s.starts_with(p)) {
+        return true;
+    }
+    s.starts_with(|c: char| c.is_ascii_alphabetic())
+        && s.find('=').is_some_and(|eq| !s[..eq].contains([':', ';']))
+}
+
+/// Indeks wiersza `TRANSLACJA` kończącego czołówkę. Czołówka to wiersze przed pierwszym
+/// zdaniem programu (S1): `TRANSLACJA` w wierszu surowym `TEKST` albo w danych po `DANE`
+/// nie liczy się. Szukamy do pierwszego wiersza wyglądającego na program.
+fn find_header_end(lines: &[RawLine]) -> Option<usize> {
+    for (i, l) in lines.iter().enumerate() {
+        let sig = significant_upper(&l.text);
+        if is_translacja(&sig) {
+            return Some(i);
+        }
+        if looks_like_program(&sig) {
+            return None;
+        }
+    }
+    None
+}
+
 /// Kursor po źródle programu.
 #[derive(Clone, Debug)]
 pub struct Source {
@@ -165,6 +252,8 @@ impl Source {
     /// Jeśli któryś wiersz to `TRANSLACJA` (po usunięciu spacji), wszystko do
     /// niego włącznie jest czołówką ([`Source::header`]); inaczej czołówki nie ma.
     pub fn new(text: &str) -> Source {
+        // Wiodący BOM UTF-8 nie jest znakiem programu (S4).
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut lines: Vec<RawLine> = text
             .split('\n')
             .enumerate()
@@ -176,9 +265,7 @@ impl Source {
         if text.is_empty() || text.ends_with('\n') {
             lines.pop();
         }
-        let header_end = lines
-            .iter()
-            .position(|l| is_translacja(&significant_upper(&l.text)));
+        let header_end = find_header_end(&lines);
         let mut header = Vec::new();
         let mut pos = 0;
         if let Some(end) = header_end {
@@ -354,7 +441,7 @@ impl Source {
             }
 
             // 3. Prefiks: gwiazdki i etykiety.
-            let rest = Self::split_prefix(&body, &mut labels, &mut stars);
+            let rest = Self::split_prefix(&body, &mut labels, &mut stars)?;
             let body = body.split_off(rest);
             if body.iter().all(|c| is_insignificant(c.ch)) {
                 // Same etykiety/gwiazdki: dotyczą następnego zdania (02 §4).
@@ -387,20 +474,35 @@ impl Source {
 
     /// Odczytuje prefiks `{ '*' | etykieta ')' }*`; zwraca indeks początku treści.
     /// Etykieta zaczyna się cyfrą (dzięki temu `K)` to nie etykieta, 02 §10 pkt 6).
-    fn split_prefix(body: &[SrcChar], labels: &mut Vec<Label>, stars: &mut u32) -> usize {
+    /// Samotny `)` dopuszczamy tylko tuż po gwiazdce (`*)`, `**)`, 02 §4); inaczej błąd (N7).
+    fn split_prefix(
+        body: &[SrcChar],
+        labels: &mut Vec<Label>,
+        stars: &mut u32,
+    ) -> Result<usize, SourceError> {
         let mut i = 0;
+        let mut after_star = false;
         loop {
             let mut j = i;
             while j < body.len() && is_insignificant(body[j].ch) {
                 j += 1;
             }
-            let Some(c) = body.get(j) else { return j };
+            let Some(c) = body.get(j) else { return Ok(j) };
+            let was_star = std::mem::replace(&mut after_star, false);
             match c.ch {
                 '*' => {
                     *stars += 1;
                     i = j + 1;
+                    after_star = true;
                 }
-                ')' => i = j + 1,
+                ')' if was_star => i = j + 1,
+                ')' => {
+                    return Err(SourceError {
+                        line: c.line,
+                        col: c.col,
+                        kind: SourceErrorKind::StrayParen,
+                    })
+                }
                 d if d.is_ascii_digit() => {
                     let mut text = String::new();
                     let mut k = j;
@@ -423,10 +525,10 @@ impl Source {
                         });
                         i = k + 1;
                     } else {
-                        return i;
+                        return Ok(i);
                     }
                 }
-                _ => return i,
+                _ => return Ok(i),
             }
         }
     }
@@ -439,13 +541,31 @@ impl Source {
         Some(l)
     }
 
-    /// `n` następnych wierszy dosłownie (`TEKST WIERSZY n`); mniej, jeśli źródło
-    /// się skończy. Puste wiersze liczą się [G 125].
-    pub fn take_raw(&mut self, n: usize) -> Vec<RawLine> {
-        let end = (self.pos + n).min(self.lines.len());
+    /// `n` następnych wierszy dosłownie (`TEKST WIERSZY n`; `TEKST` = 1). Puste wiersze
+    /// liczą się [G 125]. Gdy źródło ma mniej wierszy, błąd (07 §3.4–3.5; W1, N3):
+    /// `line` to wiersz zdania, `with_count` odróżnia `TEKST WIERSZY` (błąd 7).
+    pub fn take_raw(
+        &mut self,
+        n: usize,
+        line: u32,
+        with_count: bool,
+    ) -> Result<Vec<RawLine>, SourceError> {
+        let end = self.pos.saturating_add(n).min(self.lines.len());
+        let got = end - self.pos;
+        if got < n {
+            return Err(SourceError {
+                line,
+                col: 1,
+                kind: SourceErrorKind::MissingRawLines {
+                    wanted: n,
+                    got,
+                    with_count,
+                },
+            });
+        }
         let v = self.lines[self.pos..end].to_vec();
         self.pos = end;
-        v
+        Ok(v)
     }
 
     /// Wiersze dosłowne do wiersza zaczynającego się od `*` włącznie (dane
@@ -558,9 +678,9 @@ mod tests {
     // 02 §9 #15
     #[test]
     fn blank_lines_skipped() {
+        // S4: tabulator to znak nieistotny, więc wiersz z samym `\t` jest pusty.
         let v = sentences("\n   \n\t\nA=1\n");
-        // `\t` nie jest znakiem KW6, więc ten wiersz nie jest pusty.
-        assert_eq!(v.len(), 2);
+        assert_eq!(v.len(), 1);
         let v = sentences("\n   \n\nA=1\n");
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].line, 4);
@@ -679,5 +799,48 @@ mod tests {
         s.next_sentence().unwrap();
         assert!(s.next_sentence().unwrap().is_none());
         assert_eq!(s.data(), None);
+    }
+
+    // S4: BOM i tabulator.
+    #[test]
+    fn bom_and_tab() {
+        let v = sentences("\u{feff}\tA = 1\n");
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].line, 1);
+    }
+
+    // W1, N3: za mało wierszy to błąd, bez paniki przy ogromnym n.
+    #[test]
+    fn take_raw_too_few_lines() {
+        let mut s = Source::new("a\nb\n");
+        let e = s.take_raw(usize::MAX, 1, true).unwrap_err();
+        assert_eq!(e.translator_code(), Some(7));
+        let mut s = Source::new("");
+        let e = s.take_raw(1, 1, false).unwrap_err();
+        assert_eq!(e.translator_code(), None);
+        let mut s = Source::new("a\nb\n");
+        assert_eq!(s.take_raw(2, 1, true).unwrap().len(), 2);
+    }
+
+    // S1: `TRANSLACJA` w wierszu surowym TEKST albo w danych nie jest czołówką.
+    #[test]
+    fn translacja_only_in_header() {
+        let s = Source::new("TEKST\ntranslacja\nSTOP 1A\n");
+        assert!(s.header().is_empty());
+        let s = Source::new("CZYTAJ A\nKONIEC\nDANE\ntranslacja\n");
+        assert!(s.header().is_empty());
+        let s = Source::new("A=1\ntranslacja\n");
+        assert!(s.header().is_empty());
+    }
+
+    // N7: samotny `)` w prefiksie to błąd, `*)` nie.
+    #[test]
+    fn stray_paren() {
+        assert_eq!(
+            Source::new(")A=1").next_sentence().unwrap_err().kind,
+            SourceErrorKind::StrayParen
+        );
+        assert!(Source::new("1A) )A=1").next_sentence().is_err());
+        assert!(Source::new("**)A=1").next_sentence().is_ok());
     }
 }

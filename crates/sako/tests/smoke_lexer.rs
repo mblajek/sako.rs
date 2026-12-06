@@ -16,7 +16,8 @@ fn run(code: &str) -> Result<usize, String> {
             match raw_follow(k.keyword, &k.rest) {
                 RawFollow::None => {}
                 RawFollow::Lines(c) => {
-                    src.take_raw(c);
+                    src.take_raw(c, s.last_line, true)
+                        .map_err(|e| e.to_string())?;
                 }
                 RawFollow::UntilStar => {
                     src.take_raw_until_star();

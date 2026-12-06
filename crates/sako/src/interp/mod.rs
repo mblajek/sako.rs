@@ -13,6 +13,7 @@ pub use format::fmt_int;
 pub use io::{Input, Output, StringInput};
 
 use crate::ast::*;
+use crate::kw6;
 use crate::lexer::{Keyword, NumKind};
 use crate::num::int24::{Int24, OverflowFlag, PowError};
 use crate::source::RawLine;
@@ -294,7 +295,7 @@ impl<'p> Interp<'p> {
             let line = s.line;
             match &s.node {
                 Stmt::SkoczDo(t) => self.check_target(t, line)?,
-                Stmt::Gdy { then_, else_, .. } => {
+                Stmt::Gdy { then_, else_, .. } | Stmt::GdyBylNadmiar { then_, else_ } => {
                     self.check_target(then_, line)?;
                     self.check_target(else_, line)?;
                 }
@@ -491,6 +492,11 @@ impl<'p> Interp<'p> {
                     };
                     next = self.resolve(if yes { then_ } else { else_ }, pc);
                 }
+                // Bada i kasuje wskaźnik nadmiaru; tylko to zdanie go kasuje [G 104, 03 §7.1].
+                Stmt::GdyBylNadmiar { then_, else_ } => {
+                    let yes = self.overflow.test_and_clear();
+                    next = self.resolve(if yes { then_ } else { else_ }, pc);
+                }
                 Stmt::Stop(t) => {
                     let label = match t {
                         Some(Target::Label(l)) => Some(l.text.clone()),
@@ -543,7 +549,7 @@ impl<'p> Interp<'p> {
                     for it in items {
                         match it {
                             ReadItem::Var(LValue::Var(name)) if self.is_int_name(name) => {
-                                let v = read_int(input, line)?;
+                                let v = read_int(input, line, &mut self.soft_errors)?;
                                 self.vars.insert(key4(name), v);
                             }
                             ReadItem::Var(LValue::Var(_)) => return Err(frac_unsupported(line)),
@@ -652,8 +658,9 @@ fn stmt_name(s: &Stmt) -> String {
 }
 
 /// `TEKST`: pomijane znaki nieistotne z początku i końca wiersza, wewnątrz zostają [G 123].
+/// Klasa „nieistotne” wg tabeli KW6 (`kw6::class`), 07 §8.4; tabulator nie jest znakiem KW6.
 fn trim_insignificant(s: &str) -> &str {
-    s.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\x0c' | '\0'))
+    s.trim_matches(|c| kw6::from_char(c).map(kw6::class) == Some(kw6::CharClass::Insignificant))
 }
 
 /// `TEKST WIERSZY n`: wszystkie znaki, każdy wiersz kończy NL [G 125].
@@ -666,7 +673,14 @@ fn put_lines_verbatim(out: &mut dyn Output, lines: &[RawLine]) {
 
 /// `CZYTAJ` zmiennej całkowitej: pierwsza liczba z wiersza, reszta pomijana; komentarz od litery
 /// do `=`, `:` lub końca wiersza [07 §4.1–4.2, G 129–130]. Wiersze bez liczby pomijamy.
-fn read_int(input: &mut dyn Input, line: u32) -> Result<Int24, RunError> {
+///
+/// `BC` (błędna postać liczby) to błąd miękki jak `UW`: komunikat, wartość 0, program liczy
+/// dalej [07 §5, G 387, Dodatek H]. Wartość zastępcza w G „nieokreślona”; przyjmujemy 0.
+fn read_int(
+    input: &mut dyn Input,
+    line: u32,
+    soft: &mut Vec<SoftError>,
+) -> Result<Int24, RunError> {
     loop {
         let Some(text) = input.next_line() else {
             // BK: koniec danych, przyczyna zakończenia 62 [G 387].
@@ -694,21 +708,15 @@ fn read_int(input: &mut dyn Input, line: u32) -> Result<Int24, RunError> {
         let digits = tok.strip_prefix(['+', '-']).unwrap_or(tok);
         if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
             // Ułamkowa lub błędna postać w zmiennej całkowitej: BC [G 129, 387].
-            return Err(program_error(
-                line,
-                Some("BC"),
-                format!("błędna postać liczby całkowitej w danych: „{tok}”"),
-            ));
+            soft.push(SoftError { code: "BC", line });
+            return Ok(Int24::ZERO);
         }
         let v: i64 = tok.trim_start_matches('+').parse().unwrap_or(i64::MAX);
         // Poza zakresem całkowitych: dane błędne (BC).
         let (v, ovf) = Int24::from_i64(v);
         if ovf {
-            return Err(program_error(
-                line,
-                Some("BC"),
-                format!("liczba poza zakresem całkowitych: „{tok}”"),
-            ));
+            soft.push(SoftError { code: "BC", line });
+            return Ok(Int24::ZERO);
         }
         return Ok(v);
     }

@@ -273,6 +273,11 @@ pub enum Stmt {
         then_: Target,
         else_: Target,
     },
+    /// `GDY BYL NADMIAR : e1, INACZEJ e2` [G 103–104]: bada i kasuje wskaźnik nadmiaru.
+    GdyBylNadmiar {
+        then_: Target,
+        else_: Target,
+    },
     /// `POWTORZ [OD e] : i = j (k) l`; `OD e` jest bez znaczenia [G 90], ale zachowane.
     Powtorz {
         from: Option<LabelRef>,

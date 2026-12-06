@@ -210,6 +210,8 @@ Oryginalna biblioteka SAKO (Część III „Biblioteka”, nieznana, PO „Czego
 
 Program i dane na jednym wejściu (jak taśma ZAM-41: czołówka, program, dane po `DANE`/pustych wierszach, [testy w tests/from-books/programy/](../tests/from-books/programy/)) albo osobno: `sako -d dane.txt prog.sako` (dane z osobnego pliku, §4.5). W trybie jednoplikowym separator: wiersz zaczynający się od `DANE` (jak JL).
 
+**Wejście programu (decyzje interpretera, nie reguły G):** wiodący BOM UTF-8 jest usuwany w `Source::new`; tabulator traktujemy jak spację (znak nieistotny) poza wierszami surowymi (`TEKST`, dane), bo pliki z edytorów windowsowych go zawierają, a KW6 go nie zna. `TRANSLACJA` kończy czołówkę tylko przed pierwszym zdaniem programu (wiersze wyglądające na program, np. `TEKST`, `CZYTAJ`, przypisanie, albo `DANE`, przerywają szukanie), więc słowo w tekście lub w danych niczego nie zjada. `STOP` bez etykiety jest błędem składni (stała `STOP_WITHOUT_LABEL_ALLOWED`, PO 5.9); stała całkowita poza ±8388607 to błąd translacji 4; za mało wierszy dla `TEKST WIERSZY n` to błąd 7; `BC` w `CZYTAJ` to błąd miękki (wartość 0).
+
 ### 4.4. Strumienie w CLI i w WASM
 
 Rdzeń widzi tylko traity (bez `std::io`):

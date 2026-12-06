@@ -14,16 +14,24 @@
 //! tylko na początku wyrażenia (także po `(`, `,`, `=`, `:`).
 
 use crate::ast::*;
-use crate::lexer::{self, Keyword, LexError, Lexed, NumKind, RawFollow, Tok, Token};
+use crate::lexer::{self, Keyword, LexError, LexErrorKind, Lexed, NumKind, RawFollow, Tok, Token};
 use crate::source::{RawLine, Sentence, Source, SourceError, SrcChar};
 use std::fmt;
 
 /// Błąd parsera: źródła (wiersze), leksyki albo składni — zawsze z wierszem i kolumną.
-/// Numerów błędów Dodatku G jeszcze nie przypisujemy (PO: 10 §3.1).
+/// Numer błędu translatora (Dodatek G) podajemy tylko tam, gdzie reguła jest jednoznaczna
+/// (10 §3.1, [`ParseError::translator_code`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParseError {
     Source(SourceError),
     Lex(LexError),
+    /// Błąd z jednoznacznym numerem translatora [G 377–382].
+    Translator {
+        code: u32,
+        line: u32,
+        col: u32,
+        message: String,
+    },
     Syntax {
         line: u32,
         col: u32,
@@ -32,11 +40,23 @@ pub enum ParseError {
 }
 
 impl ParseError {
+    /// Numer błędu translatora (Dodatek G), jeśli jest jednoznaczny.
+    pub fn translator_code(&self) -> Option<u32> {
+        match self {
+            ParseError::Source(e) => e.translator_code(),
+            // Niepoprawna liczba [G 378, 07 §9].
+            ParseError::Lex(e) => matches!(e.kind, LexErrorKind::BadNumber(_)).then_some(4),
+            ParseError::Translator { code, .. } => Some(*code),
+            ParseError::Syntax { .. } => None,
+        }
+    }
+
     /// (wiersz, kolumna) błędu.
     pub fn position(&self) -> (u32, u32) {
         match self {
             ParseError::Source(e) => (e.line, e.col),
             ParseError::Lex(e) => (e.line, e.col),
+            ParseError::Translator { line, col, .. } => (*line, *col),
             ParseError::Syntax { line, col, .. } => (*line, *col),
         }
     }
@@ -47,6 +67,12 @@ impl fmt::Display for ParseError {
         match self {
             ParseError::Source(e) => write!(f, "{e}"),
             ParseError::Lex(e) => write!(f, "{e}"),
+            ParseError::Translator {
+                code,
+                line,
+                col,
+                message,
+            } => write!(f, "wiersz {line}, kolumna {col}: {message} (błąd {code})"),
             ParseError::Syntax { line, col, message } => {
                 write!(f, "wiersz {line}, kolumna {col}: {message}")
             }
@@ -76,6 +102,12 @@ fn syntax<T>(line: u32, col: u32, message: impl Into<String>) -> R<T> {
         col,
         message: message.into(),
     })
+}
+
+/// Czy stała całkowita (same cyfry) mieści się w Int24 (moduł <= 8 388 607).
+fn int_literal_fits(text: &str) -> bool {
+    let t = text.trim_start_matches('0');
+    t.len() <= 7 && t.parse::<u32>().map_or(t.is_empty(), |v| v <= 8_388_607)
 }
 
 fn name_of(t: &Token) -> Name {
@@ -224,6 +256,15 @@ impl<'a> Cur<'a> {
                     t.text
                 ),
             ),
+            // Stała całkowita poza ±8 388 607: błąd translacji 4 [03 §11.1 T3, G 23, 378].
+            Tok::Number(NumKind::Int) if !int_literal_fits(&t.text) => {
+                Err(ParseError::Translator {
+                    code: 4,
+                    line: t.line,
+                    col: t.col,
+                    message: format!("stała całkowita „{}” poza zakresem ±8388607", t.text),
+                })
+            }
             Tok::Number(kind) => {
                 self.pos += 1;
                 Ok(Expr::Num(Number {
@@ -603,6 +644,9 @@ fn parse_powtorz(rest: &[Token], with_od: bool, eof: (u32, u32)) -> R<Stmt> {
     })
 }
 
+/// PO 5.9: czy dopuszczać `STOP` bez etykiety (dialekt M22/brief). Dla ZAM-41 `false`.
+pub const STOP_WITHOUT_LABEL_ALLOWED: bool = false;
+
 /// Zdanie ze zwrotem; zwroty nieobsługiwane w M1 dają [`Stmt::Unsupported`].
 fn parse_keyword(kw: Keyword, len: usize, rest: &[Token], eof: (u32, u32)) -> R<Stmt> {
     let mut c = Cur::new(rest, eof);
@@ -642,11 +686,25 @@ fn parse_keyword(kw: Keyword, len: usize, rest: &[Token], eof: (u32, u32)) -> R<
                 else_,
             }
         }
+        // `GDY BYL NADMIAR : e1, INACZEJ e2` [G 103–104, 05 §7].
+        Keyword::GdyBylNadmiar => {
+            c.opt_colon();
+            let then_ = c.target()?;
+            c.expect(Tok::Comma, "„,” przed INACZEJ")?;
+            // W druku G bywa „e1,,” (05 §8); drugi przecinek jest zbędny.
+            c.eat(Tok::Comma);
+            let else_ = c.inaczej_target()?;
+            Stmt::GdyBylNadmiar { then_, else_ }
+        }
         // `POWTORZOD` (9 znaków) = z `OD e`; `OD` bez znaczenia [G 90].
         Keyword::Powtorz => return parse_powtorz(rest, len == "POWTORZOD".len(), eof),
         Keyword::Stop => {
             c.opt_colon();
-            // PO 5.9: G wymaga etykiety w STOP; brief dopuszcza brak.
+            // PO 5.9, 05 §9 [G 107]: w ZAM-41 `STOP` wymaga etykiety. Korpus `tests/from-books`
+            // nie ma `STOP` bez etykiety (N1), więc domyślnie błąd.
+            if c.peek().is_none() && !STOP_WITHOUT_LABEL_ALLOWED {
+                return c.err("STOP wymaga etykiety (05 §9, G 107)");
+            }
             Stmt::Stop(if c.peek().is_some() {
                 Some(c.target()?)
             } else {
@@ -681,7 +739,13 @@ fn parse_keyword(kw: Keyword, len: usize, rest: &[Token], eof: (u32, u32)) -> R<
             c.opt_colon();
             let t = c.expect(Tok::Number(NumKind::Int), "liczba wierszy TEKST WIERSZY")?;
             let Ok(count) = t.text.parse::<usize>() else {
-                return syntax(t.line, t.col, "niepoprawna liczba wierszy");
+                // Błąd 7: niepoprawny parametr TEKST WIERSZY [G 378].
+                return Err(ParseError::Translator {
+                    code: 7,
+                    line: t.line,
+                    col: t.col,
+                    message: "niepoprawna liczba wierszy TEKST WIERSZY".into(),
+                });
             };
             c.opt_colon();
             Stmt::TekstWierszy {
@@ -905,7 +969,10 @@ pub fn parse_program(text: &str) -> R<Program> {
         let (mut stmt, follow) = parse_sentence(&s, &lexed)?;
         let raw = match follow {
             RawFollow::None => Vec::new(),
-            RawFollow::Lines(n) => src.take_raw(n),
+            RawFollow::Lines(n) => {
+                let with_count = matches!(stmt, Stmt::TekstWierszy { .. });
+                src.take_raw(n, s.last_line, with_count)?
+            }
             RawFollow::UntilStar => src.take_raw_until_star().0,
             RawFollow::UntilJezykSako => src.take_raw_until_jezyk_sako().0,
         };
@@ -1311,7 +1378,8 @@ mod tests {
             stmt("STOP:1A"),
             Stmt::Stop(Some(Target::Label(_)))
         ));
-        assert!(matches!(stmt("STOP"), Stmt::Stop(None)));
+        // N1: STOP bez etykiety jest błędem (05 §9, G 107).
+        assert!(matches!(stmt_err("STOP"), ParseError::Syntax { .. }));
         assert_eq!(stmt("KONIEC"), Stmt::Koniec(None));
         assert_eq!(stmt("KONIEC  0"), Stmt::Koniec(Some(0)));
         assert_eq!(stmt("KONIEC : 3"), Stmt::Koniec(Some(3)));
@@ -1431,6 +1499,53 @@ mod tests {
         assert!(parse_program("BLOK 3 : A").is_err());
     }
 
+    // 05 §7 [G 103–104]
+    #[test]
+    fn gdy_byl_nadmiar() {
+        let Stmt::GdyBylNadmiar { then_, else_ } = stmt("GDY BYL NADMIAR : 1A, INACZEJ 2") else {
+            panic!()
+        };
+        assert!(matches!(then_, Target::Label(_)));
+        assert!(matches!(else_, Target::Label(_)));
+        assert!(matches!(
+            stmt("GDY BYL NADMIAR : NASTEPNY,, INACZEJ NASTEPNY"),
+            Stmt::GdyBylNadmiar {
+                then_: Target::Next,
+                else_: Target::Next
+            }
+        ));
+    }
+
+    // N2: 03 §11.1 T3
+    #[test]
+    fn int_literal_range() {
+        assert!(parse_program("A = 8388607\nSTOP 1A\n").is_ok());
+        let e = stmt_err("A = 8388608");
+        assert_eq!(e.translator_code(), Some(4));
+        assert_eq!(
+            stmt_err("A = 99999999999999999999999999").translator_code(),
+            Some(4)
+        );
+        assert!(parse_program("A = 0000000000008388607").is_ok());
+    }
+
+    // W1, N3
+    #[test]
+    fn tekst_wierszy_too_few_lines() {
+        let e = stmt_err("TEKST WIERSZY 18446744073709551615\nabc\nKONIEC");
+        assert_eq!(e.translator_code(), Some(7));
+        assert_eq!(
+            stmt_err("TEKST WIERSZY 3\nabc\n").translator_code(),
+            Some(7)
+        );
+        assert_eq!(stmt_err("TEKST").translator_code(), None);
+        assert!(matches!(stmt_err("TEKST"), ParseError::Source(_)));
+        assert_eq!(
+            stmt_err("TEKST WIERSZY 99999999999999999999999\nx\n").translator_code(),
+            Some(7)
+        );
+    }
+
     #[test]
     fn unsupported_forms() {
         let kind = |s: &str| match stmt(s) {
@@ -1438,8 +1553,8 @@ mod tests {
             o => panic!("{s}: {o:?}"),
         };
         assert_eq!(
-            kind("GDY BYL NADMIAR : 1A, INACZEJ 2"),
-            UnsupportedKind::Keyword(Keyword::GdyBylNadmiar)
+            kind("GDY KLUCZ 7 : 1A, INACZEJ 2"),
+            UnsupportedKind::Keyword(Keyword::GdyKlucz)
         );
         assert_eq!(kind("A [ B ◊ C"), UnsupportedKind::LogicAssign);
         assert_eq!(kind("(*A,B) = F(X)"), UnsupportedKind::OperationalAssign);

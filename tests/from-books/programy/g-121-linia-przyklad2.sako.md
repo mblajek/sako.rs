@@ -18,9 +18,10 @@ KONIEC
 
 ## Wynik
 ```
+
  1234
  12345  1
 ```
 
 ## Uwagi
-Źródło pokazuje układ „␣1234 / ␣12345␣␣1”; pierwsze `LINIA` daje dodatkowy NL na początku (nie pokazany)
+Źródło pokazuje układ „␣1234 / ␣12345␣␣1”; pierwsze `LINIA` daje dodatkowy NL na początku (nie pokazany w druku; w Wyniku jest to jawny pusty pierwszy wiersz)
