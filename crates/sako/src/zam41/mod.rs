@@ -2,4 +2,5 @@
 //!
 //! Moduł nie zależy od interpretera: zna tylko słowa 24-bitowe, rejestry i liczby z `num`.
 
+pub mod cpu;
 pub mod opcodes;
