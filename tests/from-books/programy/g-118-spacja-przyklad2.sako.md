@@ -19,8 +19,8 @@ KONIEC
 
 ## Wynik
 ```
- 123      | 4567    |
+ 123       4567    |
 ```
 
 ## Uwagi
-**[?]** Wydruk zawiera znak `\|`, którego program nie generuje — prawdopodobnie znacznik autora („granica” miejsc); `.wynik` zawiera go dosłownie. Pierwsza spacja = znak plus. W `.sako` wiodące 3 spacje przy `SPACJI -I` jak w druku
+W druku między polami stoi znacznik granicy pól autora (`|`), którego program nie drukuje; w oczekiwanym wyniku pominięty. Pierwsza spacja = znak plus. W `.sako` wiodące 3 spacje przy `SPACJI -I` jak w druku

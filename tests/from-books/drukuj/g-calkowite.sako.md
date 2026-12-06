@@ -50,7 +50,7 @@ a1>50 traktowane jako 50: 51 pozycji, liczba 1234 poprzedzona 47 spacjami.
 
 ## Wynik 4
 ```
-                                                1234
+                                               1234
 ```
 
 ## Kod 5

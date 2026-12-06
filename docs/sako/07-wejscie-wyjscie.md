@@ -213,7 +213,7 @@ Tu `L` i `M` są obliczane z `N` (dane: skala), czyli `L + M = 11`: dla `N = 2` 
 
 Dwie rozbieżności między regułą a przykładem w G wymagają decyzji (szczegóły i obrazy sprawdzone):
 
-1. **`DRUKUJ (4) : 5,17,-241,-4321,100`** [G 112]. Lista w programie ma `-4321` (z łamaniem wiersza po `-`: `-241,-` / `4321,100`), a wydruk w druku to
+1. **`DRUKUJ (4) : 5,17,-241,-4321,100`** [G 112]. **Rozwiązanie:** `,-` na końcu wiersza to znak przeniesienia zdania [02 §2], a nie minus, więc lista to `5,17,-241,4321,100` i druk jest zgodny z regułą. Pierwotna analiza (poniżej) zakładała `-4321`. Lista w programie, z łamaniem wiersza: `-241,-` / `4321,100`, a wydruk w druku to
    `␣␣␣␣5␣␣␣17␣-241␣4321␣␣100`. Wg reguły przed `4321` powinien stać `-`, więc oczekiwany wydruk to `␣␣␣␣5␣␣␣17␣-241-4321␣␣100`. Obraz strony potwierdza odczyt (spacja zamiast minusa). Pozostałe wydruki tej strony (np. `-4␣125␣3456-1234`) zgadzają się z regułą. [sprzeczność, najpewniej błąd autora].
 2. **`DRUKUJ (0,3) : 0.02`** [G 114]: druk podaje `␣␣+.020` (jedna spacja widoczna jako `␣` i jedna zwykła); wg reguły pole ma `0 + 3 + 2 = 5` znaków, czyli `+.020`. Obraz pokazuje jedną spację przed znakiem. [sprzeczność o 1 spację]. Pozostałe przykłady tej strony (a1 ≥ 1) zgadzają się z regułą co do znaku, i szerokości pola (np. `(20,1) : -3.15` → 19 spacji + `-3.2`, razem 23 = 20+1+2).
 
