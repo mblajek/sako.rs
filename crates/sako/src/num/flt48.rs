@@ -216,6 +216,25 @@ impl Flt48 {
         Flt48 { w1, w2 }
     }
 
+    /// Rozkład na (ujemna, mantysa 38-bitowa znormalizowana, wykładnik `c`):
+    /// wartość `±mant · 2^-38 · 2^c`. Zero daje `(false, 0, 0)`.
+    pub fn to_parts(self) -> (bool, u64, i32) {
+        let p = self.parts();
+        (p.neg, p.mant, p.exp)
+    }
+
+    /// Składa liczbę z (znak, mantysa `2^37 ≤ m < 2^38`, wykładnik `|c| ≤ 255`);
+    /// `None` poza tymi zakresami. Mantysa 0 daje kanoniczne zero.
+    pub fn from_parts(neg: bool, mant: u64, exp: i32) -> Option<Flt48> {
+        if mant == 0 {
+            return Some(Flt48::ZERO);
+        }
+        if !(MANT_MIN..=MANT_MAX).contains(&mant) || exp.abs() > EXP_MAX {
+            return None;
+        }
+        Some(Self::build(neg, mant, exp))
+    }
+
     /// Z liczby całkowitej: bez zmiany wartości [G 62], 03 §6.3.
     pub fn from_int24(i: Int24) -> Flt48 {
         let v = i.to_i32();

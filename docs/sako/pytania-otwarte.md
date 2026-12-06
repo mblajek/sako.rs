@@ -167,6 +167,9 @@ Linki: `07#17`, `07#18`. Decyzja: koniec danych → przyczyna 62.
 
 **4.11. ZAM-2: zbyt małe pole `DRUKUJ`, szerokość `L+1`** — P3. Link: `07#21`.
 
+**4.12. Konwersje dziesiętne (`num/decimal.rs`): 12 vs 11 cyfr, zakres całkowitych z `E`, błąd dla ułamkowej → całkowita** — P2
+Linki: `07#10`, `07#8`, `03#1.10`. (a) Algorytm 07 §8.3 (a) z 12 cyframi znaczącymi nie spełnia F6/G 114 (`-3.15` przy `a2=1` → `-3.1`, bo wartość binarna 3.15 to ok. 3.14999999999x); kod używa 11 (stała `SIGNIFICANT_DIGITS`) i spełnia wszystkie F1–F11, E1–E5, J1–J8. (b) Literał `99999999E0` (całkowita z wykładnikiem) nie jest ograniczony do 8 388 607. (c) Dane `CZYTAJ`: poza zakresem lub zła postać zawsze `BC`; ułamkowa do zmiennej całkowitej też `BC` (G nie podaje kodu). (d) Ujemna liczba zaokrąglona do zera drukuje `-0.00`. (e) Wykładnik dziesiętny ≥ 100 w wydruku niemożliwy w zakresie liczb (max ±78).
+
 ---
 
 ## 5. Deklaracje i pamięć
