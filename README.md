@@ -25,14 +25,23 @@ Czego jeszcze brak:
 
 ## Budowanie
 
-Rust jest uruchamiany w kontenerze (obraz `rust:trixie`, plik `Dockerfile`):
+Całość działa w kontenerze jako usługa w tle (obraz `rust:trixie`, `Dockerfile`, `compose.yaml`):
 
 ```bash
-docker compose run --rm dev cargo build --release   # program: target/release/sako
-docker compose run --rm dev cargo test              # testy
+cp .env.example .env                  # opcjonalnie: SAKO_PORT (domyślnie 8041)
+docker compose up -d                  # buduje program i WASM, serwuje web/ na http://localhost:8041
+docker compose logs -f                # postęp budowania i ewentualne błędy
+docker compose exec sako cargo test   # testy
+docker compose exec sako bash         # powłoka w kontenerze (katalog /work = repozytorium)
+docker compose exec sako przebuduj    # po zmianie kodu: ponownie sako i WASM
+docker compose down                   # zatrzymanie (wolumeny z cache zostają)
 ```
 
+Pierwszy start trwa kilka minut; błąd budowania trafia do logów, a kontener żyje dalej. Alternatywa bez usługi: `docker compose run --rm sako cargo test`.
+
 ## Użycie
+
+Program `sako` jest w kontenerze na `PATH` (`docker compose exec sako sako [opcje] kod.sako`); ścieżki są względem repozytorium. Katalog `target/` leży na wolumenie Dockera, więc nie jest widoczny z hosta; pliki tymczasowe trzymaj gdzie indziej w repozytorium.
 
 Jak pisać programy w SAKO: [docs/sako/00-przewodnik.md](docs/sako/00-przewodnik.md), gotowe przykłady w [examples/](examples/README.md).
 
@@ -119,7 +128,7 @@ PIERWIASTKI
 
 ## W przeglądarce
 
-Katalog `web/` zawiera stronę z interpreterem skompilowanym do WebAssembly: edytor, dane dla `CZYTAJ`, klucze, POST MORTEM i przykłady z podręczników. Budowanie i podgląd opisuje [web/README.md](web/README.md).
+Katalog `web/` zawiera stronę z interpreterem skompilowanym do WebAssembly: edytor, dane dla `CZYTAJ`, klucze, POST MORTEM i przykłady z podręczników. Strona startuje razem z `docker compose up -d` (domyślnie <http://localhost:8041>). Opis:  [web/README.md](web/README.md).
 
 ## Podziękowania
 

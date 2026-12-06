@@ -14,10 +14,16 @@
 ## Budowanie i testy
 
 ```bash
-docker compose run --rm dev cargo test        # obraz rust:trixie z Dockerfile
-docker compose run --rm dev cargo clippy --all-targets
-docker compose run --rm dev cargo build --target wasm32-unknown-unknown -p sako
+docker compose up -d                          # usługa `sako` w tle: build + WASM + serwer web/ (port SAKO_PORT, domyślnie 8041)
+docker compose logs -f                        # postęp budowania; błąd budowania nie zabija kontenera
+docker compose exec sako cargo test           # dowolna komenda w działającym kontenerze
+docker compose exec sako cargo clippy --all-targets
+docker compose exec sako przebuduj            # po zmianie kodu: ponownie `sako` i web/sako.wasm
+docker compose exec sako bash                 # powłoka; /work = repozytorium (bind mount), target na wolumenie
+docker compose down                           # (bez -v, żeby zachować cache)
 ```
+
+Alternatywa bez usługi: `docker compose run --rm sako cargo test`. `target/` jest na wolumenie, więc pliki tymczasowe z hosta trzymaj poza nim. Skrypty: `docker/start.sh`, `docker/rebuild.sh`.
 
 Testy z książek leżą w `tests/from-books/` jako pliki `*.sako.md` (kod, dane, oczekiwany wydruk w jednym pliku; format w `tests/from-books/README.md`). Wydruki maszynowe z JL porównujemy po normalizacji spacji (`porównanie: spacje-luźne`), testy z G ściśle.
 

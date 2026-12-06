@@ -1,14 +1,19 @@
-# Użycie:  docker compose run --rm dev cargo test
+# Usługa działająca w tle:
+#   docker compose up -d                  # buduje i serwuje web/ (logi: docker compose logs -f)
+#   docker compose exec sako bash         # wejście do środka
+#   docker compose exec sako przebuduj    # po zmianie kodu: sako + WASM
 services:
-  dev:
+  sako:
     build: .
     image: sako-rs-dev
     working_dir: /work
+    ports:
+      - "${SAKO_PORT:-8041}:8041"
     volumes:
       - .:/work
       - cargo-registry:/usr/local/cargo/registry
       - target:/work/target
-    command: ["cargo", "test"]
+    restart: unless-stopped
 
 volumes:
   cargo-registry:
