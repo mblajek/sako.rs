@@ -463,7 +463,14 @@ crates/
       num/                   # int24, flt48, decimal (formatowanie i czytanie liczb),
                              #   octal, elem (funkcje elementarne); bez I/O
       interp/
-        mod.rs               # Interp: wykonanie zdań, wyrażenia, POWTORZ, błędy
+        mod.rs               # Value, struktura Interp, konstruktor, settery, reeksporty
+        error.rs             # RunError, ErrorKind, Termination, SoftError
+        analysis.rs          # analiza statyczna: czołówka, deklaracje, etykiety, POWTORZ
+        typecheck.rs         # kontrola typów i składni wyrażeń (błędy translacji)
+        eval.rs              # obliczanie wyrażeń: RPN, SUM/ILN, funkcje standardowe
+        exec.rs              # run, exec_stmts (pętla zdań), skoki, POWTORZ
+        io_stmts.rs          # DRUKUJ/TEKST/CZYTAJ: wydruk wartości, czytanie liczb
+        stmt_walk.rs         # przechodzenie po zdaniach AST (nazwy, wyrażenia)
         memory.rs            # płaska pamięć, bloki, tablice, struktury
         units.rs             # podprogramy, funkcje, PODSTAW, rozdziały
         drum.rs              # bęben
