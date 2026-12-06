@@ -363,7 +363,7 @@ Niepewne reguły (`[wniosek]`, `[sprzeczność]`, pytania otwarte) są w kodzie 
 | `DECLARE_AFTER_USE_IS_ERROR` | `interp/mod.rs` | `true` | `CALKOWITE : Z` po użyciu `Z` odrzuca program. G 65 (06 §2.3) mówi o dwóch różnych wielkościach, ale nazywa przykład błędnym („błąd programisty”), SB 36: „musi być przed użyciem”, a przypadki z książek (`g-deklaracje` #10, `sb-czytaj` #3) oczekują odrzucenia, więc zostaje `true`. `false` (zaimplementowane, `versions.rs`): przejście po parsowaniu przepisuje użycia zmiennych prostych sprzed pierwszej deklaracji w jednostce (tekstowo, osobno w programie głównym i każdym podprogramie) na osobną nazwę ułamkową; dalej typ z `declared` bez zmian. Bloki, funkcje i nazwy formalne po użyciu nadal błąd [G 68, G 80] | brak numeru; 06 §2.3, G 65, SB 36 |
 | `JUMP_INTO_LOOP_IS_ERROR` | `interp/mod.rs` | `true` | skok z zewnątrz na zdanie wewnątrz zasięgu `POWTORZ` (za `*)`) jest błędem wykonania; `false` = bez kontroli, pętla biegnie na resztkowej wartości zmiennej | G 94 wniosek 4, G 98; 05 §6.2 |
 | `KONIEC_WITHOUT_STOP_IS_ERROR` | `interp/mod.rs` | `false` | dojście do `KONIEC` bez `STOP` kończy program normalnie; `true` = błąd | PO 3.1; 05 |
-| `STOP_WITHOUT_LABEL_ALLOWED` | `parser.rs` | `false` | `STOP` bez etykiety jest błędem składni (dialekt M22 by go dopuścił) | PO 3.5; 05 |
+| `STOP_WITHOUT_LABEL_ALLOWED` | `parser/mod.rs` | `false` | `STOP` bez etykiety jest błędem składni (dialekt M22 by go dopuścił) | PO 3.5; 05 |
 | `RECURSION_IS_ERROR` | `interp/units.rs` | `true` | wywołanie aktywnego podprogramu to błąd wykonania; `false` jest niemożliwe w modelu ramek statycznych | PO 6.1; 08 §4.8 |
 | `STRICT_TYPES` | `interp/units.rs` | `true` | niezgodność całkowita/ułamkowa argumentu, wyniku lub funkcji jest błędem (G nie sprawdza, maszyna przenosi bity) | PO 6.2; 08 §11 pkt 8 |
 | `UNSET_VALUE_IS_ERROR` | `interp/units.rs` | `true` | funkcja bez przypisanej wartości przed `WROC` daje błąd (G: wartość nieokreślona) | 08 §11 pkt 9, G 207 |
@@ -380,7 +380,7 @@ Niepewne reguły (`[wniosek]`, `[sprzeczność]`, pytania otwarte) są w kodzie 
 |---|---|---|---|
 | `MAX_SIGNIFICANT` | `source.rs` | 120 | znaki istotne w wierszu; więcej to błąd translacji 1 (PO 9.1: wykładnia „istotnych”) |
 | `MAX_CHAPTERS` | `interp/units.rs` | 50 | rozdziały programu; więcej to błąd translacji 89 [G 381] |
-| `MAX_NESTING` | `parser.rs` | 256 | zagnieżdżenie wyrażeń i zdań (ochrona stosu) |
+| `MAX_NESTING` | `parser/mod.rs` | 256 | zagnieżdżenie wyrażeń i zdań (ochrona stosu) |
 | `MAX_POOL_WORDS` | `interp/memory.rs` | 4 Mi słów | rozmiar pola bloków i tablic (błąd translacji 21); źródła granicy nie podają |
 | `DEFAULT_TAPE_WORDS` | `interp/tape.rs` | 3 300 000 | pojemność pustej szpuli w słowach danych (ok. 10 mln znaków, KO 32); przekroczenie daje `CHR = 1` (PO 7.6) |
 | `TAPE_BLOCK_WORDS` | `interp/tape.rs` | 1024 | maks. słów danych w bloku TM (G 157, PO 7.3) |
@@ -459,7 +459,9 @@ crates/
     src/
       source.rs              # przygotowanie wierszy, czołówka, dane po DANE
       kw6.rs                 # kodowanie znaków KW6
-      lexer.rs, parser.rs, ast.rs
+      lexer.rs, ast.rs
+      parser/                # mod.rs (ParseError, Cur, wejścia), expr.rs (shunting-yard),
+                             #   stmt/ (zdania; grupy zwrotów), tests.rs
       num/                   # int24, flt48, decimal (formatowanie i czytanie liczb),
                              #   octal, elem (funkcje elementarne); bez I/O
       interp/
