@@ -109,6 +109,9 @@ Link: `04#4`. Decyzja: bez limitu poza 120 znaków wiersza.
 
 **2.9. ZAM-2: zero ze znakiem w `GDY`, `A*B` dla ujemnego `B`, negacja bez nawiasów** — P3 (może rozstrzygnąć ZAM-41 tylko pośrednio). Linki: `04#6–8`, `12#2`.
 
+**2.10. Funkcje elementarne `funcs = correct`: wartości i zakresy błędów** — P2
+Brak w G: wartość po błędzie `AC` (`ASN`/`ACS` poza `[-1,1]`; przyjęto wartość = argument), niedomiar `EXP` (X ≲ −177; zwracany `Underflow` = `ZP`, do polityki `NIWELUJ`), kod i wartość błędu potęgi ułamkowej (`LN`/`EX` z wartością = podstawa vs `AL`/`AX`), zaokrąglenie `ARC` tuż poniżej 2π, ścisły remis zaokrąglenia dla potęgi o wykładniku całkowitym zapisanym jako ułamkowy (`X * 3.` liczone przez `exp/ln`; dla całkowitych użyć `Flt48::pow_int`). Linki: `04#5`, `10#3`. Decyzja: jak w komentarzach `num/elem.rs`. Rozstrzygnięcie: biblioteka funkcji (Część III), wydruki z `EXP` na granicy zakresu.
+
 ---
 
 ## 3. Zdania sterujące
