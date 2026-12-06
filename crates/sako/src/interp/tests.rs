@@ -137,7 +137,7 @@ fn unsupported_is_not_program_error() {
         "A = SIN(1.)",
         "A = 2. * 0.5",
         "A = LN(2)",
-        "POWTORZ : I = 1 (1) 3",
+        "CALKOWITE : I\nBLOK (3) : A",
     ] {
         assert_eq!(err(src).kind, ErrorKind::Unsupported, "{src}");
     }
@@ -420,4 +420,225 @@ fn tekst_trims_kw6_insignificant() {
 #[test]
 fn bom_and_tab_program() {
     assert_eq!(out("\u{feff}\tDRUKUJ (1) :\t5"), " 5");
+}
+
+// ---------------------------------------------------------------- POWTORZ, GDY KLUCZ (05 §2.2, §6, §8)
+
+fn ivar(src: &str, name: &str) -> i32 {
+    run_it(src, "").0.int_var(name).unwrap()
+}
+
+#[test]
+fn powtorz_t11_sum_and_final_value() {
+    // 05 §12 T11 [JL 88]: S = 15+35+62 = 112, K = 2 po pętli (całkowite: zostaje wartość l, §6.4)
+    let src = "CALKOWITE : K, S, A\nA = 1\nS = 0\n*) S = S + 10 ◊ K + 5\nPOWTORZ : K = 0 (1) 2";
+    assert_eq!(ivar(src, "K"), 2);
+    assert_eq!(ivar(src, "S"), 5 + 15 + 25);
+}
+
+#[test]
+fn powtorz_body_runs_at_least_once() {
+    // 05 §6.4 wnioski 1–2 [G 94]: j = l daje jedno wykonanie, niezależnie od kroku
+    let src = "CALKOWITE : I, N\n*) N = N + 1\nPOWTORZ : I = 3 (5) 3";
+    assert_eq!((ivar(src, "N"), ivar(src, "I")), (1, 3));
+}
+
+#[test]
+fn powtorz_t3_zero_block_like_loop_final_i() {
+    // T3 [G 88, 94]: `I` po zakończeniu = 4; ciało 5 razy (0..4)
+    let src = "CALKOWITE : I, N\n*) N = N + 1\nPOWTORZ : I = 0 (1) 4";
+    assert_eq!((ivar(src, "N"), ivar(src, "I")), (5, 4));
+}
+
+#[test]
+fn powtorz_t23_descending() {
+    // T23 [G 305]: `POWTORZ : I = N(-1)0`
+    let src = "CALKOWITE : I, N, S\nN = 4\n*) S = S ◊ 10 + I\nPOWTORZ : I = N (-1) 0";
+    assert_eq!((ivar(src, "S"), ivar(src, "I")), (43210, 0));
+}
+
+#[test]
+fn powtorz_t16_fractional_negative_start() {
+    // T16 [G 97]: Z = -3., -2., -1., 0. (4 razy)
+    let (it, o) = run_it("*) DRUKUJ (2.0) : Z\nPOWTORZ : Z = -3. (1.) 0.", "");
+    assert_eq!(o.split_whitespace().count(), 4);
+    assert!(it.flt_var("Z").unwrap().is_zero());
+}
+
+#[test]
+fn powtorz_fractional_stops_at_nearest_to_limit() {
+    // 05 §6.4 [G 96–97]: `0. (0.3) 1.`: 0., 0.3, 0.6, 0.9, koniec przy 0.9 (|0.15| > |0.9-1.|)
+    let (it, _) = run_it("N = 0.\n*) N = N + 1.\nPOWTORZ : X = 0. (0.3) 1.", "");
+    assert_eq!(it.flt_var("N"), Some(flt("4.")));
+    let x = it.flt_var("X").unwrap().to_f64();
+    assert!((x - 0.9).abs() < 1e-9, "{x}");
+}
+
+#[test]
+fn powtorz_t13_fraction_accumulated_error() {
+    // T13 [SB 50]: cztery wykonania `X = 0.2 (0.2) 0.8` mimo błędu 0.2+0.2+0.2+0.2
+    let (_, o) = run_it("*) DRUKUJ (3.1) : X\nPOWTORZ : X = 0.2 (0.2) 0.8", "");
+    assert_eq!(o.split_whitespace().count(), 4, "{o:?}");
+}
+
+#[test]
+fn powtorz_t17_twenty_one_runs() {
+    // T17 [W2 74]: 0.(0.05)1. = 21 wykonań (reguła `|k/2| > |i-l|`)
+    let (it, _) = run_it("N = 0.\n*) N = N + 1.\nPOWTORZ : A = 0. (0.05) 1.", "");
+    assert_eq!(it.flt_var("N"), Some(flt("21.")));
+}
+
+#[test]
+fn powtorz_t18_wrong_step_sign_never_ends_but_break_works() {
+    // T18 [G 98]: `L = 0. (-1.) 2.` nie kończy się samo; przerwanie przez GDY
+    let prog = crate::parser::parse_program("*) N = N + 1.\nPOWTORZ : L = 0. (-1.) 2.").unwrap();
+    let mut it = Interp::new(&prog).unwrap();
+    it.set_max_steps(1000);
+    let e = it.run(&mut StringInput::new(""), &mut String::new());
+    assert_eq!(e.unwrap_err().kind, ErrorKind::StepLimit);
+    let src = "CALKOWITE : I\n*) N = N + 1.\nGDY N > 3. : 9, INACZEJ NASTEPNY\nPOWTORZ : L = 0. (-1.) 2.\n9) STOP 1";
+    assert!(matches!(run(src).1, Ok(Termination::Stop(_))));
+}
+
+#[test]
+fn powtorz_t14_common_start_nested_loops() {
+    // T14 [SB 59]: `* *)` — dwa zasięgi o wspólnym początku, J wewnętrzne; 3*4 = 12 ciał
+    let src = "CALKOWITE : I, J, N\n* *) N = N + 1\nPOWTORZ : J = 0 (1) 3\nPOWTORZ : I = 0 (1) 2";
+    assert_eq!((ivar(src, "N"), ivar(src, "I"), ivar(src, "J")), (12, 2, 3));
+}
+
+#[test]
+fn powtorz_separate_stars_nested() {
+    // 05 §6.2 p. 3–4: `*)` … `*)` … POWTORZ … POWTORZ paruje pozycyjnie (stos)
+    let src =
+        "CALKOWITE : I, J, N\n*) J = 0\n*) N = N + 1\nPOWTORZ : J = 0 (1) 1\nPOWTORZ : I = 0 (1) 2";
+    assert_eq!(ivar(src, "N"), 6);
+}
+
+#[test]
+fn powtorz_t24_triangle_inner_limit_depends_on_outer() {
+    // T24 [G 94]: `POWTORZ : J = 0 (1) I` w zasięgu zewnętrznym; wspólny początek
+    let src = "CALKOWITE : I, J, N\n* *) N = N + 1\nPOWTORZ : J = 0 (1) I\nPOWTORZ : I = 0 (1) 3";
+    assert_eq!(ivar(src, "N"), 1 + 2 + 3 + 4);
+}
+
+#[test]
+fn powtorz_t15_label_on_powtorz_runs_test() {
+    // T15 [SB 70]: etykieta na POWTORZ = test; skok na nią z wnętrza; 4! = 24, 0! = 1
+    let body = |k: i32| {
+        format!(
+            "CALKOWITE : I, J, K\nK = {k}\n*)GDY I = 0 : NASTEPNY, INACZEJ 1\nJ = 1\nSKOCZ DO 2\n1) J = J ◊ I\n2) POWTORZ : I = 0 (1) K"
+        )
+    };
+    assert_eq!(ivar(&body(4), "J"), 24);
+    assert_eq!(ivar(&body(0), "J"), 1);
+}
+
+#[test]
+fn powtorz_jump_out_keeps_value() {
+    // 05 §6.5 [W2 131, SB 63]: wyskok z zasięgu dozwolony, zmienna zachowuje ostatnią wartość
+    let src = "CALKOWITE : I\n*) GDY I = 2 : 9, INACZEJ NASTEPNY\nPOWTORZ : I = 0 (1) 5\n9) A = 1";
+    assert_eq!(ivar(src, "I"), 2);
+}
+
+#[test]
+fn powtorz_star_position_relative_to_label() {
+    // 05 §6.2 p. 7, §6.5 [G 95]: `*) 3)` — skok na 3 omija inicjalizację; `* 3)` ≡ `3)*)` ją wykonuje
+    let pre = "CALKOWITE : I, N\nI = 2\nSKOCZ DO 3\n*) 3) N = N + 1\nPOWTORZ : I = 0 (1) 4";
+    let post = "CALKOWITE : I, N\nI = 2\nSKOCZ DO 3\n* 3) N = N + 1\nPOWTORZ : I = 0 (1) 4";
+    let post2 = "CALKOWITE : I, N\nI = 2\nSKOCZ DO 3\n3)*) N = N + 1\nPOWTORZ : I = 0 (1) 4";
+    assert_eq!(ivar(pre, "N"), 3); // I = 2, 3, 4
+    assert_eq!(ivar(post, "N"), 5);
+    assert_eq!(ivar(post2, "N"), 5);
+    // przejście przez zdanie (bez skoku) inicjalizuje w obu postaciach
+    let fall = "CALKOWITE : I, N\nI = 2\n*) 3) N = N + 1\nPOWTORZ : I = 0 (1) 4";
+    assert_eq!(ivar(fall, "N"), 5);
+}
+
+#[test]
+fn powtorz_t19_skoczdo_resets_variable_forever() {
+    // T19 [G 95–96]: `*4) GDY I = 2 …` / `SKOCZ DO 4` zeruje I przy każdym skoku: bez końca
+    let src = "CALKOWITE : I\n*4) GDY I = 2 : 5A, INACZEJ 6\n5A) I = I + 1\nSKOCZ DO 4\n6) POWTORZ OD 4 : I = 0 (1) 4";
+    let prog = crate::parser::parse_program(src).unwrap();
+    let mut it = Interp::new(&prog).unwrap();
+    it.set_max_steps(10_000);
+    let e = it
+        .run(&mut StringInput::new(""), &mut String::new())
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::StepLimit);
+}
+
+#[test]
+fn powtorz_translation_errors() {
+    // 05 §6.2 p. 5 [G 378–379]: 10 = POWTORZ bez gwiazdki, 26 = nadmiar gwiazdek, 31 = typy
+    let e = err("CALKOWITE : I\nPOWTORZ : I = 0 (1) 2");
+    assert!(e.message.contains("10"), "{e}");
+    let e = err("CALKOWITE : I\n*) I = 0");
+    assert!(e.message.contains("26"), "{e}");
+    let e = err("CALKOWITE : I\n*) I = 0\nPOWTORZ : I = 0 (1.) 2");
+    assert!(e.message.contains("31"), "{e}");
+    let e = err("*) A = 0.\nPOWTORZ : A = 0 (1.) 2.");
+    assert!(e.message.contains("31"), "{e}");
+}
+
+#[test]
+fn multi_assign_checked_statically_t9() {
+    // T9 [G 102]: identyczne zmienne kontrolujące = błąd; poprawne wymaga bloków (UNSUPPORTED)
+    let e = err("CALKOWITE : I\nBLOK (3,3) : A\nA (=I, =I) = 0");
+    assert_eq!(e.kind, ErrorKind::Program);
+    let e = err("CALKOWITE : I\nBLOK (3) : A\nA (=I) = 0");
+    assert_eq!(e.kind, ErrorKind::Unsupported);
+}
+
+#[test]
+fn gdy_klucz_default_all_off() {
+    // 05 §8 [G 105]: bez `KLUCZE` wszystkie klucze 0 → INACZEJ
+    let src = "GDY KLUCZ 7 : 1A, INACZEJ 1B\n1A) DRUKUJ (1) : 1\nSTOP 1\n1B) DRUKUJ (1) : 2";
+    assert_eq!(out(src), " 2");
+}
+
+#[test]
+fn gdy_klucz_header_and_default_precedence() {
+    // 05 §8, 10 §2.4 [G 249]: czołówka `KLUCZE : 4,7` ustawia klucze; ma pierwszeństwo przed domyślnymi
+    let body =
+        "TRANSLACJA\nGDY KLUCZ 7 : 1A, INACZEJ 1B\n1A) DRUKUJ (1) : 1\nSTOP 1\n1B) DRUKUJ (1) : 2";
+    let run_with = |src: &str, def: Option<&[u8]>| {
+        let prog = crate::parser::parse_program(src).unwrap();
+        let mut it = Interp::new(&prog).unwrap();
+        if let Some(d) = def {
+            it.set_default_keys(d);
+        }
+        let mut o = String::new();
+        it.run(&mut StringInput::new(""), &mut o).unwrap();
+        o
+    };
+    let with_hdr = format!("KLUCZE : 4,7\n{body}");
+    assert_eq!(run_with(&with_hdr, None), " 1");
+    assert_eq!(run_with(&with_hdr, Some(&[])), " 1");
+    assert_eq!(run_with(&format!("KLUCZE : 4\n{body}"), None), " 2");
+    assert_eq!(run_with(body, Some(&[7])), " 1");
+    assert_eq!(run_with(body, Some(&[6])), " 2");
+}
+
+#[test]
+fn gdy_klucz_index_expression_and_range() {
+    // 05 §8 [G 106]: numer = wyrażenie całkowite (0..23); poza zakresem błąd
+    let prog = crate::parser::parse_program(
+        "CALKOWITE : I\nI = 8\nGDY KLUCZ I - 1 : 1A, INACZEJ 1B\n1A) STOP 1\n1B) STOP 2",
+    )
+    .unwrap();
+    let mut it = Interp::new(&prog).unwrap();
+    it.set_default_keys(&[7]);
+    assert!(it.key(7) && !it.key(8));
+    assert_eq!(
+        it.run(&mut StringInput::new(""), &mut String::new())
+            .unwrap(),
+        Termination::Stop(Some("1".into()))
+    );
+    assert_eq!(
+        err("GDY KLUCZ 24 : 1A, INACZEJ 1A\n1A) STOP 1").kind,
+        ErrorKind::Program
+    );
+    assert!(parse_key_list("1, 5,7").unwrap() == vec![1, 5, 7]);
+    assert!(parse_key_list("24").is_err());
 }

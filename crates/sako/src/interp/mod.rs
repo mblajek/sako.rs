@@ -2,6 +2,9 @@
 //! arytmetyka całkowita ([`Int24`]) i ułamkowa ([`Flt48`]), `DRUKUJ (a1[,a2[,a3]])`, `TEKST`,
 //! `LINIA`, `SPACJA`, `STRONA`, `CZYTAJ` zmiennych prostych, `NIWELUJ NADMIARY`.
 //!
+//! M3 (część): `POWTORZ` z gwiazdkami [05 §6], `GDY KLUCZ` [05 §8], kontrola przypisania
+//! wielokrotnego [05 §2.2] (wykonanie wymaga bloków).
+//!
 //! Rdzeń nie używa `std::io`: wejście i wyjście to traity [`Input`] i [`Output`].
 //! Wszystko, czego nie umie jeszcze (funkcje elementarne = M3, bloki, `POWTORZ`,
 //! podprogramy…), kończy wykonanie błędem [`ErrorKind::Unsupported`], odróżnialnym od
@@ -56,6 +59,26 @@ const SGN_ZERO_GIVES_ZERO: bool = false;
 /// Dojście do `KONIEC` bez `STOP`: traktujemy jak normalne zakończenie (nie błąd).
 // PO 3.1 — decyzja: jak `STOP` z przyczyną zakończenia; zmiana na `true` robi z tego błąd.
 pub const KONIEC_WITHOUT_STOP_IS_ERROR: bool = false;
+
+/// Liczba kluczy rejestru kluczy ZAM-41: 0..=23 [G 105, 05 §8].
+pub const KEY_COUNT: u8 = 24;
+
+/// Lista numerów kluczy `n1,n2,…` (czołówka `KLUCZE`, opcja `klucze=` pliku konfiguracji)
+/// [G 249, 10 §2.4]; każdy numer 0..=23, błąd 206 dla złego numeru.
+pub fn parse_key_list(text: &str) -> Result<Vec<u8>, String> {
+    let mut keys = Vec::new();
+    for part in text.split(',') {
+        let t: String = part.chars().filter(|c| !c.is_whitespace()).collect();
+        if t.is_empty() {
+            continue;
+        }
+        match t.parse::<u8>() {
+            Ok(n) if n < KEY_COUNT => keys.push(n),
+            _ => return Err(format!("zły numer klucza „{t}” (0..23), błąd 206")),
+        }
+    }
+    Ok(keys)
+}
 
 /// Domyślny limit kroków (ochrona przed pętlą nieskończoną).
 pub const DEFAULT_MAX_STEPS: u64 = 50_000_000;
@@ -183,6 +206,33 @@ fn overflow_mode(prog: &Program) -> Result<OverflowMode, RunError> {
     Ok(mode)
 }
 
+/// Czołówka `KLUCZE [: n1,…]`: `None`, gdy zdania nie ma [G 249]. Rozpoznają 4 pierwsze litery.
+fn header_keys(prog: &Program) -> Result<Option<u32>, RunError> {
+    let mut found = None;
+    for h in &prog.header {
+        let t: String = h.text.chars().filter(|c| !c.is_whitespace()).collect();
+        if !t.to_uppercase().starts_with("KLUC") {
+            continue;
+        }
+        let list = t.split_once(':').map_or("", |(_, l)| l);
+        let ks = parse_key_list(list).map_err(|m| program_error(h.line, None, m))?;
+        found = Some(ks.iter().fold(0u32, |r, k| r | (1 << k)));
+    }
+    Ok(found)
+}
+
+/// Jak sterowanie wchodzi na zdanie: decyduje, które inicjalizacje zasięgów `POWTORZ` się wykonują.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    /// Kolejne zdanie lub `NASTEPNY`: wszystkie wskaźniki zasięgu.
+    Fall,
+    /// Skok na etykietę: tylko wskaźniki stojące po etykiecie [05 §6.2 p. 7, G 95].
+    Jump,
+    /// Powrót pętli `p` na etykietę `e1` rozwinięcia: tuż po jej `i = j`, więc inicjalizacje
+    /// zasięgów wewnętrznych (późniejszych na liście) wykonują się znów [G 93, 05 §6.3].
+    After(usize),
+}
+
 /// Interpreter jednego programu.
 pub struct Interp<'p> {
     prog: &'p Program,
@@ -198,6 +248,16 @@ pub struct Interp<'p> {
     overflow: OverflowFlag,
     soft_errors: Vec<SoftError>,
     max_steps: u64,
+    /// Rejestr kluczy: bit `n` = klucz `n` w stanie 1 [G 105].
+    keys: u32,
+    /// Czołówka miała `KLUCZE`: ma pierwszeństwo przed [`Interp::set_default_keys`] [10 §2.4].
+    keys_from_header: bool,
+    /// Indeks zdania z gwiazdką → zdania `POWTORZ` (kolejność: od zewnętrznego), inicjalizowane
+    /// przy wejściu przez przejście (`pre`) albo także przez skok na etykietę (`post`).
+    /// Wpis `(POWTORZ, po_etykiecie)`; kolejność: od zewnętrznego.
+    inits: HashMap<usize, Vec<(usize, bool)>>,
+    /// Indeks zdania `POWTORZ` → indeks zdania z początkiem zasięgu (etykieta `e1`).
+    loop_start: HashMap<usize, usize>,
 }
 
 impl<'p> Interp<'p> {
@@ -263,6 +323,40 @@ impl<'p> Interp<'p> {
             }
         }
         let mode = overflow_mode(prog)?;
+        let header_keys = header_keys(prog)?;
+        // Parowanie `POWTORZ` ze wskaźnikami zasięgu: stos, najbliższy niesparowany [05 §6.2 p. 3].
+        let mut inits: HashMap<usize, Vec<(usize, bool)>> = HashMap::new();
+        let mut loop_start = HashMap::new();
+        let mut stack: Vec<(usize, bool)> = Vec::new();
+        for (i, s) in prog.sentences.iter().enumerate() {
+            for k in 0..s.stars {
+                stack.push((i, k >= s.stars - s.stars_after));
+            }
+            if matches!(s.node, Stmt::Powtorz { .. }) {
+                let Some((start, post)) = stack.pop() else {
+                    // Błąd translacji 10 [G 378].
+                    return Err(program_error(
+                        s.line,
+                        None,
+                        "błąd translacji 10: POWTORZ bez wskaźnika zasięgu (gwiazdki)",
+                    ));
+                };
+                loop_start.insert(i, start);
+                inits.entry(start).or_default().push((i, post));
+            }
+        }
+        if let Some(&(i, _)) = stack.last() {
+            // Błąd translacji 26 [G 379].
+            return Err(program_error(
+                prog.sentences[i].line,
+                None,
+                "błąd translacji 26: więcej gwiazdek niż zdań POWTORZ",
+            ));
+        }
+        // Najpierw zewnętrzny (późniejszy POWTORZ), potem wewnętrzny; kolejność PO 6 [05 §6.6].
+        for v in inits.values_mut() {
+            v.reverse();
+        }
         let mut literals = HashMap::new();
         for s in &prog.sentences {
             for e in stmt_exprs(&s.node) {
@@ -292,6 +386,10 @@ impl<'p> Interp<'p> {
             overflow: OverflowFlag::new(),
             soft_errors: Vec::new(),
             max_steps: DEFAULT_MAX_STEPS,
+            keys: header_keys.unwrap_or(0),
+            keys_from_header: header_keys.is_some(),
+            inits,
+            loop_start,
         };
         it.check()?;
         Ok(it)
@@ -300,6 +398,22 @@ impl<'p> Interp<'p> {
     /// Zmienia limit kroków.
     pub fn set_max_steps(&mut self, n: u64) {
         self.max_steps = n;
+    }
+
+    /// Ustawia klucze domyślne (opcja CLI, plik konfiguracji); czołówka `KLUCZE` ma pierwszeństwo
+    /// [docs/interpreter.md §5.1]. Domyślnie wszystkie klucze są w stanie 0.
+    pub fn set_default_keys(&mut self, keys: &[u8]) {
+        if !self.keys_from_header {
+            self.keys = keys
+                .iter()
+                .filter(|&&k| k < KEY_COUNT)
+                .fold(0, |r, k| r | (1 << k));
+        }
+    }
+
+    /// Stan klucza `n` (0..=23) w rejestrze kluczy.
+    pub fn key(&self, n: u8) -> bool {
+        n < KEY_COUNT && self.keys & (1 << n) != 0
     }
 
     /// Stan wskaźnika nadmiaru stałoprzecinkowego [03 §7.1].
@@ -465,6 +579,58 @@ impl<'p> Interp<'p> {
                 Stmt::Gdy { then_, else_, .. } | Stmt::GdyBylNadmiar { then_, else_ } => {
                     self.check_target(then_, line)?;
                     self.check_target(else_, line)?;
+                }
+                Stmt::GdyKlucz { key, then_, else_ } => {
+                    self.need_int(key, line, "numer klucza w GDY KLUCZ")?;
+                    self.check_target(then_, line)?;
+                    self.check_target(else_, line)?;
+                }
+                // Wszystkie parametry jednego typu: błąd translacji 31 [G 93, 379].
+                Stmt::Powtorz {
+                    var,
+                    start,
+                    step,
+                    limit,
+                    ..
+                } => {
+                    let tys = [
+                        Some(self.name_ty(var)),
+                        self.typecheck(start, line)?,
+                        self.typecheck(step, line)?,
+                        self.typecheck(limit, line)?,
+                    ];
+                    let known: Vec<Ty> = tys.iter().flatten().copied().collect();
+                    if known.windows(2).any(|w| w[0] != w[1]) {
+                        return Err(program_error(
+                            line,
+                            None,
+                            "błąd translacji 31: parametry POWTORZ różnych typów",
+                        ));
+                    }
+                }
+                // Zmienne kontrolujące całkowite i różne [05 §2.2, G 100–102 przykład 5].
+                Stmt::AssignMulti { indices, .. } => {
+                    let mut seen = HashSet::new();
+                    for m in indices {
+                        if let MultiIndex::Control(n) = m {
+                            if !self.is_int_name(n) {
+                                return Err(program_error(
+                                    line,
+                                    None,
+                                    format!("zmienna kontrolująca {n} musi być całkowita"),
+                                ));
+                            }
+                            if !seen.insert(key4(n)) {
+                                return Err(program_error(
+                                    line,
+                                    None,
+                                    format!(
+                                        "zmienna kontrolująca {n} powtórzona (G 102, przykład 5)"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
                 }
                 Stmt::SkoczWedlug { index, targets } => {
                     self.need_int(index, line, "numer w SKOCZ WEDLUG")?;
@@ -749,6 +915,7 @@ impl<'p> Interp<'p> {
         let n = prog.sentences.len();
         let mut pc = 0usize;
         let mut steps = 0u64;
+        let mut entry = Entry::Fall;
         while pc < n {
             steps += 1;
             if steps > self.max_steps {
@@ -767,6 +934,21 @@ impl<'p> Interp<'p> {
                     "translacja warunkowa (apostrof): nieobsługiwana",
                 ));
             }
+            // Inicjalizacje zasięgów `*)` zastępują zdania `i = j` [05 §6.3, G 93].
+            if let Some(list) = self.inits.get(&pc) {
+                let todo: Vec<usize> = match entry {
+                    Entry::Fall => list.iter().map(|&(p, _)| p).collect(),
+                    Entry::Jump => list.iter().filter(|e| e.1).map(|&(p, _)| p).collect(),
+                    Entry::After(q) => {
+                        let at = list.iter().position(|e| e.0 == q).map_or(0, |k| k + 1);
+                        list[at..].iter().map(|&(p, _)| p).collect()
+                    }
+                };
+                for p in todo {
+                    self.init_loop(p)?;
+                }
+            }
+            entry = Entry::Fall;
             let mut next = pc + 1;
             match &s.node {
                 Stmt::Assign { target, value } => match target {
@@ -782,16 +964,16 @@ impl<'p> Interp<'p> {
                 Stmt::AssignMulti { .. } => {
                     return Err(unsupported(
                         line,
-                        "przypisanie wielokrotne (bloki = M3): nieobsługiwane",
+                        "przypisanie wielokrotne wymaga bloków (inna porcja M3): nieobsługiwane",
                     ))
                 }
-                Stmt::SkoczDo(t) => next = self.resolve(t, pc),
+                Stmt::SkoczDo(t) => next = self.resolve(t, pc, &mut entry),
                 Stmt::SkoczWedlug { index, targets } => {
                     let i = self.eval_int(index, line, "numer w SKOCZ WEDLUG")?.to_i32();
                     // Numeracja od 0; poza zakresem błąd [05 §5, PO 3.3: 0..n, błąd poza].
                     let t = usize::try_from(i).ok().and_then(|i| targets.get(i));
                     match t {
-                        Some(t) => next = self.resolve(t, pc),
+                        Some(t) => next = self.resolve(t, pc, &mut entry),
                         None => {
                             return Err(program_error(
                                 line,
@@ -826,12 +1008,31 @@ impl<'p> Interp<'p> {
                         Rel::Greater => gt,
                         Rel::Equal => eq,
                     };
-                    next = self.resolve(if yes { then_ } else { else_ }, pc);
+                    next = self.resolve(if yes { then_ } else { else_ }, pc, &mut entry);
                 }
                 // Bada i kasuje wskaźnik nadmiaru; tylko to zdanie go kasuje [G 104, 03 §7.1].
                 Stmt::GdyBylNadmiar { then_, else_ } => {
                     let yes = self.overflow.test_and_clear();
-                    next = self.resolve(if yes { then_ } else { else_ }, pc);
+                    next = self.resolve(if yes { then_ } else { else_ }, pc, &mut entry);
+                }
+                // Stan klucza w rejestrze kluczy; numer 0..23 [G 105, 05 §8].
+                Stmt::GdyKlucz { key, then_, else_ } => {
+                    let k = self.eval_int(key, line, "numer klucza")?.to_i32();
+                    let Some(k) = u8::try_from(k).ok().filter(|&k| k < KEY_COUNT) else {
+                        return Err(program_error(
+                            line,
+                            None,
+                            format!("GDY KLUCZ: numer {k} poza zakresem 0..23"),
+                        ));
+                    };
+                    let yes = self.key(k);
+                    next = self.resolve(if yes { then_ } else { else_ }, pc, &mut entry);
+                }
+                Stmt::Powtorz { .. } => {
+                    if let Some(start) = self.step_loop(pc)? {
+                        next = start;
+                        entry = Entry::After(pc);
+                    }
                 }
                 Stmt::Stop(t) => {
                     let label = match t {
@@ -893,7 +1094,7 @@ impl<'p> Interp<'p> {
                         }
                     }
                 }
-                Stmt::Powtorz { .. } | Stmt::Blok { .. } | Stmt::Unsupported { .. } => {
+                Stmt::Blok { .. } | Stmt::Unsupported { .. } => {
                     return Err(unsupported(
                         line,
                         format!("zdanie {} nieobsługiwane", stmt_name(&s.node)),
@@ -905,12 +1106,73 @@ impl<'p> Interp<'p> {
         Ok(Termination::EndOfText)
     }
 
-    fn resolve(&self, t: &Target, pc: usize) -> usize {
+    fn resolve(&self, t: &Target, pc: usize, entry: &mut Entry) -> usize {
         match t {
             Target::Next => pc + 1,
             // Istnienie etykiet sprawdza `check`.
-            Target::Label(l) => self.labels[&l.key().to_uppercase()],
+            Target::Label(l) => {
+                *entry = Entry::Jump;
+                self.labels[&l.key().to_uppercase()]
+            }
         }
+    }
+
+    /// Wartość zmiennej sterującej (bez wartości: 0 [G 58]).
+    fn var_value(&self, n: &Name) -> Value {
+        self.vars
+            .get(&key4(n))
+            .copied()
+            .unwrap_or(if self.is_int_name(n) {
+                Value::Int(Int24::ZERO)
+            } else {
+                Value::Flt(Flt48::ZERO)
+            })
+    }
+
+    /// `i = j` wskaźnika zasięgu dla zdania `POWTORZ` o indeksie `p` [G 93, 96].
+    fn init_loop(&mut self, p: usize) -> Result<(), RunError> {
+        let s = &self.prog.sentences[p];
+        let Stmt::Powtorz { var, start, .. } = &s.node else {
+            unreachable!("parowanie wskazuje tylko POWTORZ")
+        };
+        let v = self.eval(start, s.line)?;
+        let v = self.convert(self.is_int_name(var), v);
+        self.vars.insert(key4(var), v);
+        Ok(())
+    }
+
+    /// Zdanie `POWTORZ` o indeksie `p`: test po ciele, krok, powrót [05 §6.3–6.4, G 93, 96].
+    /// Zwraca indeks zdania, na które wraca pętla, albo `None` przy wyjściu.
+    fn step_loop(&mut self, p: usize) -> Result<Option<usize>, RunError> {
+        let s = &self.prog.sentences[p];
+        let line = s.line;
+        let Stmt::Powtorz {
+            var, step, limit, ..
+        } = &s.node
+        else {
+            unreachable!()
+        };
+        let i = self.var_value(var);
+        let l = self.eval(limit, line)?;
+        let done = match (i, l) {
+            // Całkowite: `GDY i = l` [G 93].
+            (Value::Int(a), Value::Int(b)) => a == b,
+            // Ułamkowe: `GDY ABS(k/2) > ABS(i-l)` [G 96–97]; k liczone przy każdym teście.
+            _ => {
+                let k = self.eval(step, line)?;
+                let half = self.binary(BinOp::Div, k, Value::Int(Int24::from_i64(2).0), line)?;
+                let diff = self.binary(BinOp::Sub, i, l, line)?;
+                half.to_flt().abs().gt(diff.to_flt().abs())
+            }
+        };
+        if done {
+            return Ok(None);
+        }
+        let k = self.eval(step, line)?;
+        let v = self.binary(BinOp::Add, i, k, line)?;
+        let v = self.convert(self.is_int_name(var), v);
+        self.vars.insert(key4(var), v);
+        Ok(Some(self.loop_start[&p]))
     }
 
     /// Wydruk jednej wartości wg liczby parametrów `DRUKUJ` [07 §2.1–2.5].
@@ -977,7 +1239,33 @@ fn stmt_names(s: &Stmt, out: &mut HashSet<String>) {
             lvalue(target, out);
             expr(value, out);
         }
-        Stmt::SkoczWedlug { index, .. } => expr(index, out),
+        Stmt::SkoczWedlug { index, .. } | Stmt::GdyKlucz { key: index, .. } => expr(index, out),
+        Stmt::Powtorz {
+            var,
+            start,
+            step,
+            limit,
+            ..
+        } => {
+            out.insert(key4(var));
+            [start, step, limit].into_iter().for_each(|e| expr(e, out));
+        }
+        Stmt::AssignMulti {
+            name,
+            indices,
+            value,
+        } => {
+            out.insert(key4(name));
+            expr(value, out);
+            for m in indices {
+                match m {
+                    MultiIndex::Expr(e) => expr(e, out),
+                    MultiIndex::Control(n) => {
+                        out.insert(key4(n));
+                    }
+                }
+            }
+        }
         Stmt::Gdy { left, right, .. } => {
             expr(left, out);
             expr(right, out);
@@ -1000,7 +1288,6 @@ fn stmt_names(s: &Stmt, out: &mut HashSet<String>) {
 
 fn stmt_name(s: &Stmt) -> String {
     match s {
-        Stmt::Powtorz { .. } => "POWTORZ".into(),
         Stmt::Blok { .. } => "BLOK".into(),
         Stmt::Unsupported { kind, .. } => format!("{kind:?}"),
         _ => "?".into(),
@@ -1095,8 +1382,15 @@ fn stmt_exprs(s: &Stmt) -> Vec<&Expr> {
             lvalue(target, &mut v);
             v.push(value);
         }
-        Stmt::AssignMulti { value, .. } => v.push(value),
-        Stmt::SkoczWedlug { index, .. } => v.push(index),
+        Stmt::AssignMulti { indices, value, .. } => {
+            for m in indices {
+                if let MultiIndex::Expr(e) = m {
+                    v.push(e);
+                }
+            }
+            v.push(value);
+        }
+        Stmt::SkoczWedlug { index, .. } | Stmt::GdyKlucz { key: index, .. } => v.push(index),
         Stmt::Gdy { left, right, .. } => v.extend([left, right]),
         Stmt::Powtorz {
             start, step, limit, ..

@@ -62,6 +62,9 @@ pub struct Sentence {
     pub labels: Vec<Label>,
     /// Liczba gwiazdek w prefiksie (wskaźnik zasięgu `POWTORZ`, 02 §4, 05 §6.2).
     pub stars: u8,
+    /// Ile z `stars` stoi „po etykiecie” (`3)*)`, `* 3)`): skok na etykietę wykonuje
+    /// inicjalizację zasięgu (05 §6.2 p. 7, [G 91, 95]).
+    pub stars_after: u8,
     /// Treść po prefiksie, z przeniesieniami scalonymi (`,-` + NL → `,`).
     pub body: Vec<SrcChar>,
 }
@@ -353,11 +356,12 @@ impl Source {
     pub fn next_sentence(&mut self) -> Result<Option<Sentence>, SourceError> {
         let mut labels: Vec<Label> = Vec::new();
         let mut stars: u32 = 0;
+        let mut stars_after: u32 = 0;
         loop {
             // 1. Pominięcie pustych i komentarzy, wykrycie DANE.
             let first = loop {
                 let Some(line) = self.lines.get(self.pos) else {
-                    return Ok(self.leftover(labels, stars));
+                    return Ok(self.leftover(labels, stars, stars_after));
                 };
                 let sig = significant_upper(&line.text);
                 if sig.is_empty() || is_comment(&sig) {
@@ -367,7 +371,7 @@ impl Source {
                 if sig == ['D', 'A', 'N', 'E'] {
                     self.data_from = Some(self.pos + 1);
                     self.pos = self.lines.len();
-                    return Ok(self.leftover(labels, stars));
+                    return Ok(self.leftover(labels, stars, stars_after));
                 }
                 break self.pos;
             };
@@ -441,7 +445,7 @@ impl Source {
             }
 
             // 3. Prefiks: gwiazdki i etykiety.
-            let rest = Self::split_prefix(&body, &mut labels, &mut stars)?;
+            let rest = Self::split_prefix(&body, &mut labels, &mut stars, &mut stars_after)?;
             let body = body.split_off(rest);
             if body.iter().all(|c| is_insignificant(c.ch)) {
                 // Same etykiety/gwiazdki: dotyczą następnego zdania (02 §4).
@@ -452,13 +456,14 @@ impl Source {
                 last_line,
                 labels,
                 stars: stars.min(255) as u8,
+                stars_after: stars_after.min(255) as u8,
                 body,
             }));
         }
     }
 
     /// Zdanie z samymi etykietami na końcu źródła (parser zgłosi brak treści).
-    fn leftover(&self, labels: Vec<Label>, stars: u32) -> Option<Sentence> {
+    fn leftover(&self, labels: Vec<Label>, stars: u32, stars_after: u32) -> Option<Sentence> {
         if labels.is_empty() && stars == 0 {
             return None;
         }
@@ -468,6 +473,7 @@ impl Source {
             last_line: line,
             labels,
             stars: stars.min(255) as u8,
+            stars_after: stars_after.min(255) as u8,
             body: Vec::new(),
         })
     }
@@ -479,6 +485,7 @@ impl Source {
         body: &[SrcChar],
         labels: &mut Vec<Label>,
         stars: &mut u32,
+        stars_after: &mut u32,
     ) -> Result<usize, SourceError> {
         let mut i = 0;
         let mut after_star = false;
@@ -492,6 +499,17 @@ impl Source {
             match c.ch {
                 '*' => {
                     *stars += 1;
+                    // „Po etykiecie”: gwiazdka za etykietą albo ciąg gwiazdek bez `)` (`* 3)`).
+                    let mut k = j + 1;
+                    while body
+                        .get(k)
+                        .is_some_and(|c| is_insignificant(c.ch) || c.ch == '*')
+                    {
+                        k += 1;
+                    }
+                    if !labels.is_empty() || body.get(k).is_none_or(|c| c.ch != ')') {
+                        *stars_after += 1;
+                    }
                     i = j + 1;
                     after_star = true;
                 }

@@ -327,6 +327,12 @@ pub enum Stmt {
         then_: Target,
         else_: Target,
     },
+    /// `GDY KLUCZ w : e1, INACZEJ e2` [G 105]: stan klucza `w` (0..23) w rejestrze kluczy.
+    GdyKlucz {
+        key: Expr,
+        then_: Target,
+        else_: Target,
+    },
     /// `POWTORZ [OD e] : i = j (k) l`; `OD e` jest bez znaczenia [G 90], ale zachowane.
     Powtorz {
         from: Option<LabelRef>,
@@ -378,6 +384,8 @@ pub struct Labeled<T> {
     pub labels: Vec<Label>,
     /// Liczba wskaźników zasięgu powtarzania `*` w prefiksie.
     pub stars: u8,
+    /// Ile z gwiazdek stoi po etykiecie (skok na etykietę je wykonuje), 05 §6.2 p. 7.
+    pub stars_after: u8,
     /// Wiersz źródła, w którym zaczyna się zdanie.
     pub line: u32,
     /// Apostrof/`?` na początku: translacja warunkowa [G 221].

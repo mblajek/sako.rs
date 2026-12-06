@@ -69,7 +69,7 @@ const KNOWN_PARSE_ERROR: &[&str] = &[
 ];
 
 /// Oczekiwane liczności klas: (PASS, FAIL, UNSUPPORTED, PARSE-ERROR, SKIP).
-const EXPECTED_COUNTS: [usize; 5] = [62, 6, 75, 9, 0];
+const EXPECTED_COUNTS: [usize; 5] = [63, 6, 74, 9, 0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Class {

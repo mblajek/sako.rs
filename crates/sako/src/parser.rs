@@ -840,6 +840,17 @@ fn parse_keyword(kw: Keyword, len: usize, rest: &[Token], eof: (u32, u32)) -> R<
             let else_ = c.inaczej_target()?;
             Stmt::GdyBylNadmiar { then_, else_ }
         }
+        // `GDY KLUCZ w : e1, INACZEJ e2` [G 105, 05 §8].
+        Keyword::GdyKlucz => {
+            let key = c.expr()?;
+            c.expect(Tok::Colon, "„:” w GDY KLUCZ")?;
+            let then_ = c.target()?;
+            c.expect(Tok::Comma, "„,” przed INACZEJ")?;
+            // W druku G „e1,,” (05 §8); drugi przecinek jest zbędny.
+            c.eat(Tok::Comma);
+            let else_ = c.inaczej_target()?;
+            Stmt::GdyKlucz { key, then_, else_ }
+        }
         // `POWTORZOD` (9 znaków) = z `OD e`; `OD` bez znaczenia [G 90].
         Keyword::Powtorz => return parse_powtorz(rest, len == "POWTORZOD".len(), eof),
         Keyword::Stop => {
@@ -1124,6 +1135,7 @@ pub fn parse_program(text: &str) -> R<Program> {
         sentences.push(Labeled {
             labels: s.labels,
             stars: s.stars,
+            stars_after: s.stars_after,
             line: s.line,
             conditional: lexed.conditional,
             node: stmt,
@@ -1768,10 +1780,10 @@ mod tests {
             Stmt::Unsupported { kind, .. } => kind,
             o => panic!("{s}: {o:?}"),
         };
-        assert_eq!(
-            kind("GDY KLUCZ 7 : 1A, INACZEJ 2"),
-            UnsupportedKind::Keyword(Keyword::GdyKlucz)
-        );
+        assert!(matches!(
+            stmt("GDY KLUCZ 7 : 1A, INACZEJ 2"),
+            Stmt::GdyKlucz { .. }
+        ));
         assert_eq!(kind("A [ B ◊ C"), UnsupportedKind::LogicAssign);
         assert_eq!(kind("(*A,B) = F(X)"), UnsupportedKind::OperationalAssign);
         assert_eq!(kind("F( ) = A + 1"), UnsupportedKind::FunctionValueAssign);

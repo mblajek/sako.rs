@@ -74,7 +74,8 @@ fn main() -> ExitCode {
         }
     };
 
-    // Konfiguracja maszyny: na razie tylko wczytana, klucze są ignorowane (§4.5).
+    // Konfiguracja maszyny (§4.5): na razie używamy tylko `klucze=` (rejestr kluczy GDY KLUCZ).
+    let mut config_keys: Vec<u8> = Vec::new();
     let config_path = match &args.machine {
         Some(p) => Some(p.clone()),
         None => std::path::Path::new("sako.ini")
@@ -84,7 +85,16 @@ fn main() -> ExitCode {
     if let Some(p) = config_path {
         match std::fs::read_to_string(&p) {
             Ok(t) => {
-                let _config = ini::Config::parse(&t);
+                let config = ini::Config::parse(&t);
+                if let Some(k) = config.get("klucze") {
+                    match sako::interp::parse_key_list(k) {
+                        Ok(v) => config_keys = v,
+                        Err(m) => {
+                            eprintln!("sako: {p}: klucze: {m}");
+                            return ExitCode::from(2);
+                        }
+                    }
+                }
             }
             Err(e) => {
                 eprintln!("sako: {p}: {e}");
@@ -111,6 +121,9 @@ fn main() -> ExitCode {
         Ok(i) => i,
         Err(e) => return report(&args.program, &e),
     };
+
+    // Czołówka `KLUCZE` ma pierwszeństwo przed plikiem konfiguracji (§4.5).
+    interp.set_default_keys(&config_keys);
 
     // Dane: te z programu (po `DANE`), jeśli są; inaczej plik z -d, inaczej stdin (§4.5).
     let mut input: Box<dyn Input> = if let Some(d) = &program.data {

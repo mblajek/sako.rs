@@ -22,8 +22,7 @@ impl Config {
         Config { values }
     }
 
-    /// Wartość klucza (ostatnie wystąpienie). Na razie używana tylko w testach.
-    #[allow(dead_code)]
+    /// Wartość klucza (ostatnie wystąpienie).
     pub fn get(&self, key: &str) -> Option<&str> {
         self.values
             .iter()
