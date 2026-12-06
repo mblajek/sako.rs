@@ -4,6 +4,7 @@ pub mod decimal;
 pub mod elem;
 pub mod flt48;
 pub mod int24;
+pub mod octal;
 
 pub use decimal::{
     format_fixed, format_float, parse_data_number, parse_flt_literal, DataError, DataNumber,

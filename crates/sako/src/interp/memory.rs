@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::num::decimal::DataError;
+use crate::num::octal::{parse_octal, parse_octal_lenient, OctError, OctWord};
 
 /// Co robić z dostępem do słowa poza całą pamięcią programu (poza wszystkimi blokami).
 /// G nie sprawdza zakresów w ogóle [G 70, 06 §3.8], ale w modelu płaskim adres poza pulą nie ma
@@ -19,10 +20,11 @@ pub const OUT_OF_POOL_IS_ERROR: bool = true;
 // PO 7 (P7): granicy źródła nie podają; 4 Mi słów chroni tylko przed wyczerpaniem pamięci hosta.
 pub const MAX_POOL_WORDS: usize = 1 << 22;
 
-/// `IL` (liczba danych bloku ≠ rozmiar) kończy program. G 388 pisze „po sygnalizacji liczy dalej”,
-/// ale dane za blokiem trafiłyby w obcą pamięć; pliki testów książkowych (G 132–133) oczekują błędu.
-// Polityka własna: `false` = błąd miękki (`SoftError`), blok bez zmian, program liczy dalej.
-pub const IL_IS_FATAL: bool = true;
+/// `IL` (liczba danych bloku ≠ rozmiar): G 388 pisze „po sygnalizacji liczy dalej” [07 §5], więc
+/// domyślnie błąd miękki (`SoftError`): blok bez zmian, program liczy dalej. `true` = kończy program
+/// (zbyt wiele danych w oryginale wchodziłoby w obcą pamięć).
+// Polityka własna (bez numeru PO).
+pub const IL_IS_FATAL: bool = false;
 
 /// Zadeklarowany blok lub tablica.
 pub(super) struct BlockDecl {
@@ -147,11 +149,19 @@ pub(super) fn scan_data_line(line: &str, lenient_sign: bool) -> Vec<DataTok> {
 }
 
 /// Słowa pamięci z danych zdania `TABLICA`: dokładnie `size` liczb i wiersz `*` [G 72–74].
-fn table_words(data: &[RawLine], int: bool, size: usize, line: u32) -> Result<Vec<u32>, RunError> {
+fn table_words(
+    data: &[RawLine],
+    int: bool,
+    size: usize,
+    line: u32,
+    octal: bool,
+) -> Result<Vec<u32>, RunError> {
     let mut nums: Vec<String> = Vec::new();
     let mut closed = false;
     'lines: for l in data {
-        for t in scan_data_line(&l.text, true) {
+        let toks = scan_data_line(&l.text, !octal);
+        let toks = if octal { join_dots(toks) } else { toks };
+        for t in toks {
             match t {
                 DataTok::Star => {
                     closed = true;
@@ -176,6 +186,10 @@ fn table_words(data: &[RawLine], int: bool, size: usize, line: u32) -> Result<Ve
     }
     let mut words = Vec::with_capacity(size * 2);
     for t in &nums {
+        if octal {
+            push_octal_words(&mut words, t, int, line)?;
+            continue;
+        }
         match parse_data_number(t) {
             Ok(DataNumber::Int(i)) if int => words.push(i.to_word()),
             Ok(DataNumber::Int(i)) => {
@@ -199,6 +213,88 @@ fn table_words(data: &[RawLine], int: bool, size: usize, line: u32) -> Result<Ve
         }
     }
     Ok(words)
+}
+
+/// Liczba oktalna z danych `TABLICA OKTALNA` jako słowa pamięci: całkowita tylko krótka,
+/// ułamkowa długa albo krótka dopełniona zerami z prawej [G 76–78, 03 §4.1].
+fn push_octal_words(words: &mut Vec<u32>, t: &str, int: bool, line: u32) -> Result<(), RunError> {
+    match parse_octal(t) {
+        Ok(OctWord::Short(w)) if int => words.push(w),
+        // PO 6 (brak numeru): długa liczba w tablicy całkowitej jak „stała ułamkowa” (36).
+        Ok(OctWord::Long(..)) if int => {
+            return Err(err_tr(
+                line,
+                36,
+                "w tablicy oktalnej typu całkowitego wystąpiła liczba długa",
+            ))
+        }
+        Ok(w) => {
+            let v = w.to_long();
+            words.extend([(v >> 24) as u32 & 0xFF_FFFF, v as u32 & 0xFF_FFFF]);
+        }
+        Err(OctError::Digit) => {
+            return Err(err_tr(
+                line,
+                9,
+                &format!("liczba oktalna „{t}”: cyfra 8 lub 9 albo ponad 16 cyfr"),
+            ))
+        }
+        Err(OctError::Malformed) => {
+            return Err(err_tr(line, 4, &format!("niepoprawna liczba „{t}”")))
+        }
+    }
+    Ok(())
+}
+
+/// Dane oktalne: liczba kończąca się kropką łączy się z następną (`11. 22. 11. 1` = `11.22.11.1`).
+// 07 §4.5: spacje po kropkach w danych G 136 uznajemy za nieistotne (pytanie p. 9 tamże).
+pub(super) fn join_dots(toks: Vec<DataTok>) -> Vec<DataTok> {
+    let mut out: Vec<DataTok> = Vec::new();
+    let mut glue = false;
+    for t in toks {
+        match (t, glue) {
+            (DataTok::Num(s), true) => {
+                if let Some(DataTok::Num(prev)) = out.last_mut() {
+                    prev.push_str(&s);
+                    glue = prev.ends_with('.');
+                }
+            }
+            (DataTok::Num(s), false) => {
+                glue = s.ends_with('.');
+                out.push(DataTok::Num(s));
+            }
+            (t, _) => {
+                glue = false;
+                out.push(t);
+            }
+        }
+    }
+    out
+}
+
+/// Wartość z danych oktalnych dla zmiennej danego typu [07 §4.5, G 136–137]: cyfry 8 i 9
+/// pomijane z błędem miękkim `ZP` [G 390]; zła postać lub liczba długa dla całkowitej: `BC`.
+pub(super) fn parse_octal_value(
+    t: &str,
+    int: bool,
+    soft: &mut Vec<SoftError>,
+    line: u32,
+) -> Result<Value, &'static str> {
+    let (w, skipped) = parse_octal_lenient(t).map_err(|_| "BC")?;
+    if skipped {
+        soft.push(SoftError { code: "ZP", line });
+    }
+    Ok(match (int, w) {
+        (true, OctWord::Short(w)) => Value::Int(Int24::from_word(w)),
+        (true, OctWord::Long(..)) => return Err("BC"),
+        (false, w) => {
+            let v = w.to_long();
+            Value::Flt(Flt48::from_words(
+                (v >> 24) as u32 & 0xFF_FFFF,
+                v as u32 & 0xFF_FFFF,
+            ))
+        }
+    })
 }
 
 struct Entry {
@@ -247,10 +343,11 @@ pub(super) fn layout(prog: &Program, declared: &HashSet<String>) -> Result<Layou
                     blocks_e.push(e);
                 }
             }
-            Stmt::Tablica { dims, name, data } => {
+            Stmt::Tablica { dims, name, data } | Stmt::TablicaOktalna { dims, name, data } => {
+                let octal = matches!(s.node, Stmt::TablicaOktalna { .. });
                 let mut e = make(name, dims, s.line)?;
                 let size: usize = e.dims.iter().product();
-                e.data = Some(table_words(data, e.int, size, s.line)?);
+                e.data = Some(table_words(data, e.int, size, s.line, octal)?);
                 known.insert(e.key.clone());
                 tables_e.push(e);
             }
@@ -549,12 +646,214 @@ impl Interp<'_> {
         Ok(())
     }
 
+    /// Wartość wyrażenia logicznego [G 140–151, 04 §5.2]: słowo krótkie (24 bity) albo długie
+    /// (48 bitów); iloczyn i suma sprowadzają krótkie do długiego dopisując zerowe słowo [G 146].
+    pub(super) fn eval_logic(&self, e: &LogExpr, line: u32) -> Result<OctWord, RunError> {
+        use crate::num::octal::rotate;
+        let mut st: Vec<OctWord> = Vec::with_capacity(8);
+        let pop = |st: &mut Vec<OctWord>| st.pop().expect("RPN logiczne: brak operandu");
+        for it in &e.items {
+            match it {
+                LogItem::Const(w) => st.push(*w),
+                LogItem::Var(n) => {
+                    let v = if self.blocks.contains_key(&key4(n)) {
+                        self.read_elem(n, &[], line)?
+                    } else {
+                        self.var_value(n)
+                    };
+                    st.push(match v {
+                        Value::Int(i) => OctWord::Short(i.to_word()),
+                        Value::Flt(f) => {
+                            let (a, b) = f.to_words();
+                            OctWord::Long(a, b)
+                        }
+                    });
+                }
+                LogItem::ShiftConst(_) | LogItem::ShiftVar { .. } => {
+                    let n = match it {
+                        LogItem::ShiftConst(n) => *n,
+                        LogItem::ShiftVar { name, neg } => {
+                            let Value::Int(i) = self.var_value(name) else {
+                                return Err(err_tr(line, 38, "ułamkowa liczba przesunięć"));
+                            };
+                            let v = i64::from(i.to_i32());
+                            if *neg {
+                                -v
+                            } else {
+                                v
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    let r = match pop(&mut st) {
+                        OctWord::Short(w) => OctWord::Short(rotate(u64::from(w), n, 24) as u32),
+                        l => OctWord::from_long(rotate(l.to_long(), n, 48)),
+                    };
+                    st.push(r);
+                }
+                LogItem::Not => {
+                    let r = match pop(&mut st) {
+                        OctWord::Short(w) => OctWord::Short(!w & 0xFF_FFFF),
+                        l => OctWord::from_long(!l.to_long() & 0xFFFF_FFFF_FFFF),
+                    };
+                    st.push(r);
+                }
+                LogItem::And | LogItem::Or => {
+                    let b = pop(&mut st);
+                    let a = pop(&mut st);
+                    let f = |x: u64, y: u64| {
+                        if matches!(it, LogItem::And) {
+                            x & y
+                        } else {
+                            x | y
+                        }
+                    };
+                    st.push(match (a, b) {
+                        (OctWord::Short(x), OctWord::Short(y)) => {
+                            OctWord::Short(f(u64::from(x), u64::from(y)) as u32)
+                        }
+                        (a, b) => OctWord::from_long(f(a.to_long(), b.to_long())),
+                    });
+                }
+            }
+        }
+        Ok(st.pop().expect("RPN logiczne: puste wyrażenie"))
+    }
+
+    /// `a [ b`: słowo krótkie rozszerzone do długiego (druga połowa zero), z długiego do
+    /// całkowitej trafia starsza połowa [G 150–151, 03 §4.2]. Bity zapisywane są bez zmian.
+    pub(super) fn assign_logic(
+        &mut self,
+        target: &Name,
+        w: OctWord,
+        line: u32,
+    ) -> Result<(), RunError> {
+        let int = if let Some(b) = self.blocks.get(&key4(target)) {
+            b.int
+        } else {
+            self.is_int_name(target)
+        };
+        let (hi, lo) = match w {
+            OctWord::Short(a) => (a, 0),
+            OctWord::Long(a, b) => (a, b),
+        };
+        let v = if int {
+            Value::Int(Int24::from_word(hi))
+        } else {
+            Value::Flt(Flt48::from_words(hi, lo))
+        };
+        if self.blocks.contains_key(&key4(target)) {
+            let a = self.elem_addr(target, &[], line)?;
+            self.store(a, v, line)
+        } else {
+            self.vars.insert(key4(target), v);
+            Ok(())
+        }
+    }
+
+    /// `CZYTAJ`/`CZYTAJ OKTALNIE`: lista zmiennych i bloków [G 129–137, 07 §4.1–4.5].
+    pub(super) fn exec_czytaj(
+        &mut self,
+        items: &[ReadItem],
+        input: &mut dyn Input,
+        line: u32,
+        octal: bool,
+    ) -> Result<(), RunError> {
+        for it in items {
+            match it {
+                ReadItem::Var(LValue::Var(name)) => {
+                    let int_target = self.is_int_name(name);
+                    let v = read_number(input, line, int_target, &mut self.soft_errors, octal)?;
+                    if self.blocks.contains_key(&key4(name)) {
+                        self.write_elem(name, &[], v, line)?;
+                    } else {
+                        self.vars.insert(key4(name), v);
+                    }
+                }
+                ReadItem::Var(LValue::Elem { name, indices }) => {
+                    if !self.blocks.contains_key(&key4(name)) {
+                        return Err(unsupported(line, "CZYTAJ: nieznany blok"));
+                    }
+                    let idx = self.eval_indices(indices, line)?;
+                    let v = read_number(
+                        input,
+                        line,
+                        self.is_int_name(name),
+                        &mut self.soft_errors,
+                        octal,
+                    )?;
+                    self.write_elem(name, &idx, v, line)?;
+                }
+                ReadItem::Block(name) => {
+                    if !self.blocks.contains_key(&key4(name)) {
+                        return Err(unsupported(line, "CZYTAJ: nieznany blok"));
+                    }
+                    self.read_block(input, name, line, octal)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `CZYTAJ WIERSZ : a`: kody KW6 znaków wiersza i NL do kolejnych słów bloku od elementu
+    /// zerowego, bez kontroli rozmiaru bloku [G 134–135, 07 §4.4]; koniec danych: `NU`, 62.
+    // Znak spoza KW6 (np. tabulator, polska litera) czytamy jako spację (PO 2.x: brak reguły w G).
+    pub(super) fn read_line_block(
+        &mut self,
+        input: &mut dyn Input,
+        name: &Name,
+        line: u32,
+    ) -> Result<(), RunError> {
+        let Some(text) = input.next_line() else {
+            return Err(program_error(
+                line,
+                Some("NU"),
+                "koniec danych w CZYTAJ WIERSZ (przyczyna 62)",
+            ));
+        };
+        let base = self.blocks[&key4(name)].base as i64;
+        let codes = text
+            .chars()
+            .map(|c| i32::from(kw6::from_char(c).unwrap_or(kw6::SP)))
+            .chain([i32::from(kw6::NL)]);
+        for (k, code) in codes.enumerate() {
+            let v = Value::Int(Int24::from_i32(code).0);
+            // Zbyt długi wiersz wychodzi poza pamięć: przyczyna 511 [G 135, 396].
+            self.store(base + k as i64, v, line)?;
+        }
+        Ok(())
+    }
+
+    /// `DRUKUJ WIERSZ : a`: słowa bloku jako kody KW6 do pierwszego NL włącznie [G 127, 07 §3.6];
+    /// brak NL do końca pamięci programu: błąd (przyczyna 511).
+    // Znak = 6 młodszych bitów słowa [W2 148]; w G wartość spoza 0–63 nie jest opisana.
+    pub(super) fn print_line_block(&self, name: &Name, line: u32) -> Result<String, RunError> {
+        let base = self.blocks[&key4(name)].base;
+        let mut s = String::new();
+        for &w in &self.mem[base.min(self.mem.len())..] {
+            let code = (w & 0o77) as u8;
+            if w == u32::from(kw6::NL) {
+                s.push('\n');
+                return Ok(s);
+            }
+            if let Some(c) = kw6::to_char(code) {
+                s.push(c);
+            }
+        }
+        Err(program_error(
+            line,
+            None,
+            format!("DRUKUJ WIERSZ {name}: brak NL w bloku (przyczyna 511, G 127–128)"),
+        ))
+    }
+
     /// `CZYTAJ : *A`: liczby do wiersza z `*`, dokładnie tyle co elementów [G 129–132, 07 §4.1–4.2].
     pub(super) fn read_block(
         &mut self,
         input: &mut dyn Input,
         name: &Name,
         line: u32,
+        octal: bool,
     ) -> Result<(), RunError> {
         let key = key4(name);
         let int = self.blocks[&key].int;
@@ -562,13 +861,16 @@ impl Interp<'_> {
         let mut nums: Vec<String> = Vec::new();
         'read: loop {
             let Some(text) = input.next_line() else {
+                // BK (`CZYTAJ`) / NC (`CZYTAJ OKTALNIE`): przyczyna 62 [G 387–388].
                 return Err(program_error(
                     line,
-                    Some("BK"),
+                    Some(if octal { "NC" } else { "BK" }),
                     "koniec danych w CZYTAJ (przyczyna 62)",
                 ));
             };
-            for t in scan_data_line(&text, false) {
+            let toks = scan_data_line(&text, false);
+            let toks = if octal { join_dots(toks) } else { toks };
+            for t in toks {
                 match t {
                     DataTok::Star => break 'read,
                     DataTok::Num(s) => nums.push(s),
@@ -589,19 +891,22 @@ impl Interp<'_> {
         let b = &self.blocks[&key];
         let base = b.base as i64;
         for (k, t) in nums.iter().enumerate() {
-            let parsed = parse_data_number(t).and_then(|n| {
-                if int {
-                    n.to_int().map(Value::Int)
-                } else {
-                    Ok(Value::Flt(n.to_flt()))
-                }
-            });
+            let parsed = if octal {
+                parse_octal_value(t, int, &mut self.soft_errors, line)
+            } else {
+                parse_data_number(t)
+                    .and_then(|n| {
+                        if int {
+                            n.to_int().map(Value::Int)
+                        } else {
+                            Ok(Value::Flt(n.to_flt()))
+                        }
+                    })
+                    .map_err(|e| e.code())
+            };
             // `BC` w elemencie bloku: błąd miękki, element dostaje 0 [G 387, 07 §5].
-            let v = parsed.unwrap_or_else(|e| {
-                self.soft_errors.push(SoftError {
-                    code: e.code(),
-                    line,
-                });
+            let v = parsed.unwrap_or_else(|code| {
+                self.soft_errors.push(SoftError { code, line });
                 if int {
                     Value::Int(Int24::ZERO)
                 } else {

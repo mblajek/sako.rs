@@ -8,6 +8,7 @@ porównanie: spacje-luźne
 
 ## Kod
 ```
+CALKOWITE : A
 A [00024673
 B [7152034643215760
 DRUKUJ OKTALNIE: A,B
@@ -19,4 +20,4 @@ DRUKUJ OKTALNIE: A,B
 ```
 
 ## Uwagi
-Odstępy między polami przepisano z druku; nie są pewne [JL 96]. Przypisania `A [00024673` i `B [7152034643215760` podane w tekście źródła. Dla porównania `CZYTAJ OKTALNIE` czyta `00024674` (krótkie) i `0002473107124562` (długie) [JL 95]; to tylko wartości, bez kodu.
+Odstępy między polami przepisano z druku; nie są pewne [JL 96]. Deklarację `CALKOWITE : A` dopisano, bo źródło opisuje `A` jako „krótką” (słowo 24-bitowe), a `B` jako „długą” [JL 96]. Przypisania `A [00024673` i `B [7152034643215760` podane w tekście źródła. Dla porównania `CZYTAJ OKTALNIE` czyta `00024674` (krótkie) i `0002473107124562` (długie) [JL 95]; to tylko wartości, bez kodu.

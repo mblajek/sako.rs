@@ -49,6 +49,16 @@ const KNOWN_FAIL: &[(&str, u32, &str)] = &[
         "oczekiwany wydruk SB 42 ma `+127` przed całkowitą (07 §2.9: G i JL dają spację), `N=` bez spacji i znaczniki `|`; liczby ułamkowe (`+6.000`, `+0.32100`) zgodne",
     ),
     (
+        "drukuj/jl-oktalnie.sako.md",
+        1,
+        "cyfry zgodne; rysunek JL 96 rozsuwa pola i podpisuje je klamrami (ilustracja), a G 138 / 07 §4.6: kolejne wydruki oktalne bez odstępu",
+    ),
+    (
+        "programy/g-127-drukuj-wiersz-120.sako.md",
+        1,
+        "błąd druku G 127: `A (=I) = 48` to kod cyfry `0` (KW6 48), nie `1` (49); interpreter drukuje 120 zer i NL (07 §3.6, PO 9); układ wydruku (pusty wiersz od `LINIA`) zgodny",
+    ),
+    (
         "wyrazenia/g-przypisanie.sako.md",
         3,
         "oczekiwany „błąd” to nadmiar stałoprzecinkowy 10^8 (03 §11.3 T29), nie błąd translacji ani wykonania; jak g-calkowite #8",
@@ -69,7 +79,7 @@ const KNOWN_PARSE_ERROR: &[&str] = &[
 ];
 
 /// Oczekiwane liczności klas: (PASS, FAIL, UNSUPPORTED, PARSE-ERROR, SKIP).
-const EXPECTED_COUNTS: [usize; 5] = [80, 6, 57, 9, 0];
+const EXPECTED_COUNTS: [usize; 5] = [105, 8, 30, 9, 0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Class {
@@ -189,10 +199,24 @@ fn run_case(case: &sako_testfile::Case, mode: Compare) -> (Class, String) {
             ),
             _ => (Class::Pass, String::new()),
         },
-        (Expect::Error(spec), Ok(_)) => (
-            Class::Fail,
-            format!("oczekiwano błędu ({spec:?}), program zakończył się poprawnie"),
-        ),
+        // Błąd miękki (G 388: „po sygnalizacji liczy dalej”, 07 §5): program mógł się zakończyć
+        // poprawnie, a błąd zgłosić. `H:XX` wymaga tego kodu, opis słowny dowolnego błędu miękkiego.
+        (Expect::Error(spec), Ok(_)) => {
+            let soft = it.soft_errors();
+            let seen = match spec {
+                ErrorSpec::Runtime(code) => soft.iter().any(|s| s.code == code),
+                ErrorSpec::Described(_) => !soft.is_empty(),
+                ErrorSpec::Translation(_) => false,
+            };
+            if seen {
+                (Class::Pass, String::new())
+            } else {
+                (
+                    Class::Fail,
+                    format!("oczekiwano błędu ({spec:?}), program zakończył się poprawnie"),
+                )
+            }
+        }
         (_, Err(e)) => (Class::Fail, e.to_string()),
         (Expect::Output(exp), Ok(_)) => match sako_testfile::outputs_match(exp, &out, mode) {
             Ok(()) => (Class::Pass, String::new()),

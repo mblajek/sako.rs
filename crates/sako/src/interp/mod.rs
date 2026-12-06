@@ -2,8 +2,9 @@
 //! arytmetyka całkowita ([`Int24`]) i ułamkowa ([`Flt48`]), `DRUKUJ (a1[,a2[,a3]])`, `TEKST`,
 //! `LINIA`, `SPACJA`, `STRONA`, `CZYTAJ` zmiennych prostych, `NIWELUJ NADMIARY`.
 //!
-//! M3 (część): `POWTORZ` z gwiazdkami [05 §6], `GDY KLUCZ` [05 §8], kontrola przypisania
-//! wielokrotnego [05 §2.2] (wykonanie wymaga bloków).
+//! M3: `POWTORZ` z gwiazdkami [05 §6], `GDY KLUCZ` [05 §8], przypisanie wielokrotne [05 §2.2],
+//! bloki i płaska pamięć, funkcje elementarne [04 §4.2], `TABLICA OKTALNA`, `CZYTAJ`/`DRUKUJ
+//! OKTALNIE`, `CZYTAJ`/`DRUKUJ WIERSZ`, zdania logiczne `a [ b` [04 §5, 07 §3.6, §4.4–4.6].
 //!
 //! Rdzeń nie używa `std::io`: wejście i wyjście to traity [`Input`] i [`Output`].
 //! Wszystko, czego nie umie jeszcze (funkcje elementarne = M3, bloki, `POWTORZ`,
@@ -16,7 +17,7 @@ mod memory;
 
 pub use format::fmt_int;
 pub use io::{Input, Output, StringInput};
-use memory::{layout, BlockDecl};
+use memory::{layout, parse_octal_value, BlockDecl};
 pub use memory::{IL_IS_FATAL, MAX_POOL_WORDS, OUT_OF_POOL_IS_ERROR};
 
 use crate::ast::*;
@@ -25,8 +26,10 @@ use crate::lexer::{Keyword, NumKind};
 use crate::num::decimal::{
     format_fixed, format_float, parse_data_number, parse_flt_literal, DataNumber, PrintError,
 };
+use crate::num::elem::{self, ElemError};
 use crate::num::flt48::{Flt48, FltError, OverflowMode};
 use crate::num::int24::{Int24, OverflowFlag, PowError};
+use crate::num::octal;
 use crate::source::RawLine;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -271,8 +274,6 @@ pub struct Interp<'p> {
     struct_dims: HashMap<usize, HashMap<String, Vec<usize>>>,
     /// Indeks wykonywanego zdania (wymiary `STRUKTURA` zależą od położenia w tekście).
     cur: usize,
-    /// Program ma `TABLICA OKTALNA` (jeszcze nieobsługiwaną): jej nazw nie znamy.
-    has_oktalna: bool,
 }
 
 impl<'p> Interp<'p> {
@@ -343,7 +344,7 @@ impl<'p> Interp<'p> {
                         }
                     }
                 }
-                Stmt::Tablica { name, .. } => {
+                Stmt::Tablica { name, .. } | Stmt::TablicaOktalna { name, .. } => {
                     if !blocks_seen.insert(key4(name)) || !used.insert(key4(name)) {
                         return Err(program_error(
                             s.line,
@@ -423,15 +424,6 @@ impl<'p> Interp<'p> {
             }
         }
         let lay = layout(prog, &declared)?;
-        let has_oktalna = prog.sentences.iter().any(|s| {
-            matches!(
-                s.node,
-                Stmt::Unsupported {
-                    kind: UnsupportedKind::Keyword(Keyword::TablicaOktalna),
-                    ..
-                }
-            )
-        });
         let it = Interp {
             prog,
             declared,
@@ -451,7 +443,6 @@ impl<'p> Interp<'p> {
             struct_stmts: lay.struct_stmts,
             struct_dims: HashMap::new(),
             cur: 0,
-            has_oktalna,
         };
         it.check()?;
         Ok(it)
@@ -642,9 +633,8 @@ impl<'p> Interp<'p> {
     }
 
     /// Zmienna indeksowana wymaga zadeklarowanego bloku: błąd translacji 33 [G 380].
-    /// Pomijane, gdy program ma `TABLICA OKTALNA` (jej nazw jeszcze nie rozpoznajemy).
     fn need_block(&self, n: &Name, line: u32) -> Result<(), RunError> {
-        if self.blocks.contains_key(&key4(n)) || self.has_oktalna {
+        if self.blocks.contains_key(&key4(n)) {
             Ok(())
         } else {
             Err(program_error(
@@ -747,7 +737,38 @@ impl<'p> Interp<'p> {
                         self.need_block(n, line)?;
                     }
                 }
-                Stmt::Czytaj(items) => {
+                // `CZYTAJ WIERSZ` / `DRUKUJ WIERSZ`: tylko bloki całkowite [G 127–128, 134–135].
+                Stmt::CzytajWiersz(names) | Stmt::DrukujWiersz(names) => {
+                    for n in names {
+                        self.need_block(n, line)?;
+                        if !self.blocks[&key4(n)].int {
+                            return Err(program_error(
+                                line,
+                                None,
+                                format!(
+                                    "błąd translacji 30: blok {n} jest ułamkowy, a powinien być całkowity"
+                                ),
+                            ));
+                        }
+                    }
+                }
+                // Argument przesunięcia ma być całkowity [G 145, błąd translacji 38].
+                Stmt::LogicAssign { value, .. } => {
+                    for it in &value.items {
+                        if let LogItem::ShiftVar { name, .. } = it {
+                            if !self.is_int_name(name) {
+                                return Err(program_error(
+                                    line,
+                                    None,
+                                    format!(
+                                        "błąd translacji 38: ułamkowa liczba przesunięć ({name})"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
+                Stmt::Czytaj(items) | Stmt::CzytajOktalnie(items) => {
                     for it in items {
                         match it {
                             ReadItem::Block(n) => self.need_block(n, line)?,
@@ -830,11 +851,11 @@ impl<'p> Interp<'p> {
                         Ok(Value::Flt(a.to_flt()))
                     }
                 },
-                // x^y = EXP(y·LN x) wymaga funkcji elementarnych [04 §4.6, JL 81].
-                Value::Flt(_) => Err(unsupported(
-                    line,
-                    "potęga o wykładniku ułamkowym: funkcje elementarne = M3",
-                )),
+                // x^y = EXP(y·LN x) [04 §4.6, G 51, 387–389, JL 81]; błędy `LN`/`EX` jak funkcje.
+                Value::Flt(y) => {
+                    let r = elem::pow(a.to_flt(), y);
+                    self.elem_result(r, line)
+                }
             };
         }
         let (x, y) = (a.to_flt(), b.to_flt());
@@ -957,19 +978,45 @@ impl<'p> Interp<'p> {
         }
     }
 
+    /// Wynik funkcji elementarnej. Błędy `LN`, `EX`, `TG`, `AR`, `AC` są miękkie: sygnał i wartość
+    /// zastępcza z Dodatku H (`ElemError::value`), program liczy dalej [04 §4.2, G 388–389,
+    /// 10 §3.2]. `ZN`/`ZP` kończą program (przyczyna 77), chyba że `NIWELUJ NADMIARY: TAK`:
+    /// wtedy nadmiar daje największą liczbę ze znakiem, niedomiar zero [03 §7.2, G 390].
+    fn elem_result(&mut self, r: elem::ElemResult, line: u32) -> Result<Value, RunError> {
+        match r {
+            Ok(v) => Ok(Value::Flt(v)),
+            Err(e) => {
+                if let Some(v) = e.value() {
+                    self.soft_errors.push(SoftError {
+                        code: e.code(),
+                        line,
+                    });
+                    return Ok(Value::Flt(v));
+                }
+                match (self.mode, e) {
+                    (OverflowMode::Saturate, ElemError::Underflow) => Ok(Value::Flt(Flt48::ZERO)),
+                    (OverflowMode::Saturate, ElemError::Overflow { negative }) => {
+                        Ok(Value::Flt(if negative { Flt48::MIN } else { Flt48::MAX }))
+                    }
+                    (_, ElemError::Underflow) => Err(flt_error(FltError::Underflow, line)),
+                    (_, ElemError::Overflow { negative }) => {
+                        Err(flt_error(FltError::Overflow { negative }, line))
+                    }
+                    _ => unreachable!("błędy z wartością obsłużono wyżej"),
+                }
+            }
+        }
+    }
+
     /// Funkcja standardowa na już obliczonych argumentach [04 §4.2, 03 §6.4].
     fn eval_call(&mut self, func: &Name, args: &[Value], line: u32) -> Result<Value, RunError> {
         let key = func.key3().to_uppercase();
         let want = match key.as_str() {
             "ABS" | "ENT" => Some(1),
-            "DIV" | "MOD" | "SGN" => Some(2),
+            "SIN" | "COS" | "TG" | "ASN" | "ACS" | "ATG" | "PWK" | "PWS" | "LN" | "EXP" => Some(1),
+            "DIV" | "MOD" | "SGN" | "ARC" => Some(2),
             "MAX" | "MIN" => None,
-            _ => {
-                return Err(unsupported(
-                    line,
-                    format!("funkcja {key}: funkcje elementarne = M3"),
-                ))
-            }
+            _ => return Err(unsupported(line, format!("funkcja {key}: nieobsługiwana"))),
         };
         let bad_count = match want {
             Some(n) => args.len() != n,
@@ -983,6 +1030,27 @@ impl<'p> Interp<'p> {
             ));
         }
         match key.as_str() {
+            // Funkcje elementarne: argument całkowity sprowadzany do ułamkowego [04 §4.2, G 298–302].
+            "SIN" | "COS" | "TG" | "ASN" | "ACS" | "ATG" | "PWK" | "PWS" | "LN" | "EXP" => {
+                let x = args[0].to_flt();
+                let r = match key.as_str() {
+                    "SIN" => elem::sin(x),
+                    "COS" => elem::cos(x),
+                    "TG" => elem::tg(x),
+                    "ASN" => elem::asn(x),
+                    "ACS" => elem::acs(x),
+                    "ATG" => elem::atg(x),
+                    "PWK" => elem::pwk(x),
+                    "PWS" => elem::pws(x),
+                    "LN" => elem::ln(x),
+                    _ => elem::exp(x),
+                };
+                self.elem_result(r, line)
+            }
+            "ARC" => {
+                let r = elem::arc(args[0].to_flt(), args[1].to_flt());
+                self.elem_result(r, line)
+            }
             "ABS" => Ok(match args[0] {
                 Value::Int(i) => Value::Int(self.overflow.absorb(i.abs())),
                 Value::Flt(f) => Value::Flt(f.abs()),
@@ -1145,7 +1213,7 @@ impl<'p> Interp<'p> {
                 } => self.assign_multi(name, indices, value, line)?,
                 Stmt::Struktura { dims, names } => self.exec_struktura(pc, dims, names, line)?,
                 // Deklaracje działają statycznie; dane `TABLICA` omijane przy wykonaniu [G 73–74].
-                Stmt::Blok { .. } | Stmt::Tablica { .. } => {}
+                Stmt::Blok { .. } | Stmt::Tablica { .. } | Stmt::TablicaOktalna { .. } => {}
                 Stmt::SkoczDo(t) => next = self.resolve(t, pc, &mut entry),
                 Stmt::SkoczWedlug { index, targets } => {
                     let i = self.eval_int(index, line, "numer w SKOCZ WEDLUG")?.to_i32();
@@ -1258,40 +1326,34 @@ impl<'p> Interp<'p> {
                     out.put_str(&" ".repeat(n));
                 }
                 Stmt::Strona => out.put_str("\x0c"),
-                Stmt::Czytaj(items) => {
+                Stmt::Czytaj(items) => self.exec_czytaj(items, input, line, false)?,
+                Stmt::CzytajOktalnie(items) => self.exec_czytaj(items, input, line, true)?,
+                Stmt::DrukujOktalnie(items) => {
                     for it in items {
-                        match it {
-                            ReadItem::Var(LValue::Var(name)) => {
-                                let int_target = self.is_int_name(name);
-                                let v =
-                                    read_number(input, line, int_target, &mut self.soft_errors)?;
-                                if self.blocks.contains_key(&key4(name)) {
-                                    self.write_elem(name, &[], v, line)?;
-                                } else {
-                                    self.vars.insert(key4(name), v);
-                                }
+                        let text = match self.eval(it, line)? {
+                            Value::Int(i) => octal::fmt_octal_short(i.to_word()),
+                            Value::Flt(f) => {
+                                let (a, b) = f.to_words();
+                                octal::fmt_octal_long(a, b)
                             }
-                            ReadItem::Var(LValue::Elem { name, indices }) => {
-                                if !self.blocks.contains_key(&key4(name)) {
-                                    return Err(unsupported(line, "CZYTAJ: nieznany blok"));
-                                }
-                                let idx = self.eval_indices(indices, line)?;
-                                let v = read_number(
-                                    input,
-                                    line,
-                                    self.is_int_name(name),
-                                    &mut self.soft_errors,
-                                )?;
-                                self.write_elem(name, &idx, v, line)?;
-                            }
-                            ReadItem::Block(name) => {
-                                if !self.blocks.contains_key(&key4(name)) {
-                                    return Err(unsupported(line, "CZYTAJ: nieznany blok"));
-                                }
-                                self.read_block(input, name, line)?;
-                            }
-                        }
+                        };
+                        out.put_str(&text);
                     }
+                }
+                Stmt::CzytajWiersz(names) => {
+                    for n in names {
+                        self.read_line_block(input, n, line)?;
+                    }
+                }
+                Stmt::DrukujWiersz(names) => {
+                    for n in names {
+                        let text = self.print_line_block(n, line)?;
+                        out.put_str(&text);
+                    }
+                }
+                Stmt::LogicAssign { target, value } => {
+                    let w = self.eval_logic(value, line)?;
+                    self.assign_logic(target, w, line)?;
                 }
                 Stmt::Unsupported { .. } => {
                     return Err(unsupported(
@@ -1472,7 +1534,22 @@ fn stmt_names(s: &Stmt, out: &mut HashSet<String>) {
         }
         Stmt::Drukuj { params, items } => params.iter().chain(items).for_each(|e| expr(e, out)),
         Stmt::Linia(Some(e)) | Stmt::Spacja(Some(e)) => expr(e, out),
-        Stmt::Czytaj(items) => {
+        Stmt::DrukujOktalnie(items) => items.iter().for_each(|e| expr(e, out)),
+        Stmt::CzytajWiersz(names) | Stmt::DrukujWiersz(names) => names.iter().for_each(|n| {
+            out.insert(key4(n));
+        }),
+        Stmt::LogicAssign { target, value } => {
+            out.insert(key4(target));
+            for it in &value.items {
+                match it {
+                    LogItem::Var(n) | LogItem::ShiftVar { name: n, .. } => {
+                        out.insert(key4(n));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Stmt::Czytaj(items) | Stmt::CzytajOktalnie(items) => {
             for it in items {
                 match it {
                     ReadItem::Var(l) => lvalue(l, out),
@@ -1518,6 +1595,7 @@ fn read_number(
     line: u32,
     int_target: bool,
     soft: &mut Vec<SoftError>,
+    octal: bool,
 ) -> Result<Value, RunError> {
     let zero = if int_target {
         Value::Int(Int24::ZERO)
@@ -1526,10 +1604,10 @@ fn read_number(
     };
     loop {
         let Some(text) = input.next_line() else {
-            // BK: koniec danych, przyczyna zakończenia 62 [G 387].
+            // BK (`CZYTAJ`) / NC (`CZYTAJ OKTALNIE`): koniec danych, przyczyna 62 [G 387–388].
             return Err(program_error(
                 line,
-                Some("BK"),
+                Some(if octal { "NC" } else { "BK" }),
                 "koniec danych w CZYTAJ (przyczyna 62)",
             ));
         };
@@ -1547,8 +1625,25 @@ fn read_number(
         if rest.is_empty() {
             continue;
         }
-        let tok = rest.split_whitespace().next().unwrap_or("");
-        let parsed = parse_data_number(tok).and_then(|n| match (int_target, n) {
+        let mut words = rest.split_whitespace();
+        let mut tok = words.next().unwrap_or("").to_string();
+        // Dane oktalne: liczba kończąca się kropką ciągnie się dalej [07 §4.5].
+        while octal && tok.ends_with('.') {
+            match words.next() {
+                Some(w) => tok.push_str(w),
+                None => break,
+            }
+        }
+        if octal {
+            return Ok(match parse_octal_value(&tok, int_target, soft, line) {
+                Ok(v) => v,
+                Err(code) => {
+                    soft.push(SoftError { code, line });
+                    zero
+                }
+            });
+        }
+        let parsed = parse_data_number(&tok).and_then(|n| match (int_target, n) {
             (true, n) => n.to_int().map(Value::Int),
             (false, DataNumber::Int(i)) => Ok(Value::Flt(Flt48::from_int24(i))),
             (false, DataNumber::Flt(f)) => Ok(Value::Flt(f)),
@@ -1596,16 +1691,18 @@ fn stmt_exprs(s: &Stmt) -> Vec<&Expr> {
         } => v.extend([start, step, limit]),
         Stmt::Drukuj { params, items } => v.extend(params.iter().chain(items)),
         Stmt::Linia(Some(e)) | Stmt::Spacja(Some(e)) => v.push(e),
-        Stmt::Czytaj(items) => {
+        Stmt::DrukujOktalnie(items) => v.extend(items),
+        Stmt::Czytaj(items) | Stmt::CzytajOktalnie(items) => {
             for it in items {
                 if let ReadItem::Var(l) = it {
                     lvalue(l, &mut v);
                 }
             }
         }
-        Stmt::Blok { dims, .. } | Stmt::Tablica { dims, .. } | Stmt::Struktura { dims, .. } => {
-            v.extend(dims)
-        }
+        Stmt::Blok { dims, .. }
+        | Stmt::Tablica { dims, .. }
+        | Stmt::TablicaOktalna { dims, .. }
+        | Stmt::Struktura { dims, .. } => v.extend(dims),
         _ => {}
     }
     v

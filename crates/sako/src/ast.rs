@@ -297,6 +297,31 @@ pub enum UnsupportedKind {
     FunctionValueAssign,
 }
 
+/// Element wyrażenia logicznego w RPN [G 140–151, 04 §5.2].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LogItem {
+    /// Liczba oktalna (krótka albo długa).
+    Const(crate::num::octal::OctWord),
+    /// Zmienna prosta.
+    Var(Name),
+    /// Przesunięcie cykliczne o stałą (dodatnia: w lewo) argumentu na szczycie stosu.
+    ShiftConst(i64),
+    /// Przesunięcie o wartość zmiennej całkowitej (`neg`: `(-i)`).
+    ShiftVar { name: Name, neg: bool },
+    /// Iloczyn logiczny `◊`.
+    And,
+    /// Suma logiczna `+`.
+    Or,
+    /// Negacja `-`.
+    Not,
+}
+
+/// Wyrażenie logiczne: lista [`LogItem`] w RPN.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct LogExpr {
+    pub items: Vec<LogItem>,
+}
+
 /// Zdanie.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stmt {
@@ -374,6 +399,25 @@ pub enum Stmt {
         dims: Vec<Expr>,
         name: Name,
         data: Vec<RawLine>,
+    },
+    /// `TABLICA OKTALNA (w1,…) : nazwa` i dane oktalne do wiersza `*` [G 76–78].
+    TablicaOktalna {
+        dims: Vec<Expr>,
+        name: Name,
+        data: Vec<RawLine>,
+    },
+    /// `CZYTAJ OKTALNIE : lista` [G 136].
+    CzytajOktalnie(Vec<ReadItem>),
+    /// `DRUKUJ OKTALNIE : wyrażenia` [G 138].
+    DrukujOktalnie(Vec<Expr>),
+    /// `CZYTAJ WIERSZ : bloki` [G 134].
+    CzytajWiersz(Vec<Name>),
+    /// `DRUKUJ WIERSZ : bloki` [G 127].
+    DrukujWiersz(Vec<Name>),
+    /// `a [ wyrażenie logiczne` [G 140–151].
+    LogicAssign {
+        target: Name,
+        value: LogExpr,
     },
     /// `STRUKTURA (w1,…) : nazwy` [G 79]: nowe zakresy indeksów bloków w czasie wykonania.
     Struktura {

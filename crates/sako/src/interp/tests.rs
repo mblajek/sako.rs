@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::num::decimal::parse_flt_literal;
+use crate::num::elem;
 
 fn run(src: &str) -> (String, Result<Termination, RunError>) {
     run_source(src, "")
@@ -132,13 +133,8 @@ fn negative_power_is_soft_error() {
 
 #[test]
 fn unsupported_is_not_program_error() {
-    // funkcje elementarne = M3, POWTORZ, potęga ułamkowa
-    for src in [
-        "A = SIN(1.)",
-        "A = 2. * 0.5",
-        "A = LN(2)",
-        "CALKOWITE : I\nTABLICA OKTALNA (1) : A\n1 2\n*",
-    ] {
+    // funkcja definiowana, formuła operacyjna: M4
+    for src in ["F( ) = 1.", "(*A,B) = F(X)"] {
         assert_eq!(err(src).kind, ErrorKind::Unsupported, "{src}");
     }
 }
@@ -910,21 +906,266 @@ fn czytaj_blocks() {
 
 #[test]
 fn czytaj_block_il() {
-    // 07 §4.3 p. 5–6 [G 132–133]: błędna liczba danych to IL
-    let e = run_source("BLOK (4) : A\nCZYTAJ : * A", "1 2\n3\n4\n*\n")
-        .1
-        .unwrap_err();
-    assert_eq!(e.code, Some("IL"));
-    let e = run_source(
+    // 07 §4.3 p. 5–6, §5 [G 132–133, 388]: błędna liczba danych to IL, po sygnale liczy dalej
+    let (it, _) = run_it("BLOK (4) : A\nCZYTAJ : * A\nB = 7.", "1 2\n3\n4\n*\n");
+    assert_eq!(it.soft_errors()[0].code, "IL");
+    assert_eq!(it.flt_var("B"), Some(lit("7.")));
+    let (it, _) = run_it(
         "BLOK (3) : A,B\nCZYTAJ : * A, * B",
-        "1 2 3 4\n1.1 1.2 1.3 1.4\n*\n",
-    )
-    .1
-    .unwrap_err();
-    assert_eq!(e.code, Some("IL"));
+        "1 2 3 4\n1.1 1.2 1.3 1.4\n*\n*\n",
+    );
+    assert!(it.soft_errors().iter().any(|e| e.code == "IL"));
     // brak gwiazdki do końca danych: BK
     let e = run_source("BLOK (1) : A\nCZYTAJ : * A", "1 2\n")
         .1
         .unwrap_err();
     assert_eq!(e.code, Some("BK"));
+}
+
+// ---------------------------------------------------------------- funkcje elementarne
+
+fn flt_of(src: &str) -> (Flt48, Vec<&'static str>) {
+    let (it, _) = run_it(src, "");
+    let codes = it.soft_errors().iter().map(|e| e.code).collect();
+    (it.flt_var("A").unwrap(), codes)
+}
+
+#[test]
+fn elementary_values_04_4_2() {
+    // 04 §4.2 [G 298–302]: wartości dokładne i zgodne z `num::elem`
+    for (src, want) in [
+        ("A = PWK(4.)", "2."),
+        ("A = PWK(4)", "2."), // argument całkowity sprowadzany do ułamkowego
+        ("A = PWK(-9.)", "-3."),
+        ("A = PWS(8.)", "2."),
+        ("A = PWS(-27.)", "-3."),
+        ("A = SIN(0.)", "0."),
+        ("A = COS(0.)", "1."),
+        ("A = EXP(0.)", "1."),
+        ("A = LN(1.)", "0."),
+        ("A = ATG(0.)", "0."),
+    ] {
+        let (v, soft) = flt_of(src);
+        assert!(v.eq_value(lit(want)), "{src}: {v:?}");
+        assert!(soft.is_empty(), "{src}");
+    }
+    let (v, _) = flt_of("A = ARC(0., 1.)");
+    assert!(v.eq_value(elem::arc(Flt48::ZERO, lit("1.")).unwrap()));
+    let (v, _) = flt_of("A = SIN(1.) * 2 + COS(1.) * 2");
+    assert!(v.eq_value(lit("1.")));
+}
+
+#[test]
+fn elementary_soft_errors_10_3_2() {
+    // 10 §3.2, 04 §4.2 [G 386–389]: błędy `LN`, `AC`, `EX`, `AR` liczą dalej z wartością z Dodatku H
+    let (v, soft) = flt_of("A = LN(-2.)");
+    assert!(v.eq_value(lit("-2.")) && soft == ["LN"]);
+    let (v, soft) = flt_of("A = LN(0.)");
+    assert!(v.is_zero() && soft == ["LN"]);
+    let (v, soft) = flt_of("A = ASN(2.)");
+    assert!(v.eq_value(lit("2.")) && soft == ["AC"]);
+    let (v, soft) = flt_of("A = EXP(200.)");
+    assert!(v.eq_value(lit("200.")) && soft == ["EX"]);
+    let (v, soft) = flt_of("A = ARC(0., 0.)");
+    assert!(v.is_zero() && soft == ["AR"]);
+    // program liczy dalej po błędzie miękkim
+    let (v, _) = flt_of("A = LN(0.)\nA = A + 1.");
+    assert!(v.eq_value(lit("1.")));
+}
+
+#[test]
+fn elementary_underflow_zp_and_niweluj() {
+    // 10 §3.2 [G 390]: ZP kończy program (77); NIWELUJ NADMIARY: TAK daje zero
+    let e = err("A = EXP(-200.)");
+    assert_eq!((e.kind, e.code), (ErrorKind::Program, Some("ZP")));
+    let src = "PROBLEM:SAKO,PROGRAM.\nNIWELUJ NADMIARY:TAK\nTRANSLACJA\n\nA = EXP(-200.)";
+    let (it, _) = run_it(src, "");
+    assert!(it.flt_var("A").unwrap().is_zero());
+}
+
+#[test]
+fn fractional_power_04_4_6() {
+    // 04 §4.6 [G 51, 387–389]: wykładnik ułamkowy przez LN i EXP; ujemna podstawa: błąd `LN`
+    let (v, soft) = flt_of("A = 2. * 0.5");
+    assert!(v.eq_value(elem::pow(lit("2."), lit("0.5")).unwrap()) && soft.is_empty());
+    let (v, _) = flt_of("A = 4 * 0.5");
+    assert!(v.eq_value(lit("2.")));
+    let (v, soft) = flt_of("A = (-2.) * 0.5");
+    assert!(v.eq_value(lit("-2.")) && soft == ["LN"]);
+    // wykładnik całkowity zostaje potęgą całkowitą
+    let (v, _) = flt_of("A = 2. * 3");
+    assert!(v.eq_value(lit("8.")));
+}
+
+// ---------------------------------------------------------------- oktalne
+
+fn words(f: Flt48) -> (u32, u32) {
+    f.to_words()
+}
+
+#[test]
+fn drukuj_oktalnie_07_7_7() {
+    // 07 §7.7 D1–D3 [G 139]
+    assert_eq!(out("DRUKUJ OKTALNIE : (16 + 9) ◊ 2"), "00.00.00.62");
+    assert_eq!(out("DRUKUJ OKTALNIE : 1.0"), "20.00.00.00.00.00.00.01");
+    assert_eq!(out("DRUKUJ OKTALNIE : 9,2"), "00.00.00.1100.00.00.02");
+    // D4–D5 [JL 97] (A całkowite, B ułamkowe)
+    assert_eq!(
+        out("CALKOWITE : A\nA [ 00024673\nB [ 7152034643215760\nDRUKUJ OKTALNIE : A,B"),
+        "00.02.46.73".to_string() + "71.52.03.46.43.21.57.60"
+    );
+    // D6 [G 139]: `*A` i stała oktalna nie są wyrażeniami arytmetycznymi
+    for src in ["DRUKUJ OKTALNIE : * A", "DRUKUJ OKTALNIE : 77.77.02"] {
+        assert!(run(src).1.is_err(), "{src}");
+    }
+}
+
+#[test]
+fn tablica_oktalna_06_9_p4_5() {
+    // 06 §9 p. 4–5 [G 77]
+    let src = "TABLICA OKTALNA (2) : A\nA (0) = 77.77.77.00.12.34.56.70\nA (1) = 77.77.77.00.1\nA (2) = 77.00.77\n*\nB = 1.";
+    with_it(src, "", |it| {
+        assert_eq!(words(flt_at(it, "A", &[0])), (0o77777700, 0o12345670));
+        assert_eq!(words(flt_at(it, "A", &[1])), (0o7, 0o77777001));
+        assert_eq!(words(flt_at(it, "A", &[2])), (0o00770077, 0));
+    });
+    let src = "CALKOWITE : C\nTABLICA OKTALNA (1,2) : C\n1 2 3\n4 5 66\n*\nA = C (1,2) + 10";
+    with_it(src, "", |it| {
+        assert_eq!(int_at(it, "C", &[1, 2]), 54);
+        assert!(it.flt_var("A").unwrap().eq_value(lit("64.")));
+    });
+    // cyfra 8 i 9 cyfr w tablicy całkowitej: błędy translacji 9 i 36 [G 78, 378]
+    for (data, code) in [("12345678", "9"), ("123456700", "36")] {
+        let src = format!("CALKOWITE : C\nTABLICA OKTALNA (0) : C\n{data}\n*");
+        let e = err(&src);
+        assert!(e.message.contains(&format!("translacji {code}")), "{e}");
+    }
+}
+
+#[test]
+fn czytaj_oktalnie_07_7_6_o1() {
+    // 07 §7.6 O1 [G 136–137]
+    let src = "CALKOWITE : I,J\nBLOK (2) : J,A,C\nCZYTAJ OKTALNIE : B, *J, *A, C, I";
+    let data = "WARTOSC B : 11. 22. 11. 1\nDANE DLA J:\n   1234.1234  111.222.33  1234\n      *\nA (0) = 1234567.012\nA (1) = 1234\nA (2) = 12345.12345.12345.1\n      *\nC DLA CZYTAJ OKTALNIE JEST ZMIENNA\nPROSTA = 12345.12345670\nI : 12    KONIEC DANYCH.\n";
+    with_it(src, data, |it| {
+        assert_eq!(words(it.flt_var("B").unwrap()), (0o01122111, 0));
+        assert_eq!(
+            [0, 1, 2].map(|k| int_at(it, "J", &[k])),
+            [0o12341234, 0o11122233, 0o1234]
+        );
+        assert_eq!(words(flt_at(it, "A", &[0])), (0o12, 0o34567012));
+        assert_eq!(words(flt_at(it, "A", &[1])), (0o00001234, 0));
+        assert_eq!(words(flt_at(it, "A", &[2])), (0o12345123, 0o45123451));
+        assert_eq!(words(flt_at(it, "C", &[0])), (0o00012345, 0o12345670));
+        assert_eq!(it.int_var("I"), Some(0o12));
+        assert!(it.soft_errors().is_empty());
+    });
+    // koniec danych: NC; cyfra 9: pominięta z ZP [G 388, 390]
+    let e = err("CZYTAJ OKTALNIE : B");
+    assert_eq!(e.code, Some("NC"));
+    let (it, _) = run_it("CALKOWITE : I\nCZYTAJ OKTALNIE : I", "129\n");
+    assert_eq!(it.int_var("I"), Some(0o12));
+    assert_eq!(it.soft_errors()[0].code, "ZP");
+}
+
+// ---------------------------------------------------------------- zdania logiczne
+
+/// Surowe słowo 24-bitowe zmiennej `I` (słowo logiczne, nie liczba ze znakiem).
+fn int_after(src: &str) -> i32 {
+    match run_it(src, "").0.vars["I"] {
+        Value::Int(i) => i.to_word() as i32,
+        v => panic!("nie całkowita: {v:?}"),
+    }
+}
+
+#[test]
+fn logic_assign_04_8_4() {
+    // 04 §5.2, §8.4 [G 150–151]: typy w `a [ b`
+    with_it("A [ 77.77.77.77.1", "", |it| {
+        assert_eq!(words(it.flt_var("A").unwrap()), (0o7, 0o77777771));
+    });
+    with_it("A [ 77.77", "", |it| {
+        assert_eq!(words(it.flt_var("A").unwrap()), (0o7777, 0));
+    });
+    assert_eq!(int_after("CALKOWITE : I\nI [ 77"), 0o77);
+    assert_eq!(int_after("CALKOWITE : I\nI [ 12345670.2"), 0o1);
+    // przesunięcia, iloczyn, negacja [G 145–148]
+    assert_eq!(int_after("CALKOWITE : I\nI [ 77 * 3"), 0o770);
+    assert_eq!(int_after("CALKOWITE : I\nI [ 77 * 9 * (-9)"), 0o77);
+    assert_eq!(int_after("CALKOWITE : I\nI [ 77 * 3 * 9 * 1"), 0o77 << 13);
+    assert_eq!(
+        int_after("CALKOWITE : I\nI [ 765.765.40 ◊ 012.345.67"),
+        0o34540
+    );
+    assert_eq!(int_after("CALKOWITE : I\nI [ -76.54.32.10"), 0o01234567);
+    with_it("A [ 654321 ◊ 77.77.77.77.7", "", |it| {
+        assert_eq!(words(it.flt_var("A").unwrap()), (1, 0));
+    });
+    // `A * I`, I = -2: w prawo o 2
+    assert_eq!(int_after("CALKOWITE : I,J\nJ = -2\nI [ 1 * J"), 1 << 22);
+    // priorytety: `-A*3◊B*4+C` = (-((A*3)◊(B*4))) + C [G 148, 150]
+    assert_eq!(
+        int_after("CALKOWITE : I,A,B,C\nA [ 17\nB [ 17\nC [ 0\nI [ -A*3◊B*4+C"),
+        0o77777617
+    );
+}
+
+#[test]
+fn logic_jl_przyklad_13() {
+    // 04 §8.4 [JL 155–157]: c = 43.57.61.02, d = -c, e = c+d, f = c*(-2), g = c*2, h = c◊e
+    let src = "CALKOWITE : C,D,E,F,G,H\nCZYTAJ OKTALNIE : C\nD [ -C\nE [ C+D\nF [ C*(-2)\nG [ C*2\nH [ C◊E\nDRUKUJ OKTALNIE : C,D,E,F,G,H";
+    let (o, r) = run_source(src, "43576102\n");
+    r.unwrap();
+    assert_eq!(
+        o,
+        "43.57.61.02".to_string()
+            + "34.20.16.75"
+            + "77.77.77.77"
+            + "50.73.74.20"
+            + "16.77.04.12"
+            + "43.57.61.02"
+    );
+}
+
+#[test]
+fn logic_translation_errors() {
+    // 04 §8.4, tests/from-books/logiczne [G 142, 145, 378, 380]
+    for (src, msg) in [
+        ("A [ 19.0", "9"),
+        ("A (I) [ 12.30", "indeksowana"),
+        ("B [ 1\nA [ 7 * B", "38"),
+        ("A [ 7 * 77.77.6", "38"),
+        ("A [ (7", "39"),
+        ("A [ SIN(2)", ""),
+    ] {
+        let e = err(src);
+        assert_eq!(e.kind, ErrorKind::Program, "{src}");
+        assert!(e.message.contains(msg), "{src}: {e}");
+    }
+}
+
+// ---------------------------------------------------------------- wiersze
+
+#[test]
+fn czytaj_i_drukuj_wiersz_07_3_6_4_4() {
+    // 07 §4.4: kody KW6 znaków i NL (58) od elementu zerowego; §3.6: druk do NL włącznie
+    let src = "CALKOWITE : A\nBLOK (20) : A\nCZYTAJ WIERSZ : A\nDRUKUJ WIERSZ : A";
+    let (it, o) = run_it(src, "Ala ma kota\n");
+    assert_eq!(o, "ALA MA KOTA\n");
+    assert_eq!(int_at(&it, "A", &[0]), 21);
+    assert_eq!(int_at(&it, "A", &[3]), 1);
+    assert_eq!(int_at(&it, "A", &[11]), 58);
+    // wiersz pusty też jest czytany (sam NL)
+    let (it, _) = run_it(src, "\n");
+    assert_eq!(int_at(&it, "A", &[0]), 58);
+    // koniec danych: NU [G 388]
+    assert_eq!(run_source(src, "").1.unwrap_err().code, Some("NU"));
+    // G 127: `A (=I) = 48`, `A (120) = 58` daje 120 znaków kodu 48 (cyfra `0`) i NL
+    let src = "CALKOWITE: A,I\nBLOK (120) : A\nA (=I)= 48\nA (120) = 58\nDRUKUJ WIERSZ : A";
+    assert_eq!(out(src), "0".repeat(120) + "\n");
+    // brak NL w pamięci: błąd [G 128]; blok ułamkowy: błąd translacji 30
+    let e = err("CALKOWITE: A,I\nBLOK (3) : A\nA (=I)= 48\nDRUKUJ WIERSZ : A");
+    assert!(e.message.contains("brak NL"), "{e}");
+    let e = err("BLOK (3) : A\nDRUKUJ WIERSZ : A");
+    assert!(e.message.contains("translacji 30"), "{e}");
 }

@@ -626,6 +626,189 @@ impl<'a> Cur<'a> {
         }
     }
 
+    /// Wyrażenie logiczne ZAM-41 (04 §5.2, [G 140–151]) algorytmem shunting-yard, wynik w RPN.
+    /// Priorytety od najsilniejszego: przesunięcie `*` (obsługiwane od razu, jako przyrostek),
+    /// iloczyn `◊`, negacja `-` (obejmuje cały iloczyn), suma `+`.
+    fn log_expr(&mut self) -> R<LogExpr> {
+        #[derive(PartialEq, Clone, Copy)]
+        enum LOp {
+            Paren,
+            Not,
+            And,
+            Or,
+        }
+        fn emit(out: &mut Vec<LogItem>, op: LOp) {
+            out.push(match op {
+                LOp::Not => LogItem::Not,
+                LOp::And => LogItem::And,
+                LOp::Or => LogItem::Or,
+                LOp::Paren => unreachable!(),
+            });
+        }
+        let mut out: Vec<LogItem> = Vec::new();
+        let mut ops: Vec<LOp> = Vec::new();
+        let mut operand = true;
+        let mut depth = 0usize;
+        loop {
+            let Some(t) = self.peek() else {
+                if operand {
+                    return self.err("oczekiwano wyrażenia logicznego");
+                }
+                break;
+            };
+            if operand {
+                match t.tok {
+                    Tok::Minus => {
+                        self.pos += 1;
+                        ops.push(LOp::Not);
+                    }
+                    Tok::LParen => {
+                        self.pos += 1;
+                        depth += 1;
+                        if depth > MAX_NESTING {
+                            return Err(ParseError::Translator {
+                                code: 20,
+                                line: t.line,
+                                col: t.col,
+                                message: "zbyt głębokie zagnieżdżenie nawiasów".into(),
+                            });
+                        }
+                        ops.push(LOp::Paren);
+                    }
+                    Tok::Number(_) => {
+                        self.pos += 1;
+                        let w = match crate::num::octal::parse_octal(&t.text) {
+                            Ok(w) => w,
+                            Err(crate::num::octal::OctError::Digit) => {
+                                return Err(ParseError::Translator {
+                                    code: 9,
+                                    line: t.line,
+                                    col: t.col,
+                                    message: format!(
+                                        "liczba oktalna „{}”: cyfra 8 lub 9 albo ponad 16 cyfr",
+                                        t.text
+                                    ),
+                                })
+                            }
+                            Err(_) => {
+                                return Err(ParseError::Translator {
+                                    code: 4,
+                                    line: t.line,
+                                    col: t.col,
+                                    message: format!("niepoprawna liczba oktalna „{}”", t.text),
+                                })
+                            }
+                        };
+                        out.push(LogItem::Const(w));
+                        operand = false;
+                    }
+                    // Pierwotne wyrażenie: tylko zmienna prosta, nie funkcja ani element [G 142].
+                    Tok::Name if self.kind_at(1) != Some(Tok::LParen) => {
+                        self.pos += 1;
+                        out.push(LogItem::Var(name_of(t)));
+                        operand = false;
+                    }
+                    _ => return self.err("oczekiwano pierwotnego wyrażenia logicznego"),
+                }
+                continue;
+            }
+            match t.tok {
+                // Przesunięcie stosuje się od razu do ostatniego operandu [G 142–145].
+                Tok::Star => {
+                    self.pos += 1;
+                    let item = self.shift_amount()?;
+                    out.push(item);
+                }
+                Tok::Mul => {
+                    self.pos += 1;
+                    while ops.last() == Some(&LOp::And) {
+                        emit(&mut out, ops.pop().unwrap());
+                    }
+                    ops.push(LOp::And);
+                    operand = true;
+                }
+                Tok::Plus => {
+                    self.pos += 1;
+                    while matches!(ops.last(), Some(LOp::And | LOp::Not | LOp::Or)) {
+                        emit(&mut out, ops.pop().unwrap());
+                    }
+                    ops.push(LOp::Or);
+                    operand = true;
+                }
+                Tok::RParen if depth > 0 => {
+                    self.pos += 1;
+                    depth -= 1;
+                    while let Some(op) = ops.pop() {
+                        if op == LOp::Paren {
+                            break;
+                        }
+                        emit(&mut out, op);
+                    }
+                }
+                _ => break,
+            }
+        }
+        while let Some(op) = ops.pop() {
+            if op == LOp::Paren {
+                // Błąd 39: brak nawiasu zamykającego [G 380].
+                return Err(ParseError::Translator {
+                    code: 39,
+                    line: self.eof.0,
+                    col: self.eof.1,
+                    message: "brak nawiasu zamykającego w wyrażeniu logicznym".into(),
+                });
+            }
+            emit(&mut out, op);
+        }
+        Ok(LogExpr { items: out })
+    }
+
+    /// Argument przesunięcia: liczba całkowita bez znaku, zmienna prosta albo `(-1)`, `(-i)`
+    /// [G 142–143]; ułamkowy lub oktalny: błąd translacji 38 [G 380].
+    fn shift_amount(&mut self) -> R<LogItem> {
+        let bad = |t: &Token| ParseError::Translator {
+            code: 38,
+            line: t.line,
+            col: t.col,
+            message: format!(
+                "niewłaściwy argument przesunięcia „{}” [G 145, 380]",
+                t.text
+            ),
+        };
+        match self.kind() {
+            Some(Tok::Number(NumKind::Int)) => {
+                let t = self.bump().unwrap();
+                t.text
+                    .parse::<i64>()
+                    .map(LogItem::ShiftConst)
+                    .map_err(|_| bad(t))
+            }
+            Some(Tok::Number(_)) => Err(bad(self.peek().unwrap())),
+            Some(Tok::Name) if self.kind_at(1) != Some(Tok::LParen) => Ok(LogItem::ShiftVar {
+                name: name_of(self.bump().unwrap()),
+                neg: false,
+            }),
+            Some(Tok::LParen) if self.kind_at(1) == Some(Tok::Minus) => {
+                self.pos += 2;
+                let item = match self.kind() {
+                    Some(Tok::Number(NumKind::Int)) => {
+                        let t = self.bump().unwrap();
+                        let v = t.text.parse::<i64>().map_err(|_| bad(t))?;
+                        LogItem::ShiftConst(-v)
+                    }
+                    Some(Tok::Name) => LogItem::ShiftVar {
+                        name: name_of(self.bump().unwrap()),
+                        neg: true,
+                    },
+                    _ => return self.err("oczekiwano liczby lub zmiennej w „(-…)”"),
+                };
+                self.expect(Tok::RParen, "„)” po „(-…”")?;
+                Ok(item)
+            }
+            _ => self.err("oczekiwano argumentu przesunięcia"),
+        }
+    }
+
     fn name_list(&mut self) -> R<Vec<Name>> {
         let mut v = vec![self.expect_name("nazwa")?];
         while self.eat(Tok::Comma) {
@@ -943,7 +1126,7 @@ fn parse_keyword(kw: Keyword, len: usize, rest: &[Token], eof: (u32, u32)) -> R<
             c.opt_colon();
             Stmt::Strona
         }
-        Keyword::Czytaj => {
+        Keyword::Czytaj | Keyword::CzytajOktalnie => {
             c.opt_colon();
             let mut items = Vec::new();
             loop {
@@ -956,7 +1139,36 @@ fn parse_keyword(kw: Keyword, len: usize, rest: &[Token], eof: (u32, u32)) -> R<
                     break;
                 }
             }
-            Stmt::Czytaj(items)
+            if kw == Keyword::CzytajOktalnie {
+                Stmt::CzytajOktalnie(items)
+            } else {
+                Stmt::Czytaj(items)
+            }
+        }
+        // `DRUKUJ OKTALNIE : a1,…`: wyrażenia arytmetyczne (nie `*A`, nie stałe oktalne) [G 138–139].
+        Keyword::DrukujOktalnie => {
+            c.opt_colon();
+            Stmt::DrukujOktalnie(c.expr_list()?)
+        }
+        // `CZYTAJ WIERSZ` / `DRUKUJ WIERSZ`: nazwy bloków bez gwiazdki [G 127, 134].
+        Keyword::CzytajWiersz | Keyword::DrukujWiersz => {
+            c.opt_colon();
+            let names = c.name_list()?;
+            if kw == Keyword::CzytajWiersz {
+                Stmt::CzytajWiersz(names)
+            } else {
+                Stmt::DrukujWiersz(names)
+            }
+        }
+        // `TABLICA OKTALNA (w1,…) : nazwa`; dane dopisuje `set_raw` [G 76, 06 §4.4].
+        Keyword::TablicaOktalna => {
+            let dims = c.dims_list()?;
+            c.opt_colon();
+            Stmt::TablicaOktalna {
+                dims,
+                name: c.expect_name("nazwa tablicy")?,
+                data: Vec::new(),
+            }
         }
         Keyword::Calkowite => {
             c.opt_colon();
@@ -1045,11 +1257,22 @@ fn parse_assignment(tokens: &[Token], eof: (u32, u32)) -> R<Stmt> {
                 }
             }
             match c.kind() {
-                Some(Tok::LBracket) => unsupported(if empty_parens {
-                    UnsupportedKind::FunctionValueAssign
-                } else {
-                    UnsupportedKind::LogicAssign
-                }),
+                Some(Tok::LBracket) if empty_parens => {
+                    unsupported(UnsupportedKind::FunctionValueAssign)
+                }
+                // `a [ b`: po lewej tylko zmienna prosta [G 141, 04 §5.2].
+                Some(Tok::LBracket) if indices.is_some() => {
+                    c.err("zmienna indeksowana po lewej stronie zdania logicznego [G 141]")
+                }
+                Some(Tok::LBracket) => {
+                    c.pos += 1;
+                    let value = c.log_expr()?;
+                    c.finish()?;
+                    Ok(Stmt::LogicAssign {
+                        target: name,
+                        value,
+                    })
+                }
                 Some(Tok::Eq) if empty_parens => unsupported(UnsupportedKind::FunctionValueAssign),
                 Some(Tok::Eq) => {
                     c.pos += 1;
@@ -1147,6 +1370,7 @@ pub fn parse_sentence(s: &Sentence, lexed: &Lexed) -> R<(Stmt, RawFollow)> {
 fn set_raw(stmt: &mut Stmt, raw: Vec<RawLine>) {
     match stmt {
         Stmt::Tekst { lines } | Stmt::TekstWierszy { lines, .. } => *lines = raw,
+        Stmt::TablicaOktalna { data, .. } => *data = raw,
         Stmt::Unsupported { raw: r, .. } => *r = raw,
         Stmt::Tablica { data, .. } => *data = raw,
         _ => {}
@@ -1822,7 +2046,7 @@ mod tests {
             stmt("GDY KLUCZ 7 : 1A, INACZEJ 2"),
             Stmt::GdyKlucz { .. }
         ));
-        assert_eq!(kind("A [ B ◊ C"), UnsupportedKind::LogicAssign);
+        assert_eq!(kind("F( ) [ B"), UnsupportedKind::FunctionValueAssign);
         assert_eq!(kind("(*A,B) = F(X)"), UnsupportedKind::OperationalAssign);
         assert_eq!(kind("F( ) = A + 1"), UnsupportedKind::FunctionValueAssign);
         assert_eq!(kind("WROC"), UnsupportedKind::Keyword(Keyword::Wroc));
