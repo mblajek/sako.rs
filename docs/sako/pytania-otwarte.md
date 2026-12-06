@@ -72,6 +72,12 @@ Link: `03#13`. Wartości z 2^k, obrazu stron nie sprawdzano.
 **1.14. Skale ZAM-2 (`USTAW SKALE` jako stan globalny; literał całkowity ≤ 5 cyfr vs 131071)** — P3
 Linki: `03#9`, `03#14`, `12#4–5`. Tylko ZAM-2; nie wpływa na ZAM-41. Rozstrzygnięcie: brak pełnych źródeł (notatki C1/W2).
 
+**1.15. Argumenty nienormalizowane w działaniach ułamkowych** — P3
+KO 76–78: `MNZ` z nienormalizowanym argumentem daje 0, `DZZ` z nienormalizowanym dzielnikiem skacze do `LR:=5`, `DOZ`/`ODZ` mają ograniczoną dziedzinę. Translator SAKO produkuje tylko liczby znormalizowane, więc `Flt48` liczy argumenty nienormalizowane wg wartości (`from_words` zachowuje słowa). Link: `num/flt48.rs`. Rozstrzygnięcie: potrzebne dopiero w emulatorze.
+
+**1.16. Kolejność mnożeń w potędze o wykładniku całkowitym** — P3
+G 49–50: „iloczyn p2 razy”; nie wiadomo, czy sekwencyjnie, czy przez kwadraty (inne zaokrąglenia). Decyzja: sekwencyjnie `[wniosek]`. Rozstrzygnięcie: wydruk z potęgą ułamkową o dużym wykładniku w JL/G.
+
 ---
 
 ## 2. Wyrażenia
