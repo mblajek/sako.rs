@@ -10,6 +10,7 @@
 //! wyrażenia), dlatego wejście i wyjście są przekazywane jawnie jako [`Io`].
 
 use super::*;
+use std::rc::Rc;
 
 /// Maksymalna liczba rozdziałów programu: błąd translacji 89 [G 381, JL 83].
 pub const MAX_CHAPTERS: usize = 50;
@@ -44,24 +45,188 @@ pub(super) enum FuncRef {
     Std(String),
 }
 
+/// Numer bloku w jednostce (indeks w [`Ctx::blocks`]).
+pub(super) type BlockId = u32;
+
+/// Tablica symboli jednostki: klucz nazwy → slot zmiennej prostej i → numer bloku. Powstaje raz
+/// przy analizie i jest współdzielona (`Rc`) przez wszystkie kopie kontekstu jednostki; wyrażenia
+/// skompilowane ([`super::code`]) niosą już gotowe sloty i numery, a mapy służą wolnym ścieżkom.
+#[derive(Default)]
+pub(super) struct Syms {
+    var_slot: HashMap<NameKey, u32>,
+    var_keys: Vec<NameKey>,
+    block_id: HashMap<NameKey, BlockId>,
+    block_keys: Vec<NameKey>,
+}
+
+impl Syms {
+    /// Slot zmiennej prostej o danym kluczu (dodaje, jeśli jeszcze go nie ma).
+    pub(super) fn intern_var(&mut self, key: NameKey) -> u32 {
+        if let Some(&s) = self.var_slot.get(&key) {
+            return s;
+        }
+        let s = self.var_keys.len() as u32;
+        self.var_keys.push(key);
+        self.var_slot.insert(key, s);
+        s
+    }
+
+    pub(super) fn var(&self, key: NameKey) -> Option<u32> {
+        self.var_slot.get(&key).copied()
+    }
+
+    pub(super) fn var_count(&self) -> usize {
+        self.var_keys.len()
+    }
+
+    pub(super) fn add_block(&mut self, key: NameKey) -> BlockId {
+        let id = self.block_keys.len() as BlockId;
+        self.block_keys.push(key);
+        self.block_id.insert(key, id);
+        id
+    }
+
+    pub(super) fn block(&self, key: NameKey) -> Option<BlockId> {
+        self.block_id.get(&key).copied()
+    }
+
+    pub(super) fn block_key(&self, id: BlockId) -> NameKey {
+        self.block_keys[id as usize]
+    }
+}
+
 /// Kontekst jednostki: wszystko, co zależy od jednostki [08 §4.6, G 193].
 #[derive(Clone, Default)]
 pub(super) struct Ctx {
+    pub syms: Rc<Syms>,
     /// Klucze (4 znaki) nazw zadeklarowanych `CALKOWITE`; dla funkcji także klucz `XYZ()` (3 znaki).
     pub declared: HashSet<NameKey>,
     /// Klucz etykiety → indeks zdania.
     pub labels: HashMap<NameKey, usize>,
-    pub vars: HashMap<NameKey, Value>,
-    /// Bloki i tablice po kluczu (4 znaki); formalne bloki mają adres z ostatniego podstawienia.
-    pub blocks: HashMap<NameKey, BlockDecl>,
-    /// Klucz bloku → indeksy zdań `STRUKTURA` w tekście [06 §5.4].
-    pub struct_stmts: HashMap<NameKey, Vec<usize>>,
+    /// Zmienne proste po slotach (`None` = bez wartości).
+    pub vars: Vec<Option<Value>>,
+    /// Zmienne spoza tablicy symboli (wolne ścieżki; w praktyce puste).
+    pub extra_vars: Vec<(NameKey, Value)>,
+    /// Bloki i tablice po numerze ([`Syms::block`]); formalne mają adres z ostatniego podstawienia.
+    pub blocks: Vec<BlockDecl>,
+    /// Numer bloku → indeksy zdań `STRUKTURA` w tekście [06 §5.4].
+    pub struct_stmts: Vec<Vec<usize>>,
     /// Indeks zdania `STRUKTURA` → klucz bloku → wymiary z ostatniego wykonania.
     pub struct_dims: HashMap<usize, HashMap<NameKey, Vec<usize>>>,
     /// Klucze (3 znaki) formalnych funkcji `F()` tej jednostki.
     pub formal_funcs: HashSet<NameKey>,
     /// Podstawienia formalnych funkcji; trwają między wywołaniami [G 195].
     pub funcs: HashMap<NameKey, FuncRef>,
+}
+
+impl Ctx {
+    pub(super) fn get_var(&self, key: NameKey) -> Option<Value> {
+        match self.syms.var(key) {
+            Some(s) => self.vars[s as usize],
+            None => self
+                .extra_vars
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| *v),
+        }
+    }
+
+    pub(super) fn set_var(&mut self, key: NameKey, v: Value) {
+        match self.syms.var(key) {
+            Some(s) => self.vars[s as usize] = Some(v),
+            None => match self.extra_vars.iter_mut().find(|(k, _)| *k == key) {
+                Some(e) => e.1 = v,
+                None => self.extra_vars.push((key, v)),
+            },
+        }
+    }
+
+    pub(super) fn remove_var(&mut self, key: NameKey) {
+        match self.syms.var(key) {
+            Some(s) => self.vars[s as usize] = None,
+            None => self.extra_vars.retain(|(k, _)| *k != key),
+        }
+    }
+
+    /// Zmienne mające wartość (kolejność dowolna).
+    pub(super) fn vars_with_values(&self) -> impl Iterator<Item = (NameKey, Value)> + '_ {
+        let slots = self
+            .vars
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.map(|v| (self.syms.var_keys[i], v)));
+        slots.chain(self.extra_vars.iter().copied())
+    }
+
+    pub(super) fn has_block(&self, key: NameKey) -> bool {
+        self.syms.block(key).is_some()
+    }
+
+    pub(super) fn block(&self, key: NameKey) -> Option<&BlockDecl> {
+        self.syms.block(key).map(|b| &self.blocks[b as usize])
+    }
+
+    /// Blok o danym kluczu; nie istnieje = błąd wewnętrzny (wywołujący sprawdził wcześniej).
+    pub(super) fn blk(&self, key: NameKey) -> &BlockDecl {
+        self.block(key).expect("blok sprawdzony wcześniej")
+    }
+
+    pub(super) fn block_mut(&mut self, key: NameKey) -> Option<&mut BlockDecl> {
+        self.syms.block(key).map(|b| &mut self.blocks[b as usize])
+    }
+
+    /// Bloki z kluczami (kolejność numerów).
+    pub(super) fn blocks_with_keys(&self) -> impl Iterator<Item = (NameKey, &BlockDecl)> + '_ {
+        self.blocks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (self.syms.block_key(i as BlockId), b))
+    }
+}
+
+/// Tablica symboli jednostki z nazw zdań (zmienne, bloki, deklaracje, nazwy formalne i listy
+/// wstawek SAS) oraz bloki ułożone po numerach (kolejność kluczy: porządek `NameKey`).
+pub(super) fn build_syms(
+    prog: &Program,
+    start: usize,
+    end: usize,
+    formals: &[Formal],
+    layout_blocks: HashMap<NameKey, BlockDecl>,
+    layout_structs: HashMap<NameKey, Vec<usize>>,
+) -> (Syms, Vec<BlockDecl>, Vec<Vec<usize>>) {
+    let mut names: HashSet<NameKey> = HashSet::default();
+    for s in &prog.sentences[start..end] {
+        stmt_names(&s.node, &mut names);
+        match &s.node {
+            Stmt::Calkowite(items) => {
+                for it in items {
+                    if let DeclItem::Var(n) | DeclItem::Block(n) = it {
+                        names.insert(key4(n));
+                    }
+                }
+            }
+            Stmt::Sas { names: ns, .. } => names.extend(ns.iter().map(key4)),
+            _ => {}
+        }
+    }
+    names.extend(formals.iter().map(|f| key4(&f.name)));
+    let mut sorted: Vec<NameKey> = names.into_iter().collect();
+    sorted.sort();
+    let mut syms = Syms::default();
+    for k in sorted {
+        syms.intern_var(k);
+    }
+    let mut keys: Vec<NameKey> = layout_blocks.keys().copied().collect();
+    keys.sort();
+    let mut blocks = Vec::with_capacity(keys.len());
+    let mut structs = Vec::with_capacity(keys.len());
+    let mut layout_blocks = layout_blocks;
+    for k in keys {
+        syms.add_block(k);
+        blocks.push(layout_blocks.remove(&k).expect("klucz z mapy"));
+        structs.push(layout_structs.get(&k).cloned().unwrap_or_default());
+    }
+    (syms, blocks, structs)
 }
 
 /// Jednostka: program główny (indeks 0 w rozdziale) albo podprogram.
@@ -308,7 +473,7 @@ impl<'p> Interp<'p> {
     /// Wskazanie `*B` w bieżącej jednostce: adres początku pola i bieżące wymiary [G 182].
     fn block_arg(&self, name: &Name, line: u32) -> Result<Arg, RunError> {
         let key = key4(name);
-        match self.ctx.blocks.get(&key) {
+        match self.ctx.block(key) {
             Some(b) => Ok(Arg::Block {
                 base: b.base,
                 int: b.int,
@@ -407,14 +572,14 @@ impl<'p> Interp<'p> {
                 }
                 let int = self.ctxs[u].declared.contains(&key);
                 self.check_type(v, int, &formal.name, line)?;
-                self.ctxs[u].vars.insert(key, v);
+                self.ctxs[u].set_var(key, v);
             }
             Arg::Block { base, int, dims } => {
                 if formal.kind != FormalKind::Block {
                     return Err(kind_err("blok"));
                 }
                 let ctx = &mut self.ctxs[u];
-                if let Some(d) = ctx.blocks.get_mut(&key) {
+                if let Some(d) = ctx.block_mut(key) {
                     let untyped = self.chapters[self.cur_ch].units[u].sas_names.contains(&key);
                     if STRICT_TYPES && d.int != int && !untyped {
                         return Err(tr_err(
@@ -481,7 +646,7 @@ impl<'p> Interp<'p> {
         // (rozłączne pola `chapters` i `ctxs`: bez klonowania listy wyników przy każdym wywołaniu)
         let results = &self.chapters[self.cur_ch].units[u].results;
         for f in results.iter().filter(|f| f.kind == FormalKind::Var) {
-            self.ctxs[u].vars.remove(&key4(&f.name));
+            self.ctxs[u].remove_var(key4(&f.name));
         }
         let start = self.chapters[self.cur_ch].units[u].start;
         let (saved_cur, saved_unit) = (self.cur, self.cur_unit);
@@ -502,16 +667,17 @@ impl<'p> Interp<'p> {
         }
     }
 
-    /// Wywołanie w wyrażeniu: `n (a1,…)` [G 187]. Zwraca wartość funkcji.
-    pub(super) fn call_function(
+    /// Wywołanie funkcji o rozstrzygniętym celu (kompilacja rozstrzyga cele statyczne raz).
+    pub(super) fn call_target(
         &mut self,
         io: &mut Io<'_>,
+        target: FuncRef,
         name: &Name,
         specs: &[ArgSpec],
         vals: Vec<Value>,
         line: u32,
     ) -> Result<Value, RunError> {
-        let u = match self.resolve_func(name, line)? {
+        let u = match target {
             FuncRef::Unit(u) => u,
             // Funkcje dwuprecyzyjne: argumenty przez nazwę bloku [03 §8, G 314–322].
             FuncRef::Std(k) if dbl::is_dbl_function(&k) => {
@@ -526,8 +692,7 @@ impl<'p> Interp<'p> {
             }
             // Funkcja języka podstawiona przez nazwę, wołana jako formalna: `F(X)` ≡ `SIN(X)`.
             FuncRef::Std(k) => {
-                let f = Name::new(k, name.line, name.col);
-                return self.eval_call(&f, &vals, line);
+                return self.eval_std(StdFn::from_key(&k), &vals, line);
             }
         };
         let args = self.make_args(specs, vals, line)?;
@@ -561,9 +726,9 @@ impl<'p> Interp<'p> {
         call: &'e Expr,
         line: u32,
     ) -> Result<(&'e Name, Vec<ArgSpec>, Vec<Value>), RunError> {
-        let (last, rest) = call.items.split_last().expect("wywołanie: puste wyrażenie");
+        let (last, _) = call.items.split_last().expect("wywołanie: puste wyrażenie");
         let mut st: Vec<Value> = Vec::new();
-        self.eval_items(io, rest, &mut st, line)?;
+        self.eval_call_args(io, call, &mut st, line)?;
         Ok(match last {
             Item::UserCall { name, args } => {
                 let n = args.iter().filter(|a| matches!(a, ArgSpec::Expr)).count();
@@ -646,7 +811,7 @@ impl<'p> Interp<'p> {
             if r.kind != FormalKind::Var {
                 continue;
             }
-            let Some(v) = self.ctxs[u].vars.get(&key4(&f.name)).copied() else {
+            let Some(v) = self.ctxs[u].get_var(key4(&f.name)) else {
                 if UNSET_VALUE_IS_ERROR {
                     return Err(program_error(
                         line,
@@ -659,15 +824,15 @@ impl<'p> Interp<'p> {
                 }
                 continue;
             };
-            let int = match self.ctx.blocks.get(&key4(&r.name)) {
+            let int = match self.ctx.block(key4(&r.name)) {
                 Some(b) => b.int,
                 None => self.is_int_name(&r.name),
             };
             self.check_type(v, int, &r.name, line)?;
-            if self.ctx.blocks.contains_key(&key4(&r.name)) {
+            if self.ctx.has_block(key4(&r.name)) {
                 self.write_elem(&r.name, &[], v, line)?;
             } else {
-                self.ctx.vars.insert(key4(&r.name), v);
+                self.ctx.set_var(key4(&r.name), v);
             }
         }
         Ok(())

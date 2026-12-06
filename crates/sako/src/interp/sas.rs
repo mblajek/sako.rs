@@ -362,7 +362,7 @@ impl Interp<'_> {
         let (base, end, slots, frame) =
             (ins.base, ins.base + ins.len, ins.slots.clone(), ins.frame);
         for s in &slots {
-            let v = self.ctx.vars.get(&s.key).copied().unwrap_or(if s.int {
+            let v = self.ctx.get_var(s.key).unwrap_or(if s.int {
                 Value::Int(Int24::ZERO)
             } else {
                 Value::Flt(Flt48::ZERO)
@@ -386,13 +386,13 @@ impl Interp<'_> {
         let res = self.sas_loop(base, end, line);
         for s in &slots {
             let v = self.get_cell(s.addr, s.int);
-            self.ctx.vars.insert(s.key, v);
+            self.ctx.set_var(s.key, v);
         }
         for c in &cells {
             let v = self.get_cell(c.addr, c.int);
             let words = [self.mem[c.addr], self.mem[c.addr + 1]];
-            if words != c.entry || self.ctx.vars.contains_key(&c.key) {
-                self.ctx.vars.insert(c.key, v);
+            if words != c.entry || self.ctx.get_var(c.key).is_some() {
+                self.ctx.set_var(c.key, v);
             }
         }
         if SAS_SHARES_OVERFLOW {
@@ -466,7 +466,7 @@ impl Interp<'_> {
             match fm.kind {
                 FormalKind::Var => {
                     let int = self.ctx.declared.contains(&key);
-                    let v = self.ctx.vars.get(&key).copied().unwrap_or(if int {
+                    let v = self.ctx.get_var(key).unwrap_or(if int {
                         Value::Int(Int24::ZERO)
                     } else {
                         Value::Flt(Flt48::ZERO)
@@ -480,7 +480,7 @@ impl Interp<'_> {
                     });
                 }
                 FormalKind::Block => {
-                    let base = self.ctx.blocks.get(&key).map_or(0, |b| b.base);
+                    let base = self.ctx.block(key).map_or(0, |b| b.base);
                     if base >= ADDR_LIMIT {
                         return Err(program_error(
                             line,

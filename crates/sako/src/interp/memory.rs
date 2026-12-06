@@ -525,39 +525,124 @@ impl Interp<'_> {
     /// Wymiary bloku obowiązujące w bieżącym zdaniu: ostatnie *wykonane* zdanie `STRUKTURA`
     /// tekstowo poprzedzające zdanie, inaczej wymiary z `BLOK` [G 82–83, 06 §5.4].
     pub(super) fn dims_of(&self, key: &NameKey) -> &[usize] {
-        if let Some(list) = self.ctx.struct_stmts.get(key) {
+        self.dims_of_id(
+            self.ctx
+                .syms
+                .block(*key)
+                .expect("blok sprawdzony wcześniej"),
+        )
+    }
+
+    /// To samo po numerze bloku.
+    pub(super) fn dims_of_id(&self, id: BlockId) -> &[usize] {
+        let list = &self.ctx.struct_stmts[id as usize];
+        if !list.is_empty() {
+            let key = self.ctx.syms.block_key(id);
             if let Some(&idx) = list.iter().rev().find(|&&i| i < self.cur) {
-                if let Some(d) = self.ctx.struct_dims.get(&idx).and_then(|m| m.get(key)) {
+                if let Some(d) = self.ctx.struct_dims.get(&idx).and_then(|m| m.get(&key)) {
                     return d;
                 }
             }
         }
-        &self.ctx.blocks[key].dims
+        &self.ctx.blocks[id as usize].dims
     }
 
     /// Adres słowa elementu `name(idx…)` wg wzoru (1) [G 37, 06 §3.6]; mniej indeksów niż
     /// wymiarów liczy się dla pierwszych `m` wymiarów, bez dopełniania zerami [G 38, P1].
     pub(super) fn elem_addr(&self, name: &Name, idx: &[i64], line: u32) -> Result<i64, RunError> {
-        let key = key4(name);
-        let b = &self.ctx.blocks[&key];
-        let dims = self.dims_of(&key);
-        if idx.len() > dims.len() {
+        let id = self
+            .ctx
+            .syms
+            .block(key4(name))
+            .expect("blok sprawdzony wcześniej");
+        self.addr_from(id, idx.len(), |k| idx[k], Some(name), line)
+    }
+
+    /// Adres elementu bloku `id` z `len` indeksów danych funkcją `get`.
+    fn addr_from(
+        &self,
+        id: BlockId,
+        len: usize,
+        get: impl Fn(usize) -> i64,
+        name: Option<&Name>,
+        line: u32,
+    ) -> Result<i64, RunError> {
+        let b = &self.ctx.blocks[id as usize];
+        let dims = self.dims_of_id(id);
+        if len > dims.len() {
             return Err(err_tr(
                 line,
                 24,
-                &format!("niewłaściwa ilość indeksów zmiennej {name}"),
+                &match name {
+                    Some(n) => format!("niewłaściwa ilość indeksów zmiennej {n}"),
+                    None => format!(
+                        "niewłaściwa ilość indeksów zmiennej {}",
+                        self.ctx.syms.block_key(id)
+                    ),
+                },
             ));
         }
         let mut pos: i64 = 0;
-        for (k, &i) in idx.iter().enumerate() {
+        for (k, &d) in dims.iter().enumerate().take(len) {
+            let i = get(k);
             pos = if k == 0 {
                 i
             } else {
-                pos.wrapping_mul(dims[k] as i64).wrapping_add(i)
+                pos.wrapping_mul(d as i64).wrapping_add(i)
             };
         }
         let w = if b.int { 1 } else { 2 };
         Ok((b.base as i64).wrapping_add(pos.wrapping_mul(w)))
+    }
+
+    /// Adres elementu z indeksów-wartości; ułamkowy indeks to błąd 30 (zabezpieczenie, analiza
+    /// statyczna wykrywa go wcześniej).
+    fn addr_vals(
+        &self,
+        id: BlockId,
+        vals: &[Value],
+        name: Option<&Name>,
+        line: u32,
+    ) -> Result<i64, RunError> {
+        if vals.iter().any(|v| matches!(v, Value::Flt(_))) {
+            return Err(err_tr(line, 30, "indeks ułamkowy"));
+        }
+        self.addr_from(
+            id,
+            vals.len(),
+            |k| match vals[k] {
+                Value::Int(i) => i64::from(i.to_i32()),
+                Value::Flt(_) => unreachable!(),
+            },
+            name,
+            line,
+        )
+    }
+
+    /// Odczyt elementu bloku po numerze, indeksy jako wartości ze stosu.
+    pub(super) fn read_elem_vals(
+        &self,
+        id: BlockId,
+        vals: &[Value],
+        name: &Name,
+        line: u32,
+    ) -> Result<Value, RunError> {
+        let a = self.addr_vals(id, vals, Some(name), line)?;
+        self.load(a, self.ctx.blocks[id as usize].int, line)
+    }
+
+    /// Zapis elementu zerowego/indeksowanego po numerze bloku (typ wartości zamieniany na typ bloku).
+    pub(super) fn write_elem_vals(
+        &mut self,
+        id: BlockId,
+        vals: &[Value],
+        name: Option<&Name>,
+        v: Value,
+        line: u32,
+    ) -> Result<(), RunError> {
+        let a = self.addr_vals(id, vals, name, line)?;
+        let v = self.convert(self.ctx.blocks[id as usize].int, v);
+        self.store(a, v, line)
     }
 
     pub(super) fn out_of_pool_error(&self, line: u32) -> Result<(), RunError> {
@@ -616,16 +701,6 @@ impl Interp<'_> {
         Ok(())
     }
 
-    pub(super) fn int_indices(&self, vals: &[Value], line: u32) -> Result<Vec<i64>, RunError> {
-        vals.iter()
-            .map(|v| match v {
-                Value::Int(i) => Ok(i64::from(i.to_i32())),
-                // Błąd translacji 30 wykrywa analiza statyczna; to zabezpieczenie.
-                Value::Flt(_) => Err(err_tr(line, 30, "indeks ułamkowy")),
-            })
-            .collect()
-    }
-
     pub(super) fn eval_indices(
         &mut self,
         io: &mut Io<'_>,
@@ -641,7 +716,7 @@ impl Interp<'_> {
 
     pub(super) fn read_elem(&self, name: &Name, idx: &[i64], line: u32) -> Result<Value, RunError> {
         let a = self.elem_addr(name, idx, line)?;
-        self.load(a, self.ctx.blocks[&key4(name)].int, line)
+        self.load(a, self.ctx.blk(key4(name)).int, line)
     }
 
     pub(super) fn write_elem(
@@ -652,23 +727,11 @@ impl Interp<'_> {
         line: u32,
     ) -> Result<(), RunError> {
         let a = self.elem_addr(name, idx, line)?;
-        let v = self.convert(self.ctx.blocks[&key4(name)].int, v);
+        let v = self.convert(self.ctx.blk(key4(name)).int, v);
         self.store(a, v, line)
     }
 
-    /// `ELM(A)` i `ADR(A)` dla nazwy bloku [G 308–309, 06 §3.9]; `None` = nie ta postać.
-    pub(super) fn elm_adr(&self, func: &str, n: &Name) -> Option<Value> {
-        let k = key4(n);
-        let v = match (self.ctx.blocks.get(&k), func) {
-            (Some(_), "ELM") => self.dims_of(&k).iter().product::<usize>() as i64,
-            (Some(b), "ADR") => b.base as i64,
-            (None, "ELM") => 1,
-            _ => return None,
-        };
-        Some(Value::Int(self.overflow_free(v)))
-    }
-
-    fn overflow_free(&self, v: i64) -> Int24 {
+    pub(super) fn overflow_free(&self, v: i64) -> Int24 {
         Int24::from_i64(v).0
     }
 
@@ -685,7 +748,7 @@ impl Interp<'_> {
         line: u32,
     ) -> Result<(), RunError> {
         let key = key4(name);
-        if !self.ctx.blocks.contains_key(&key) {
+        if !self.ctx.has_block(key) {
             return Err(unsupported(line, "przypisanie wielokrotne: nie blok"));
         }
         let dims = self.dims_of(&key).to_vec();
@@ -762,7 +825,7 @@ impl Interp<'_> {
         let elems = d.iter().try_fold(1usize, |a, &x| a.checked_mul(x));
         for n in names {
             let k = key4(n);
-            let b = &self.ctx.blocks[&k];
+            let b = &self.ctx.blk(k);
             let words = elems.and_then(|e| e.checked_mul(if b.int { 1 } else { 2 }));
             // Nowy rozmiar nie może wyjść poza pole [G 82, 06 §5.5]: dla bloku programu głównego
             // polem są bloki do `pool_top`, nad nim leżą tablice i bloki podprogramów.
@@ -797,7 +860,7 @@ impl Interp<'_> {
             match it {
                 LogItem::Const(w) => st.push(*w),
                 LogItem::Var(n) => {
-                    let v = if self.ctx.blocks.contains_key(&key4(n)) {
+                    let v = if self.ctx.has_block(key4(n)) {
                         self.read_elem(n, &[], line)?
                     } else {
                         self.var_value(n)
@@ -869,7 +932,7 @@ impl Interp<'_> {
         w: OctWord,
         line: u32,
     ) -> Result<(), RunError> {
-        let int = if let Some(b) = self.ctx.blocks.get(&key4(target)) {
+        let int = if let Some(b) = self.ctx.block(key4(target)) {
             b.int
         } else {
             self.is_int_name(target)
@@ -883,11 +946,11 @@ impl Interp<'_> {
         } else {
             Value::Flt(Flt48::from_words(hi, lo))
         };
-        if self.ctx.blocks.contains_key(&key4(target)) {
+        if self.ctx.has_block(key4(target)) {
             let a = self.elem_addr(target, &[], line)?;
             self.store(a, v, line)
         } else {
-            self.ctx.vars.insert(key4(target), v);
+            self.ctx.set_var(key4(target), v);
             Ok(())
         }
     }
@@ -908,14 +971,14 @@ impl Interp<'_> {
                     if let Some(code) = soft {
                         self.soft(code, line);
                     }
-                    if self.ctx.blocks.contains_key(&key4(name)) {
+                    if self.ctx.has_block(key4(name)) {
                         self.write_elem(name, &[], v, line)?;
                     } else {
-                        self.ctx.vars.insert(key4(name), v);
+                        self.ctx.set_var(key4(name), v);
                     }
                 }
                 ReadItem::Var(LValue::Elem { name, indices }) => {
-                    if !self.ctx.blocks.contains_key(&key4(name)) {
+                    if !self.ctx.has_block(key4(name)) {
                         return Err(unsupported(line, "CZYTAJ: nieznany blok"));
                     }
                     let idx = self.eval_indices(io, indices, line)?;
@@ -927,7 +990,7 @@ impl Interp<'_> {
                     self.write_elem(name, &idx, v, line)?;
                 }
                 ReadItem::Block(name) => {
-                    if !self.ctx.blocks.contains_key(&key4(name)) {
+                    if !self.ctx.has_block(key4(name)) {
                         return Err(unsupported(line, "CZYTAJ: nieznany blok"));
                     }
                     self.read_block(&mut *io.input, name, line, octal)?;
@@ -953,7 +1016,7 @@ impl Interp<'_> {
                 "koniec danych w CZYTAJ WIERSZ (przyczyna 62)",
             ));
         };
-        let base = self.ctx.blocks[&key4(name)].base as i64;
+        let base = self.ctx.blk(key4(name)).base as i64;
         let codes = text
             .chars()
             .map(|c| i32::from(kw6::from_char(c).unwrap_or(kw6::SP)))
@@ -970,7 +1033,7 @@ impl Interp<'_> {
     /// brak NL do końca pamięci programu: błąd (przyczyna 511).
     // Znak = 6 młodszych bitów słowa [W2 148]; w G wartość spoza 0–63 nie jest opisana.
     pub(super) fn print_line_block(&self, name: &Name, line: u32) -> Result<String, RunError> {
-        let base = self.ctx.blocks[&key4(name)].base;
+        let base = self.ctx.blk(key4(name)).base;
         let mut s = String::new();
         for &w in &self.mem[base.min(self.mem.len())..] {
             let code = (w & 0o77) as u8;
@@ -998,7 +1061,7 @@ impl Interp<'_> {
         octal: bool,
     ) -> Result<(), RunError> {
         let key = key4(name);
-        let int = self.ctx.blocks[&key].int;
+        let int = self.ctx.blk(key).int;
         let size: usize = self.dims_of(&key).iter().product();
         let mut nums: Vec<String> = Vec::new();
         'read: loop {
@@ -1030,7 +1093,7 @@ impl Interp<'_> {
             self.soft(HCode::Il, line);
             return Ok(());
         }
-        let b = &self.ctx.blocks[&key];
+        let b = &self.ctx.blk(key);
         let base = b.base as i64;
         for (k, t) in nums.iter().enumerate() {
             let mut skipped = None;

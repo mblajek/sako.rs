@@ -48,7 +48,7 @@ impl<'p> Interp<'p> {
                     Ty::Frac
                 })),
                 Item::Var(n) => st.push(Some(self.name_ty(n))),
-                Item::Index { name, argc } if self.ctx.blocks.contains_key(&key4(name)) => {
+                Item::Index { name, argc } if self.ctx.has_block(key4(name)) => {
                     self.check_indices(name, &mut st, *argc, line)?;
                     st.push(Some(self.name_ty(name)));
                 }
@@ -67,7 +67,7 @@ impl<'p> Interp<'p> {
                     st.push(Some(self.call_ty(name)));
                 }
                 // Nazwa zadeklarowanego bloku to element, nie funkcja [04 §9.1, review-M1 N6].
-                Item::Call { func, argc } if self.ctx.blocks.contains_key(&key4(func)) => {
+                Item::Call { func, argc } if self.ctx.has_block(key4(func)) => {
                     self.check_indices(func, &mut st, *argc, line)?;
                     st.push(Some(self.name_ty(func)));
                 }
@@ -147,7 +147,7 @@ impl<'p> Interp<'p> {
         let k3 = name.key3();
         for s in specs {
             match s {
-                ArgSpec::Block(b) if !self.ctx.blocks.contains_key(&key4(b)) => {
+                ArgSpec::Block(b) if !self.ctx.has_block(key4(b)) => {
                     return Err(translator_error(
                         line,
                         98,
@@ -248,7 +248,7 @@ impl<'p> Interp<'p> {
                 }
             }
             if let (ArgSpec::Block(b), FormalKind::Block) = (spec, formal.kind) {
-                let actual_int = self.ctx.blocks[&key4(b)].int;
+                let actual_int = self.ctx.blk(key4(b)).int;
                 if unit.proto.declared.contains(&fk) != actual_int {
                     return Err(bad(
                         20,
@@ -304,7 +304,7 @@ impl<'p> Interp<'p> {
                     r.name
                 )));
             }
-            if r.kind == FormalKind::Block && !self.ctx.blocks.contains_key(&key4(&r.name)) {
+            if r.kind == FormalKind::Block && !self.ctx.has_block(key4(&r.name)) {
                 return Err(translator_error(
                     line,
                     98,
@@ -325,7 +325,7 @@ impl<'p> Interp<'p> {
     ) -> Result<(), RunError> {
         let at = st.len().saturating_sub(argc);
         let args = st.split_off(at);
-        if self.ctx.blocks.contains_key(&key4(name)) && args.contains(&Some(Ty::Frac)) {
+        if self.ctx.has_block(key4(name)) && args.contains(&Some(Ty::Frac)) {
             return Err(translator_error(
                 line,
                 30,
@@ -356,7 +356,7 @@ impl<'p> Interp<'p> {
 
     /// Zmienna indeksowana wymaga zadeklarowanego bloku: błąd translacji 33 [G 380].
     pub(super) fn need_block(&self, n: &Name, line: u32) -> Result<(), RunError> {
-        if self.ctx.blocks.contains_key(&key4(n)) {
+        if self.ctx.has_block(key4(n)) {
             Ok(())
         } else {
             Err(translator_error(
@@ -485,7 +485,7 @@ impl<'p> Interp<'p> {
                 Stmt::CzytajWiersz(names) | Stmt::DrukujWiersz(names) => {
                     for n in names {
                         self.need_block(n, line)?;
-                        if !self.ctx.blocks[&key4(n)].int {
+                        if !self.ctx.blk(key4(n)).int {
                             return Err(translator_error(
                                 line,
                                 30,

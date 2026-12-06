@@ -14,6 +14,7 @@
 //! błędu programu.
 
 mod analysis;
+mod code;
 mod error;
 mod eval;
 mod exec;
@@ -22,6 +23,7 @@ mod stmt_walk;
 mod typecheck;
 
 use analysis::{analyze_unit, header_keys, overflow_mode, UnitStatic};
+use code::{CallTarget, CodeTable, Compiler, Op, StdFn, SumOp, Tgt, VarRef};
 use error::{flt_error, program_error, translator_error, unsupported};
 pub use error::{ErrorKind, RunError, SoftError, Termination};
 use io_stmts::{put_lines_verbatim, read_number, trim_insignificant};
@@ -52,7 +54,7 @@ pub use memory::{IL_IS_FATAL, MAX_POOL_WORDS, OUT_OF_POOL_IS_ERROR};
 pub use sas::{SAS_FLOAT_TRAPS_SAKO, SAS_LIST_CUMULATIVE, SAS_SHARES_OVERFLOW, SYS_WORDS};
 pub use system::POST_MORTEM_BLOCK_LIMIT;
 use system::{header_conditional, header_programs, Conditional};
-use units::{fkey, split, Chapter, Ctx, Flow, Io, Unit, UnitSpan};
+use units::{fkey, split, BlockId, Chapter, Ctx, Flow, Io, Unit, UnitSpan};
 pub use units::{MAX_CHAPTERS, RECURSION_IS_ERROR, STRICT_TYPES, UNSET_VALUE_IS_ERROR};
 
 use crate::ast::*;
@@ -97,6 +99,7 @@ type FxBuild = std::hash::BuildHasherDefault<FxHasher>;
 type HashMap<K, V> = std::collections::HashMap<K, V, FxBuild>;
 type HashSet<K> = std::collections::HashSet<K, FxBuild>;
 use std::fmt;
+use std::rc::Rc;
 
 /// Wartość na stosie wyrażenia i w zmiennej: całkowita albo ułamkowa [03 §5, §6].
 #[derive(Clone, Copy, Debug)]
@@ -196,8 +199,8 @@ pub struct Interp<'p> {
     /// Numer rozdziału startowego z `KONIEC : n` [G 219].
     start_number: Option<u32>,
     steps: u64,
-    /// Literały ułamkowe programu (tekst → wartość), sprawdzone przy analizie [03 §3.1.1].
-    literals: HashMap<String, Flt48>,
+    /// Wyrażenia skompilowane (`Expr::id` → operacje), zob. [`code`].
+    code: Rc<CodeTable>,
     /// Bufor stosu wartości `eval` (zob. tamże).
     eval_stack: Vec<Value>,
     /// `NIWELUJ NADMIARY` z czołówki [03 §7.2, G 253]; brak zdania = `NIE`.
@@ -340,12 +343,26 @@ impl<'p> Interp<'p> {
         let pool_top = pool_top + shift;
         let mut chapters = Vec::new();
         let mut mem_len = pool_top;
+        let mut table = CodeTable::default();
+        let mut n_exprs = 0usize;
+        for s in &prog.sentences {
+            for e in stmt_exprs(&s.node) {
+                n_exprs = n_exprs.max(e.id as usize + 1);
+            }
+        }
+        table.exprs.resize_with(n_exprs, Vec::new);
+        table.targets.resize(n_exprs, Tgt::None);
         for (((ch, sts), mut lay), img) in spans.into_iter().zip(statics).zip(layouts).zip(images) {
             lay.tables.extend(img);
             mem_len = mem_len.max(lay.mem_len);
-            let mut by_name = HashMap::default();
+            let mut by_name: HashMap<NameKey, usize> = HashMap::default();
+            for (i, u) in ch.units.iter().enumerate() {
+                if let Some(n) = &u.name {
+                    by_name.insert(n.key3(), i);
+                }
+            }
             let mut units = Vec::new();
-            for (i, ((u, st), ul)) in ch.units.into_iter().zip(sts).zip(lay.units).enumerate() {
+            for ((u, st), ul) in ch.units.into_iter().zip(sts).zip(lay.units) {
                 let UnitSpan {
                     start,
                     end,
@@ -353,9 +370,6 @@ impl<'p> Interp<'p> {
                     results,
                     args,
                 } = u;
-                if let Some(n) = &name {
-                    by_name.insert(n.key3(), i);
-                }
                 let formal_funcs = args
                     .iter()
                     .filter(|f| f.kind == FormalKind::Func)
@@ -369,6 +383,31 @@ impl<'p> Interp<'p> {
                     })
                     .flatten()
                     .collect();
+                let (mut syms, blocks, struct_stmts) = units::build_syms(
+                    prog,
+                    start,
+                    end,
+                    &[args.as_slice(), results.as_slice()].concat(),
+                    ul.blocks,
+                    ul.struct_stmts,
+                );
+                let mut cc = Compiler {
+                    declared: &st.declared,
+                    formal_funcs: &formal_funcs,
+                    by_name: &by_name,
+                    literals: &literals,
+                    syms: &mut syms,
+                    names: &mut table.names,
+                };
+                for s in &prog.sentences[start..end] {
+                    compile_stmt(
+                        &mut cc,
+                        &mut table.exprs,
+                        &mut table.targets,
+                        &s.node,
+                        s.line,
+                    )?;
+                }
                 units.push(Unit {
                     name: name.map(|n| n.text),
                     start,
@@ -379,8 +418,10 @@ impl<'p> Interp<'p> {
                     proto: Ctx {
                         declared: st.declared,
                         labels: st.labels,
-                        blocks: ul.blocks,
-                        struct_stmts: ul.struct_stmts,
+                        vars: vec![None; syms.var_count()],
+                        syms: Rc::new(syms),
+                        blocks,
+                        struct_stmts,
                         formal_funcs,
                         ..Ctx::default()
                     },
@@ -406,7 +447,7 @@ impl<'p> Interp<'p> {
             halt: None,
             start_number,
             steps: 0,
-            literals,
+            code: Rc::new(table),
             eval_stack: Vec::new(),
             mode,
             overflow: OverflowFlag::new(),
@@ -484,7 +525,7 @@ impl<'p> Interp<'p> {
 
     /// Wartość zmiennej całkowitej po wykonaniu (do testów).
     pub fn int_var(&self, name: &str) -> Option<i32> {
-        match self.ctx.vars.get(&var_key(name)) {
+        match self.ctx.get_var(var_key(name)) {
             Some(Value::Int(v)) => Some(v.to_i32()),
             _ => None,
         }
@@ -492,11 +533,51 @@ impl<'p> Interp<'p> {
 
     /// Wartość zmiennej ułamkowej po wykonaniu (do testów).
     pub fn flt_var(&self, name: &str) -> Option<Flt48> {
-        match self.ctx.vars.get(&var_key(name)) {
-            Some(Value::Flt(v)) => Some(*v),
+        match self.ctx.get_var(var_key(name)) {
+            Some(Value::Flt(v)) => Some(v),
             _ => None,
         }
     }
+}
+
+/// Kompiluje wyrażenia zdania do `exprs[Expr::id]`; wyrażenie-wywołanie (`PODSTAW`, formuła
+/// operacyjna) bez ostatniego elementu, który rozstrzyga wykonanie zdania.
+fn compile_stmt(
+    cc: &mut Compiler<'_>,
+    exprs: &mut [Vec<Op>],
+    targets: &mut [Tgt],
+    s: &Stmt,
+    line: u32,
+) -> Result<(), RunError> {
+    for e in stmt_exprs(s) {
+        if e.id == Expr::NO_ID {
+            return Err(program_error(
+                line,
+                None,
+                "wewnętrzny błąd: wyrażenie bez numeru",
+            ));
+        }
+        let is_call = matches!(s, Stmt::Podstaw { call } | Stmt::Operacyjna { call, .. } if std::ptr::eq(call, e));
+        let items = if is_call {
+            &e.items[..e.items.len().saturating_sub(1)]
+        } else {
+            &e.items[..]
+        };
+        exprs[e.id as usize] = cc.compile_items(items);
+    }
+    match s {
+        Stmt::Assign { target, value } => {
+            targets[value.id as usize] = match target {
+                LValue::Var(n) => cc.target_var(n),
+                LValue::Elem { name, .. } => cc.target_elem(name),
+            };
+        }
+        Stmt::Powtorz { var, start, .. } => {
+            targets[start.id as usize] = cc.target_var(var);
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Klucz zmiennej (4 znaki, wielkie litery) z nazwy podanej tekstem.

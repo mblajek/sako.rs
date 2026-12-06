@@ -115,7 +115,11 @@ enum Stmt {
 }
 ```
 
+**[stan implementacji]** Zdania to płaska lista `Stmt` z indeksami skoków (opcja B), a wyrażenie to lista RPN `Item` w AST (`ast.rs`, `Expr::id` nadawane po parsowaniu). `Interp::new` kompiluje każde wyrażenie każdej jednostki (`interp/code.rs`) do `Vec<Op>` z nazwami rozwiązanymi raz: stałe jako gotowe `Value`, zmienna prosta jako slot, element bloku jako `BlockId` + liczba indeksów, funkcje standardowe jako enum `StdFn`, funkcje definiowane jako cel (`FuncRef`), `SUM`/`ILN` z planem policzonym raz. Cele przypisań i zmiennych sterujących `POWTORZ` (`Tgt`) są rozwiązane tak samo. `eval` wykonuje tylko postać skompilowaną; nie ma osobnej ścieżki po `Item`.
+
 ### 2.5. Wykonanie
+
+Zmienne proste jednostki to `Ctx::vars: Vec<Option<Value>>` (`None` = bez wartości), bloki to `Ctx::blocks: Vec<BlockDecl>`; tablica symboli `Syms` (`NameKey` → slot / `BlockId`, współdzielona przez `Rc`) służy wolnym ścieżkom (`get_var`/`set_var`, `CZYTAJ`, wywołania, SAS, POST MORTEM).
 
 `Machine::step()` w pętli `pc`; stan: `pc`, pamięć słów (§3.4), wskaźnik nadmiaru (`overflow_flag`), wskaźniki zmiennoprzecinkowe, rejestr kluczy, stos wywołań (tylko adresy powrotu, bez ramek), bieżący rozdział, stan we/wy. Błędy wykonania „miękkie” (kontynuuj z wartością zastępczą z tabeli kodów, [10 §3.2]) i „twarde” (przyczyna zakończenia) jako dwa warianty `Result<_, RtError>` / `Continue(value)` [04 §9.2]. Limit kroków i przerwanie z zewnątrz (WASM nie może blokować na zawsze) — `run(max_steps) -> Yield | Done` [§4.4].
 

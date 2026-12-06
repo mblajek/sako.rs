@@ -2,15 +2,6 @@
 
 use super::*;
 
-/// Rozkład `SUM`/`ILN` w RPN: `N` w `[n, w)`, `W` w `[w, call)`, `call` = indeks wywołania.
-#[derive(Clone, Copy)]
-pub(super) struct SumPlan {
-    n: usize,
-    w: usize,
-    call: usize,
-    product: bool,
-}
-
 /// Jak sterowanie wchodzi na zdanie: decyduje, które inicjalizacje zasięgów `POWTORZ` się wykonują.
 impl<'p> Interp<'p> {
     /// Wynik działania ułamkowego: błąd `ZN`/`ZP`/`ZZ` kończy program [03 §7.2].
@@ -75,117 +66,121 @@ impl<'p> Interp<'p> {
         self.flt(r, line)
     }
 
-    /// Wartość wyrażenia: pętla po RPN ze stosem wartości (bez rekurencji wyrażeń).
+    /// Wartość wyrażenia: pętla po skompilowanych operacjach ze stosem wartości (bez rekurencji
+    /// wyrażeń). Wyrażenie musi mieć numer ([`Expr::id`]) i być skompilowane w `Interp::new`.
     pub(super) fn eval(&mut self, io: &mut Io<'_>, e: &Expr, line: u32) -> Result<Value, RunError> {
+        let table = Rc::clone(&self.code);
         // Stos wielokrotnego użytku: bez alokacji przy każdym wyrażeniu (zagnieżdżone wywołanie
         // zastaje pusty `Vec` i alokuje własny).
         let mut st = std::mem::take(&mut self.eval_stack);
         st.clear();
-        let r = self.eval_items(io, &e.items, &mut st, line);
+        let r = self.run_ops(io, &table, &table.exprs[e.id as usize], &mut st, line);
         let v = st.pop();
         self.eval_stack = st;
         r?;
         Ok(v.expect("RPN: puste wyrażenie"))
     }
 
-    /// Wykonuje elementy RPN na podanym stosie. Wywołanie funkcji definiowanej uruchamia jej
-    /// podprogram w miejscu, a po powrocie wyrażenie liczy się dalej [G 202].
-    pub(super) fn eval_items(
+    /// Oblicza wszystko poza ostatnim elementem wyrażenia-wywołania (`PODSTAW`, formuła
+    /// operacyjna): wartości argumentów zostają na stosie `st`.
+    pub(super) fn eval_call_args(
         &mut self,
         io: &mut Io<'_>,
-        items: &[Item],
+        call: &Expr,
         st: &mut Vec<Value>,
         line: u32,
     ) -> Result<(), RunError> {
-        let sums = self.find_sums(items);
-        let no_sums = sums.is_empty();
-        let mut skip_to = 0;
-        for (pi, it) in items.iter().enumerate() {
-            if pi < skip_to {
-                continue;
-            }
-            if let Some(&sp) = if no_sums { None } else { sums.get(&pi) } {
-                let v = self.eval_sum(io, items, sp, line)?;
-                st.push(v);
-                skip_to = sp.call + 1;
-                continue;
-            }
-            match it {
-                Item::Num(n) => {
-                    if n.kind == NumKind::Int {
-                        // Wartość policzona przy parsowaniu (za długi zapis: i64::MAX, nadmiar).
-                        st.push(Value::Int(self.overflow.absorb(Int24::from_i64(n.int))));
-                    } else {
-                        // Literały sprawdziła analiza statyczna.
-                        st.push(Value::Flt(self.literals[&n.text]));
-                    }
+        let table = Rc::clone(&self.code);
+        self.run_ops(io, &table, &table.exprs[call.id as usize], st, line)
+    }
+
+    /// Wykonuje operacje na podanym stosie. Wywołanie funkcji definiowanej uruchamia jej
+    /// podprogram w miejscu, a po powrocie wyrażenie liczy się dalej [G 202].
+    pub(super) fn run_ops(
+        &mut self,
+        io: &mut Io<'_>,
+        table: &CodeTable,
+        code: &[Op],
+        st: &mut Vec<Value>,
+        line: u32,
+    ) -> Result<(), RunError> {
+        for op in code {
+            match op {
+                Op::Const(v) => st.push(*v),
+                Op::ConstOvf(v) => {
+                    self.overflow.set();
+                    st.push(*v);
                 }
-                // Nazwa bloku bez indeksów to element zerowy [G 38, 06 §3.7].
-                Item::Var(n) if self.ctx.blocks.contains_key(&key4(n)) => {
-                    let v = self.read_elem(n, &[], line)?;
-                    st.push(v);
-                }
-                Item::Var(n) => {
+                Op::Var { slot, int } => {
                     // Zmienna bez wartości: oryginał daje wartość przypadkową [G 58]; przyjmujemy 0.
-                    let zero = if self.is_int_name(n) {
-                        Value::Int(Int24::ZERO)
-                    } else {
-                        Value::Flt(Flt48::ZERO)
-                    };
-                    st.push(self.ctx.vars.get(&key4(n)).copied().unwrap_or(zero));
+                    st.push(match self.ctx.vars[*slot as usize] {
+                        Some(v) => v,
+                        None if *int => Value::Int(Int24::ZERO),
+                        None => Value::Flt(Flt48::ZERO),
+                    });
                 }
-                Item::Index { name, argc } | Item::Call { func: name, argc }
-                    if self.ctx.blocks.contains_key(&key4(name)) =>
-                {
-                    let at = st.len() - argc;
-                    let idx = self.int_indices(&st[at..], line)?;
+                Op::Block0(id) => {
+                    let b = &self.ctx.blocks[*id as usize];
+                    let v = self.load(b.base as i64, b.int, line)?;
+                    st.push(v);
+                }
+                Op::Elem { id, argc, name } => {
+                    let at = st.len() - *argc as usize;
+                    let v =
+                        self.read_elem_vals(*id, &st[at..], &table.names[*name as usize], line)?;
                     st.truncate(at);
-                    let v = self.read_elem(name, &idx, line)?;
                     st.push(v);
                 }
-                Item::Index { name, argc } => {
-                    let at = st.len() - argc;
-                    let vals = st.split_off(at);
-                    let specs = vec![ArgSpec::Expr; *argc];
-                    let v = self.call_function(io, name, &specs, vals, line)?;
-                    st.push(v);
+                Op::ElmBlock(id) => {
+                    st.pop();
+                    let n = self.dims_of_id(*id).iter().product::<usize>() as i64;
+                    st.push(Value::Int(self.overflow_free(n)));
                 }
-                Item::UserCall { name, args } => {
-                    let n = args.iter().filter(|a| matches!(a, ArgSpec::Expr)).count();
-                    let at = st.len() - n;
-                    let vals = st.split_off(at);
-                    let v = self.call_function(io, name, args, vals, line)?;
-                    st.push(v);
+                Op::AdrBlock(id) => {
+                    st.pop();
+                    let a = self.ctx.blocks[*id as usize].base as i64;
+                    st.push(Value::Int(self.overflow_free(a)));
                 }
-                Item::Neg { .. } => {
+                Op::ElmOne => {
+                    st.pop();
+                    st.push(Value::Int(self.overflow_free(1)));
+                }
+                Op::Neg => {
                     let v = st.pop().expect("RPN: brak operandu");
                     st.push(match v {
                         Value::Int(i) => Value::Int(self.overflow.absorb(i.neg())),
                         Value::Flt(f) => Value::Flt(f.neg()),
                     });
                 }
-                Item::Pos { .. } => {}
-                Item::Call { func, argc } => {
-                    // `ELM(A)`, `ADR(A)`: argumentem jest nazwa bloku, nie wartość [G 308–309].
-                    let k3 = func.fname();
-                    if *argc == 1 && pi > 0 && (k3 == "ELM" || k3 == "ADR") {
-                        if let Item::Var(n) = &items[pi - 1] {
-                            if let Some(v) = self.elm_adr(k3, n) {
-                                st.pop();
-                                st.push(v);
-                                continue;
-                            }
-                        }
-                    }
-                    let at = st.len() - argc;
-                    let v = self.eval_call(func, &st[at..], line)?;
-                    st.truncate(at);
-                    st.push(v);
-                }
-                Item::Bin { op, .. } => {
+                Op::Bin(op) => {
                     let b = st.pop().expect("RPN: brak operandu");
                     let a = st.pop().expect("RPN: brak operandu");
                     let v = self.binary(*op, a, b, line)?;
+                    st.push(v);
+                }
+                Op::Std { f, argc } => {
+                    let at = st.len() - *argc as usize;
+                    let v = self.eval_std(*f, &st[at..], line)?;
+                    st.truncate(at);
+                    st.push(v);
+                }
+                Op::Sum(sp) => {
+                    let v = self.eval_sum(io, table, sp, st, line)?;
+                    st.push(v);
+                }
+                Op::Call(c) => {
+                    let n = c
+                        .specs
+                        .iter()
+                        .filter(|a| matches!(a, ArgSpec::Expr))
+                        .count();
+                    let at = st.len() - n;
+                    let vals = st.split_off(at);
+                    let target = match &c.target {
+                        CallTarget::Fixed(f) => f.clone(),
+                        CallTarget::Dynamic => self.resolve_func(&c.name, line)?,
+                    };
+                    let v = self.call_target(io, target, &c.name, &c.specs, vals, line)?;
                     st.push(v);
                 }
             }
@@ -193,80 +188,29 @@ impl<'p> Interp<'p> {
         Ok(())
     }
 
-    /// Początek (indeks) wyrażenia kończącego się tuż przed `end` w RPN: cofanie ze zliczaniem
-    /// operandów (każdy element zdejmuje `pops` i kładzie jeden).
-    pub(super) fn expr_start(items: &[Item], end: usize) -> usize {
-        let mut need = 1usize;
-        let mut i = end;
-        while need > 0 && i > 0 {
-            i -= 1;
-            let pops = match &items[i] {
-                Item::Num(_) | Item::Var(_) => 0,
-                Item::Index { argc, .. } | Item::Call { argc, .. } => *argc,
-                Item::UserCall { args, .. } => {
-                    args.iter().filter(|a| matches!(a, ArgSpec::Expr)).count()
-                }
-                Item::Neg { .. } | Item::Pos { .. } => 1,
-                Item::Bin { .. } => 2,
-            };
-            need = need + pops - 1;
-        }
-        i
-    }
-
-    /// Miejsca `SUM(I,N,W)` / `ILN(I,N,W)` w RPN: klucz to indeks zmiennej `I`. Argumenty tych
-    /// funkcji nie są obliczane z góry, bo `W` liczy się przy każdej wartości `I` [G 305–306].
-    pub(super) fn find_sums(&self, items: &[Item]) -> HashMap<usize, SumPlan> {
-        let mut m = HashMap::default();
-        for (ci, it) in items.iter().enumerate() {
-            let Item::Call { func, argc: 3 } = it else {
-                continue;
-            };
-            let k3 = func.fname();
-            if (k3 != "SUM" && k3 != "ILN") || self.ctx.blocks.contains_key(&key4(func)) {
-                continue;
-            }
-            let w = Self::expr_start(items, ci);
-            let n = Self::expr_start(items, w);
-            if n == 0 || !matches!(items[n - 1], Item::Var(_)) {
-                continue;
-            }
-            m.insert(
-                n - 1,
-                SumPlan {
-                    n,
-                    w,
-                    call: ci,
-                    product: k3 == "ILN",
-                },
-            );
-        }
-        m
-    }
-
     /// `SUM(I,N,W)` ≡ `SUM = 0; *) SUM = SUM + W(I); POWTORZ : I = N(-1)0`; `ILN` analogicznie
     /// od 1; po wykonaniu `I = 0` [04 §4, G 305–306]. Typ wyniku jak typ `W`.
-    pub(super) fn eval_sum(
+    fn eval_sum(
         &mut self,
         io: &mut Io<'_>,
-        items: &[Item],
-        sp: SumPlan,
+        table: &CodeTable,
+        sp: &SumOp,
+        st: &mut Vec<Value>,
         line: u32,
     ) -> Result<Value, RunError> {
-        let Item::Var(var) = &items[sp.n - 1] else {
-            unreachable!("find_sums sprawdza zmienną kontrolującą")
-        };
         let fname = if sp.product { "ILN" } else { "SUM" };
-        if !self.is_int_name(var) {
+        if !sp.int {
             return Err(program_error(
                 line,
                 None,
-                format!("{fname}: zmienna kontrolująca {var} musi być całkowita"),
+                format!(
+                    "{fname}: zmienna kontrolująca {} musi być całkowita",
+                    sp.name
+                ),
             ));
         }
-        let mut tmp = Vec::new();
-        self.eval_items(io, &items[sp.n..sp.w], &mut tmp, line)?;
-        let n = match tmp.pop().expect("RPN: puste wyrażenie") {
+        self.run_ops(io, table, &sp.n_code, st, line)?;
+        let n = match st.pop().expect("RPN: puste wyrażenie") {
             Value::Int(i) => i.to_i32(),
             Value::Flt(_) => {
                 return Err(program_error(
@@ -287,9 +231,12 @@ impl<'p> Interp<'p> {
         let op = if sp.product { BinOp::Mul } else { BinOp::Add };
         let mut acc: Option<Value> = None;
         for i in (0..=n).rev() {
-            self.set_simple(var, Value::Int(Int24::from_i64(i64::from(i)).0), line)?;
-            let mut st = Vec::new();
-            self.eval_items(io, &items[sp.w..sp.call], &mut st, line)?;
+            let iv = Value::Int(Int24::from_i64(i64::from(i)).0);
+            match sp.var {
+                VarRef::Slot(s) => self.ctx.vars[s as usize] = Some(iv),
+                VarRef::Block(b) => self.write_elem_vals(b, &[], None, iv, line)?,
+            }
+            self.run_ops(io, table, &sp.w_code, st, line)?;
             let w = st.pop().expect("RPN: puste wyrażenie");
             // 0 + w1 = w1, 1 · w1 = w1: pierwszy składnik zastępuje element neutralny.
             acc = Some(match acc {
@@ -361,20 +308,23 @@ impl<'p> Interp<'p> {
     }
 
     /// Funkcja standardowa na już obliczonych argumentach [04 §4.2, 03 §6.4].
-    pub(super) fn eval_call(
+    pub(super) fn eval_std(
         &mut self,
-        func: &Name,
+        f: StdFn,
         args: &[Value],
         line: u32,
     ) -> Result<Value, RunError> {
-        let key = func.fname();
-        let want = match key {
-            "ABS" | "ENT" => Some(1),
-            "SIN" | "COS" | "TG" | "ASN" | "ACS" | "ATG" | "PWK" | "PWS" | "LN" | "EXP" => Some(1),
-            "DIV" | "MOD" | "SGN" | "ARC" => Some(2),
-            "MAX" | "MIN" => None,
-            "CHR" | "BTM" => Some(1),
-            _ => return Err(unsupported(line, format!("funkcja {key}: nieobsługiwana"))),
+        use StdFn::*;
+        let key = f.name();
+        let want = match f {
+            Abs | Ent => Some(1),
+            Sin | Cos | Tg | Asn | Acs | Atg | Pwk | Pws | Ln | Exp => Some(1),
+            Div | Mod | Sgn | Arc => Some(2),
+            Max | Min => None,
+            Chr | Btm => Some(1),
+            Unsupported(_) => {
+                return Err(unsupported(line, format!("funkcja {key}: nieobsługiwana")))
+            }
         };
         let bad_count = match want {
             Some(n) => args.len() != n,
@@ -387,9 +337,9 @@ impl<'p> Interp<'p> {
                 format!("funkcja {key}: zła liczba argumentów ({})", args.len()),
             ));
         }
-        match key {
+        match f {
             // Stan taśmy stacji `n` [G 159, 307].
-            "CHR" | "BTM" => {
+            Chr | Btm => {
                 let Value::Int(n) = args[0] else {
                     return Err(program_error(
                         line,
@@ -397,40 +347,40 @@ impl<'p> Interp<'p> {
                         format!("funkcja {key} wymaga argumentu całkowitego"),
                     ));
                 };
-                self.tape_function(key, n.to_i32(), line)
+                self.tape_function(&key, n.to_i32(), line)
             }
             // Funkcje elementarne: argument całkowity sprowadzany do ułamkowego [04 §4.2, G 298–302].
-            "SIN" | "COS" | "TG" | "ASN" | "ACS" | "ATG" | "PWK" | "PWS" | "LN" | "EXP" => {
+            Sin | Cos | Tg | Asn | Acs | Atg | Pwk | Pws | Ln | Exp => {
                 let x = args[0].to_flt();
-                let r = match key {
-                    "SIN" => elem::sin(x),
-                    "COS" => elem::cos(x),
-                    "TG" => elem::tg(x),
-                    "ASN" => elem::asn(x),
-                    "ACS" => elem::acs(x),
-                    "ATG" => elem::atg(x),
-                    "PWK" => elem::pwk(x),
-                    "PWS" => elem::pws(x),
-                    "LN" => elem::ln(x),
+                let r = match f {
+                    Sin => elem::sin(x),
+                    Cos => elem::cos(x),
+                    Tg => elem::tg(x),
+                    Asn => elem::asn(x),
+                    Acs => elem::acs(x),
+                    Atg => elem::atg(x),
+                    Pwk => elem::pwk(x),
+                    Pws => elem::pws(x),
+                    Ln => elem::ln(x),
                     _ => elem::exp(x),
                 };
                 self.elem_result(r, line)
             }
-            "ARC" => {
+            Arc => {
                 let r = elem::arc(args[0].to_flt(), args[1].to_flt());
                 self.elem_result(r, line)
             }
-            "ABS" => Ok(match args[0] {
+            Abs => Ok(match args[0] {
                 Value::Int(i) => Value::Int(self.overflow.absorb(i.abs())),
                 Value::Flt(f) => Value::Flt(f.abs()),
             }),
             // Część całkowita bez zaokrąglenia; możliwy nadmiar stałoprzecinkowy [G 304].
-            "ENT" => Ok(match args[0] {
+            Ent => Ok(match args[0] {
                 Value::Flt(f) => Value::Int(self.overflow.absorb(f.ent())),
                 v => v,
             }),
             // |X| · sgn Y, typ jak X [G 304].
-            "SGN" => {
+            Sgn => {
                 let y = args[1];
                 let negative = y.is_negative();
                 let zero = match y {
@@ -458,7 +408,7 @@ impl<'p> Interp<'p> {
                     }),
                 })
             }
-            "DIV" | "MOD" => {
+            Div | Mod => {
                 let (Value::Int(a), Value::Int(b)) = (args[0], args[1]) else {
                     return Err(program_error(
                         line,
@@ -467,7 +417,7 @@ impl<'p> Interp<'p> {
                     ));
                 };
                 // Dzielenie przez zero: nadmiar i wartość 0 [G 303].
-                Ok(Value::Int(self.overflow.absorb(if key == "DIV" {
+                Ok(Value::Int(self.overflow.absorb(if f == Div {
                     a.div_int(b)
                 } else {
                     a.mod_int(b)
@@ -475,7 +425,7 @@ impl<'p> Interp<'p> {
             }
             // MAX/MIN: całkowite tylko, gdy wszystkie argumenty całkowite [04 §4.2, G 302].
             _ => {
-                let want_max = key == "MAX";
+                let want_max = f == Max;
                 let all_int = args.iter().all(|a| matches!(a, Value::Int(_)));
                 let mut best = args[0];
                 for &a in &args[1..] {

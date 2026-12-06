@@ -54,7 +54,7 @@ impl Interp<'_> {
     }
 
     fn block_base(&self, name: &Name) -> Option<usize> {
-        self.ctx.blocks.get(&key4(name)).map(|b| b.base)
+        self.ctx.block(key4(name)).map(|b| b.base)
     }
 
     fn dbl_load(&self, name: &Name, line: u32) -> Result<Dbl, RunError> {

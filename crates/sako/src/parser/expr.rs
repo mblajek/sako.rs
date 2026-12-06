@@ -305,7 +305,7 @@ impl<'a> Cur<'a> {
         while let Some(op) = ops.pop() {
             out.push(op.into_item());
         }
-        Ok(Expr { items: out })
+        Ok(Expr::new(out))
     }
 
     /// Wywołanie podprogramu: wyrażenie, którego ostatni element to wywołanie

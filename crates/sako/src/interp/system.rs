@@ -191,15 +191,12 @@ impl Interp<'_> {
             self.ctxs.first().unwrap_or(&self.ctx)
         };
         let mut lines: Vec<(String, String)> = Vec::new();
-        for (name, v) in &ctx.vars {
-            if !ctx.blocks.contains_key(name) {
-                lines.push((
-                    crate::versions::display_text(&name.text()),
-                    fmt_pm_value(*v),
-                ));
+        for (name, v) in ctx.vars_with_values() {
+            if !ctx.has_block(name) {
+                lines.push((crate::versions::display_text(&name.text()), fmt_pm_value(v)));
             }
         }
-        for (name, b) in &ctx.blocks {
+        for (name, b) in ctx.blocks_with_keys() {
             let size: usize = b.dims.iter().product();
             let w = if b.int { 1 } else { 2 };
             let vals: Vec<String> = (0..size.min(POST_MORTEM_BLOCK_LIMIT))

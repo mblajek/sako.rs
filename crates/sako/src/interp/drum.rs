@@ -89,11 +89,11 @@ impl Interp<'_> {
         };
         Ok(match it {
             ReadItem::Var(LValue::Var(name)) => {
-                if self.ctx.blocks.contains_key(&key4(name)) {
+                if self.ctx.has_block(key4(name)) {
                     words_of(self.read_elem(name, &[], line)?)
                 } else {
-                    match self.ctx.vars.get(&key4(name)) {
-                        Some(v) => words_of(*v),
+                    match self.ctx.get_var(key4(name)) {
+                        Some(v) => words_of(v),
                         None if self.is_int_name(name) => vec![0],
                         None => {
                             let (a, b) = Flt48::ZERO.to_words();
@@ -108,7 +108,7 @@ impl Interp<'_> {
             }
             ReadItem::Block(name) => {
                 let key = key4(name);
-                let b = &self.ctx.blocks[&key];
+                let b = &self.ctx.blk(key);
                 let size: usize = self.dims_of(&key).iter().product();
                 let (base, n) = (b.base, size * if b.int { 1 } else { 2 });
                 if base + n > self.mem.len() {
@@ -169,16 +169,16 @@ impl Interp<'_> {
                     } else {
                         Value::Flt(Flt48::from_words(w1, w2))
                     };
-                    if self.ctx.blocks.contains_key(&key4(name)) {
+                    if self.ctx.has_block(key4(name)) {
                         self.write_elem(name, &idx, v, line)?;
                     } else {
-                        self.ctx.vars.insert(key4(name), v);
+                        self.ctx.set_var(key4(name), v);
                     }
                     a += n as i64;
                 }
                 ReadItem::Block(name) => {
                     let key = key4(name);
-                    let b = &self.ctx.blocks[&key];
+                    let b = &self.ctx.blk(key);
                     let size: usize = self.dims_of(&key).iter().product();
                     let (base, n) = (b.base, size * if b.int { 1 } else { 2 });
                     if base + n > self.mem.len() {

@@ -282,12 +282,39 @@ pub enum Item {
 
 /// Wyrażenie arytmetyczne: płaska lista [`Item`] w RPN (wynik shunting-yard, parser.rs).
 /// Nie ma tu rekurencji zależnej od głębokości zagnieżdżenia (ani w `Drop`, ani w `Display`).
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug)]
 pub struct Expr {
     pub items: Vec<Item>,
+    /// Numer wyrażenia w programie (nadaje [`assign_expr_ids`] po parsowaniu): indeks postaci
+    /// skompilowanej w interpreterze. [`Expr::NO_ID`] = jeszcze nie nadany.
+    pub id: u32,
 }
 
+impl Default for Expr {
+    fn default() -> Self {
+        Expr::new(Vec::new())
+    }
+}
+
+/// Równość wyrażeń to równość list RPN (numer jest tylko adresem w programie).
+impl PartialEq for Expr {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+    }
+}
+impl Eq for Expr {}
+
 impl Expr {
+    /// Wartość pola `id` przed nadaniem numerów.
+    pub const NO_ID: u32 = u32::MAX;
+
+    pub fn new(items: Vec<Item>) -> Self {
+        Expr {
+            items,
+            id: Self::NO_ID,
+        }
+    }
+
     /// Ostatni element RPN, czyli korzeń drzewa wyrażenia.
     pub fn root(&self) -> Option<&Item> {
         self.items.last()
@@ -295,7 +322,7 @@ impl Expr {
 
     /// Wyrażenie z jednego operandu (np. `start` w `POWTORZ`).
     pub fn single(item: Item) -> Self {
-        Expr { items: vec![item] }
+        Expr::new(vec![item])
     }
 
     /// Dopisuje znak jednoargumentowy na końcu (obejmuje całe wyrażenie).
@@ -700,6 +727,111 @@ pub fn int_value(text: &str, kind: NumKind) -> i64 {
         text.parse::<i64>().unwrap_or(i64::MAX)
     } else {
         0
+    }
+}
+
+/// Nadaje wyrażeniom programu kolejne numery od 0 (kolejność zdań i pól w zdaniu); zwraca ich liczbę.
+/// Odwiedza dokładnie te wyrażenia, które wylicza [`Stmt::exprs_mut`].
+pub fn assign_expr_ids(prog: &mut Program) -> u32 {
+    let mut n = 0u32;
+    for s in &mut prog.sentences {
+        s.node.exprs_mut(&mut |e| {
+            e.id = n;
+            n += 1;
+        });
+    }
+    n
+}
+
+fn lvalue_exprs_mut(l: &mut LValue, f: &mut dyn FnMut(&mut Expr)) {
+    if let LValue::Elem { indices, .. } = l {
+        indices.iter_mut().for_each(f);
+    }
+}
+
+fn read_items_exprs_mut(items: &mut [ReadItem], f: &mut dyn FnMut(&mut Expr)) {
+    for it in items {
+        if let ReadItem::Var(l) = it {
+            lvalue_exprs_mut(l, f);
+        }
+    }
+}
+
+impl Stmt {
+    /// Wszystkie wyrażenia zdania (te same co `stmt_exprs` interpretera), do zmiany.
+    pub fn exprs_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        match self {
+            Stmt::Assign { target, value } => {
+                lvalue_exprs_mut(target, f);
+                f(value);
+            }
+            Stmt::AssignMulti { indices, value, .. } => {
+                for m in indices {
+                    if let MultiIndex::Expr(e) = m {
+                        f(e);
+                    }
+                }
+                f(value);
+            }
+            Stmt::SkoczWedlug { index, .. } | Stmt::GdyKlucz { key: index, .. } => f(index),
+            Stmt::Gdy { left, right, .. } => {
+                f(left);
+                f(right);
+            }
+            Stmt::Powtorz {
+                start, step, limit, ..
+            } => {
+                f(start);
+                f(step);
+                f(limit);
+            }
+            Stmt::Drukuj { params, items } => params.iter_mut().chain(items).for_each(f),
+            Stmt::Linia(Some(e)) | Stmt::Spacja(Some(e)) => f(e),
+            Stmt::Otworz {
+                station,
+                section,
+                validity,
+                ..
+            } => {
+                f(station);
+                section.iter_mut().for_each(&mut *f);
+                validity.iter_mut().for_each(f);
+            }
+            Stmt::ZapiszTasma { station, first, .. } => {
+                f(station);
+                if let Some(l) = first {
+                    lvalue_exprs_mut(l, f);
+                }
+            }
+            Stmt::Zamknij { station, .. } | Stmt::Zmien(station) => f(station),
+            Stmt::Znajdz {
+                station, section, ..
+            } => {
+                f(station);
+                section.iter_mut().for_each(f);
+            }
+            Stmt::Posun { station, block } => {
+                f(station);
+                f(block);
+            }
+            Stmt::Pobierz { station, from, .. } => {
+                f(station);
+                from.iter_mut().for_each(f);
+            }
+            Stmt::DrukujOktalnie(items) => items.iter_mut().for_each(f),
+            Stmt::Podstaw { call } | Stmt::Operacyjna { call, .. } => f(call),
+            Stmt::FuncValue { value, .. } | Stmt::IdzDoRozdzialu(value) => f(value),
+            Stmt::Czytaj(items) | Stmt::CzytajOktalnie(items) => read_items_exprs_mut(items, f),
+            Stmt::PiszNaBeben { addr, items } | Stmt::CzytajZBebna { addr, items } => {
+                f(addr);
+                read_items_exprs_mut(items, f);
+            }
+            Stmt::Blok { dims, .. }
+            | Stmt::Tablica { dims, .. }
+            | Stmt::TablicaOktalna { dims, .. }
+            | Stmt::Struktura { dims, .. } => dims.iter_mut().for_each(f),
+            _ => {}
+        }
     }
 }
 

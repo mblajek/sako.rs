@@ -360,7 +360,8 @@ impl<'p> Interp<'p> {
         Ok(())
     }
 
-    /// Przypisanie `x = wyrażenie` do zmiennej prostej, bloku lub elementu [03 §6, 05 §2].
+    /// Przypisanie `x = wyrażenie` do zmiennej prostej, bloku lub elementu [03 §6, 05 §2];
+    /// cel rozwiązany przy kompilacji ([`Tgt`]).
     fn exec_assign(
         &mut self,
         io: &mut Io<'_>,
@@ -368,23 +369,42 @@ impl<'p> Interp<'p> {
         value: &Expr,
         line: u32,
     ) -> Result<(), RunError> {
-        match target {
-            LValue::Var(name) if self.ctx.blocks.contains_key(&key4(name)) => {
+        let table = Rc::clone(&self.code);
+        match table.targets[value.id as usize] {
+            Tgt::Block { id, .. } => {
                 let v = self.eval(io, value, line)?;
-                self.write_elem(name, &[], v, line)?;
+                self.write_elem_vals(id, &[], None, v, line)?;
             }
-            LValue::Var(name) => {
+            Tgt::Slot { slot, int } => {
                 let v = self.eval(io, value, line)?;
-                let v = self.convert(self.is_int_name(name), v);
-                self.ctx.vars.insert(key4(name), v);
+                let v = self.convert(int, v);
+                self.ctx.vars[slot as usize] = Some(v);
             }
-            LValue::Elem { name, indices } => {
-                if !self.ctx.blocks.contains_key(&key4(name)) {
-                    return Err(unsupported(line, "zmienna indeksowana nieznanego bloku"));
+            Tgt::Elem { id, name } => {
+                let LValue::Elem { indices, .. } = target else {
+                    unreachable!("cel elementu tylko dla LValue::Elem")
+                };
+                let mut buf = [Value::Int(Int24::ZERO); 4];
+                let mut big: Vec<Value> = Vec::new();
+                let small = indices.len() <= buf.len();
+                for (k, e) in indices.iter().enumerate() {
+                    let i = Value::Int(self.eval_int(io, e, line, "indeks")?);
+                    if small {
+                        buf[k] = i;
+                    } else {
+                        big.push(i);
+                    }
                 }
-                let idx = self.eval_indices(io, indices, line)?;
                 let v = self.eval(io, value, line)?;
-                self.write_elem(name, &idx, v, line)?;
+                let idx = if small {
+                    &buf[..indices.len()]
+                } else {
+                    &big[..]
+                };
+                self.write_elem_vals(id, idx, Some(&table.names[name as usize]), v, line)?;
+            }
+            Tgt::None => {
+                return Err(unsupported(line, "zmienna indeksowana nieznanego bloku"));
             }
         }
         Ok(())
@@ -471,46 +491,65 @@ impl<'p> Interp<'p> {
 
     /// Wartość zmiennej sterującej (bez wartości: 0 [G 58]).
     pub(super) fn var_value(&self, n: &Name) -> Value {
-        self.ctx
-            .vars
-            .get(&key4(n))
-            .copied()
-            .unwrap_or(if self.is_int_name(n) {
-                Value::Int(Int24::ZERO)
-            } else {
-                Value::Flt(Flt48::ZERO)
-            })
-    }
-
-    /// Zmienna sterująca `POWTORZ`; nazwa bloku `BLOK (0)` to jego element zerowy [G 38].
-    pub(super) fn loop_var(&self, n: &Name, line: u32) -> Result<Value, RunError> {
-        if self.ctx.blocks.contains_key(&key4(n)) {
-            self.read_elem(n, &[], line)
+        self.ctx.get_var(key4(n)).unwrap_or(if self.is_int_name(n) {
+            Value::Int(Int24::ZERO)
         } else {
-            Ok(self.var_value(n))
-        }
+            Value::Flt(Flt48::ZERO)
+        })
     }
 
     /// Zapis zmiennej prostej; nazwa bloku `BLOK (0)` oznacza jego element zerowy [G 38].
     pub(super) fn set_simple(&mut self, n: &Name, v: Value, line: u32) -> Result<(), RunError> {
-        if self.ctx.blocks.contains_key(&key4(n)) {
+        if self.ctx.has_block(key4(n)) {
             self.write_elem(n, &[], v, line)
         } else {
-            self.ctx.vars.insert(key4(n), v);
+            self.ctx.set_var(key4(n), v);
             Ok(())
+        }
+    }
+
+    /// Wartość zmiennej sterującej `POWTORZ` po celu z kompilacji (bez wartości: 0 [G 58]).
+    fn loop_read(&self, t: Tgt, line: u32) -> Result<Value, RunError> {
+        match t {
+            Tgt::Slot { slot, int } => Ok(match self.ctx.vars[slot as usize] {
+                Some(v) => v,
+                None if int => Value::Int(Int24::ZERO),
+                None => Value::Flt(Flt48::ZERO),
+            }),
+            Tgt::Block { id, .. } => {
+                let b = &self.ctx.blocks[id as usize];
+                self.load(b.base as i64, b.int, line)
+            }
+            _ => unreachable!("zmienna sterująca: slot lub blok"),
+        }
+    }
+
+    /// Zapis zmiennej sterującej po celu z kompilacji (konwersja do typu nazwy).
+    fn loop_write(&mut self, t: Tgt, v: Value, line: u32) -> Result<(), RunError> {
+        match t {
+            Tgt::Slot { slot, int } => {
+                let v = self.convert(int, v);
+                self.ctx.vars[slot as usize] = Some(v);
+                Ok(())
+            }
+            Tgt::Block { id, int } => {
+                let v = self.convert(int, v);
+                self.write_elem_vals(id, &[], None, v, line)
+            }
+            _ => unreachable!("zmienna sterująca: slot lub blok"),
         }
     }
 
     /// `i = j` wskaźnika zasięgu dla zdania `POWTORZ` o indeksie `p` [G 93, 96].
     pub(super) fn init_loop(&mut self, io: &mut Io<'_>, p: usize) -> Result<(), RunError> {
         let s = &self.prog.sentences[p];
-        let Stmt::Powtorz { var, start, .. } = &s.node else {
+        let Stmt::Powtorz { start, .. } = &s.node else {
             unreachable!("parowanie wskazuje tylko POWTORZ")
         };
         self.cur = p;
+        let t = self.code.targets[start.id as usize];
         let v = self.eval(io, start, s.line)?;
-        let v = self.convert(self.is_int_name(var), v);
-        self.set_simple(var, v, s.line)
+        self.loop_write(t, v, s.line)
     }
 
     /// Zdanie `POWTORZ` o indeksie `p`: test po ciele, krok, powrót [05 §6.3–6.4, G 93, 96].
@@ -523,12 +562,13 @@ impl<'p> Interp<'p> {
         let s = &self.prog.sentences[p];
         let line = s.line;
         let Stmt::Powtorz {
-            var, step, limit, ..
+            start, step, limit, ..
         } = &s.node
         else {
             unreachable!()
         };
-        let i = self.loop_var(var, line)?;
+        let t = self.code.targets[start.id as usize];
+        let i = self.loop_read(t, line)?;
         let l = self.eval(io, limit, line)?;
         let done = match (i, l) {
             // Całkowite: `GDY i = l` [G 93].
@@ -546,8 +586,7 @@ impl<'p> Interp<'p> {
         }
         let k = self.eval(io, step, line)?;
         let v = self.binary(BinOp::Add, i, k, line)?;
-        let v = self.convert(self.is_int_name(var), v);
-        self.set_simple(var, v, line)?;
+        self.loop_write(t, v, line)?;
         Ok(Some(self.loop_start[&p]))
     }
 }

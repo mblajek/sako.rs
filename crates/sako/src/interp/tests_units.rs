@@ -252,7 +252,7 @@ KONIEC";
         &format!("{main}STOP 1\n{su}"),
         "1. 2. 3. *\n10. 20. 30. *\n",
     );
-    let t = it.ctx.blocks[&var_key("T")].base;
+    let t = it.ctx.blk(var_key("T")).base;
     for (k, want) in ["11.", "22.", "33."].iter().enumerate() {
         assert_eq!(
             it.load(t as i64 + 2 * k as i64, false, 0).unwrap().to_flt(),
@@ -265,7 +265,7 @@ KONIEC";
         "1. 2. 3. *\n1. 1. 1. *\n",
     );
     assert_eq!(
-        it.load(it.ctx.blocks[&var_key("T")].base as i64 + 4, false, 0)
+        it.load(it.ctx.blk(var_key("T")).base as i64 + 4, false, 0)
             .unwrap()
             .to_flt(),
         flt("4.")
@@ -410,8 +410,8 @@ B (=I,=J) = 1.
 ";
     let (it, _) = run_it(&format!("{main}( )= F(*A, 7◊4)\nSTOP 1\n{sub}"), "");
     let (a, b) = (
-        it.ctx.blocks[&var_key("A")].base as i64,
-        it.ctx.blocks[&var_key("B")].base as i64,
+        it.ctx.blk(var_key("A")).base as i64,
+        it.ctx.blk(var_key("B")).base as i64,
     );
     // wszystkie 28 elementów A wyzerowane, B bez zmian
     for k in 0..28 {
@@ -429,8 +429,8 @@ B (=I,=J) = 1.
     // 56 elementów od B wchodzi w sąsiedni blok A (B leży niżej) [G 206, PO 6.4]
     let (it, _) = run_it(&format!("{main}( )= F(*B, 7◊4◊2)\nSTOP 1\n{sub}"), "");
     let (a, b) = (
-        it.ctx.blocks[&var_key("A")].base as i64,
-        it.ctx.blocks[&var_key("B")].base as i64,
+        it.ctx.blk(var_key("A")).base as i64,
+        it.ctx.blk(var_key("B")).base as i64,
     );
     assert_eq!(it.load(b + 2 * 27, false, 0).unwrap().to_flt(), flt("0."));
     assert_eq!(it.load(a + 2 * 27, false, 0).unwrap().to_flt(), flt("0."));

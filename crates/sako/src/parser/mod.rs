@@ -306,6 +306,7 @@ pub fn parse_program_versioned(text: &str, versioned: bool) -> R<Program> {
     if versioned {
         crate::versions::resolve(&mut prog);
     }
+    assign_expr_ids(&mut prog);
     Ok(prog)
 }
 
