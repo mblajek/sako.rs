@@ -12,9 +12,12 @@
 
 mod format;
 mod io;
+mod memory;
 
 pub use format::fmt_int;
 pub use io::{Input, Output, StringInput};
+use memory::{layout, BlockDecl};
+pub use memory::{IL_IS_FATAL, MAX_POOL_WORDS, OUT_OF_POOL_IS_ERROR};
 
 use crate::ast::*;
 use crate::kw6;
@@ -258,6 +261,18 @@ pub struct Interp<'p> {
     inits: HashMap<usize, Vec<(usize, bool)>>,
     /// Indeks zdania `POWTORZ` → indeks zdania z początkiem zasięgu (etykieta `e1`).
     loop_start: HashMap<usize, usize>,
+    /// Bloki i tablice po kluczu (4 znaki) [06 §3, §4].
+    blocks: HashMap<String, BlockDecl>,
+    /// Płaska pamięć bloków w słowach 24-bitowych [06 §10.1].
+    mem: Vec<u32>,
+    /// Klucz bloku → indeksy zdań `STRUKTURA` w tekście [06 §5.4].
+    struct_stmts: HashMap<String, Vec<usize>>,
+    /// Indeks zdania `STRUKTURA` → klucz bloku → wymiary z ostatniego wykonania.
+    struct_dims: HashMap<usize, HashMap<String, Vec<usize>>>,
+    /// Indeks wykonywanego zdania (wymiary `STRUKTURA` zależą od położenia w tekście).
+    cur: usize,
+    /// Program ma `TABLICA OKTALNA` (jeszcze nieobsługiwaną): jej nazw nie znamy.
+    has_oktalna: bool,
 }
 
 impl<'p> Interp<'p> {
@@ -293,20 +308,51 @@ impl<'p> Interp<'p> {
         }
         // Deklaracja musi poprzedzać użycie [G 65, 06 §2.3].
         let mut used: HashSet<String> = HashSet::new();
+        let mut blocks_seen: HashSet<String> = HashSet::new();
         for s in &prog.sentences {
-            if let Stmt::Calkowite(items) = &s.node {
-                for it in items {
-                    let (DeclItem::Var(n) | DeclItem::Block(n) | DeclItem::Func(n)) = it;
-                    if used.contains(&key4(n)) {
+            match &s.node {
+                Stmt::Calkowite(items) => {
+                    for it in items {
+                        let (DeclItem::Var(n) | DeclItem::Block(n) | DeclItem::Func(n)) = it;
+                        if used.contains(&key4(n)) {
+                            return Err(program_error(
+                                s.line,
+                                None,
+                                format!("CALKOWITE : {n} po użyciu tej nazwy (deklaracja musi poprzedzać użycie)"),
+                            ));
+                        }
+                    }
+                }
+                // Blok deklarowany raz (78), nie po użyciu zmiennej o tej nazwie [G 68, 80].
+                Stmt::Blok { names, .. } => {
+                    for n in names {
+                        let k = key4(n);
+                        if !blocks_seen.insert(k.clone()) {
+                            return Err(program_error(
+                                s.line,
+                                None,
+                                format!("błąd translacji 78: blok {n} zadeklarowany powtórnie"),
+                            ));
+                        }
+                        if !used.insert(k) {
+                            return Err(program_error(
+                                s.line,
+                                None,
+                                format!("BLOK {n} po użyciu zmiennej o tej nazwie (G 68)"),
+                            ));
+                        }
+                    }
+                }
+                Stmt::Tablica { name, .. } => {
+                    if !blocks_seen.insert(key4(name)) || !used.insert(key4(name)) {
                         return Err(program_error(
                             s.line,
                             None,
-                            format!("CALKOWITE : {n} po użyciu tej nazwy (deklaracja musi poprzedzać użycie)"),
+                            format!("błąd translacji 77: nazwa tablicy {name} już użyta"),
                         ));
                     }
                 }
-            } else {
-                stmt_names(&s.node, &mut used);
+                other => stmt_names(other, &mut used),
             }
         }
         // Etykiety: klucz 4 znaki [G 42], unikalne [05 §1.3].
@@ -376,6 +422,16 @@ impl<'p> Interp<'p> {
                 }
             }
         }
+        let lay = layout(prog, &declared)?;
+        let has_oktalna = prog.sentences.iter().any(|s| {
+            matches!(
+                s.node,
+                Stmt::Unsupported {
+                    kind: UnsupportedKind::Keyword(Keyword::TablicaOktalna),
+                    ..
+                }
+            )
+        });
         let it = Interp {
             prog,
             declared,
@@ -390,6 +446,12 @@ impl<'p> Interp<'p> {
             keys_from_header: header_keys.is_some(),
             inits,
             loop_start,
+            blocks: lay.blocks,
+            mem: lay.mem,
+            struct_stmts: lay.struct_stmts,
+            struct_dims: HashMap::new(),
+            cur: 0,
+            has_oktalna,
         };
         it.check()?;
         Ok(it)
@@ -462,13 +524,18 @@ impl<'p> Interp<'p> {
                 })),
                 Item::Var(n) => st.push(Some(self.name_ty(n))),
                 Item::Index { name, argc } => {
-                    st.truncate(st.len().saturating_sub(*argc));
+                    self.check_indices(name, &mut st, *argc, line)?;
                     st.push(Some(self.name_ty(name)));
                 }
                 Item::UserCall { name, args } => {
                     let n = args.iter().filter(|a| matches!(a, ArgSpec::Expr)).count();
                     st.truncate(st.len().saturating_sub(n));
                     st.push(Some(self.name_ty(name)));
+                }
+                // Nazwa zadeklarowanego bloku to element, nie funkcja [04 §9.1, review-M1 N6].
+                Item::Call { func, argc } if self.blocks.contains_key(&key4(func)) => {
+                    self.check_indices(func, &mut st, *argc, line)?;
+                    st.push(Some(self.name_ty(func)));
                 }
                 Item::Call { func, argc } => {
                     let at = st.len().saturating_sub(*argc);
@@ -535,6 +602,26 @@ impl<'p> Interp<'p> {
         Ok(st.pop().flatten())
     }
 
+    /// Zdejmuje typy indeksów elementu bloku; ułamkowy indeks to błąd translacji 30 [G 38, 379].
+    fn check_indices(
+        &self,
+        name: &Name,
+        st: &mut Vec<Option<Ty>>,
+        argc: usize,
+        line: u32,
+    ) -> Result<(), RunError> {
+        let at = st.len().saturating_sub(argc);
+        let args = st.split_off(at);
+        if self.blocks.contains_key(&key4(name)) && args.contains(&Some(Ty::Frac)) {
+            return Err(program_error(
+                line,
+                None,
+                format!("błąd translacji 30: indeks ułamkowy w {name}"),
+            ));
+        }
+        Ok(())
+    }
+
     fn name_ty(&self, n: &Name) -> Ty {
         if self.is_int_name(n) {
             Ty::Int
@@ -552,6 +639,20 @@ impl<'p> Interp<'p> {
             ));
         }
         Ok(())
+    }
+
+    /// Zmienna indeksowana wymaga zadeklarowanego bloku: błąd translacji 33 [G 380].
+    /// Pomijane, gdy program ma `TABLICA OKTALNA` (jej nazw jeszcze nie rozpoznajemy).
+    fn need_block(&self, n: &Name, line: u32) -> Result<(), RunError> {
+        if self.blocks.contains_key(&key4(n)) || self.has_oktalna {
+            Ok(())
+        } else {
+            Err(program_error(
+                line,
+                None,
+                format!("błąd translacji 33: niezadeklarowany BLOK lub STRUKTURA {n}"),
+            ))
+        }
     }
 
     fn check_target(&self, t: &Target, line: u32) -> Result<(), RunError> {
@@ -609,7 +710,13 @@ impl<'p> Interp<'p> {
                     }
                 }
                 // Zmienne kontrolujące całkowite i różne [05 §2.2, G 100–102 przykład 5].
-                Stmt::AssignMulti { indices, .. } => {
+                Stmt::AssignMulti { name, indices, .. } => {
+                    self.need_block(name, line)?;
+                    for m in indices {
+                        if let MultiIndex::Expr(e) = m {
+                            self.need_int(e, line, "indeks")?;
+                        }
+                    }
                     let mut seen = HashSet::new();
                     for m in indices {
                         if let MultiIndex::Control(n) = m {
@@ -630,6 +737,37 @@ impl<'p> Interp<'p> {
                                 ));
                             }
                         }
+                    }
+                }
+                Stmt::Struktura { dims, names } => {
+                    for d in dims {
+                        self.need_int(d, line, "zakres STRUKTURA")?;
+                    }
+                    for n in names {
+                        self.need_block(n, line)?;
+                    }
+                }
+                Stmt::Czytaj(items) => {
+                    for it in items {
+                        match it {
+                            ReadItem::Block(n) => self.need_block(n, line)?,
+                            ReadItem::Var(LValue::Elem { name, indices }) => {
+                                self.need_block(name, line)?;
+                                for i in indices {
+                                    self.need_int(i, line, "indeks")?;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Stmt::Assign {
+                    target: LValue::Elem { name, indices },
+                    ..
+                } => {
+                    self.need_block(name, line)?;
+                    for i in indices {
+                        self.need_int(i, line, "indeks")?;
                     }
                 }
                 Stmt::SkoczWedlug { index, targets } => {
@@ -713,7 +851,7 @@ impl<'p> Interp<'p> {
     /// Wartość wyrażenia: pętla po RPN ze stosem wartości (bez rekurencji).
     fn eval(&mut self, e: &Expr, line: u32) -> Result<Value, RunError> {
         let mut st: Vec<Value> = Vec::with_capacity(8);
-        for it in &e.items {
+        for (pi, it) in e.items.iter().enumerate() {
             match it {
                 Item::Num(n) => {
                     if n.kind == NumKind::Int {
@@ -725,6 +863,11 @@ impl<'p> Interp<'p> {
                         st.push(Value::Flt(self.literals[&n.text]));
                     }
                 }
+                // Nazwa bloku bez indeksów to element zerowy [G 38, 06 §3.7].
+                Item::Var(n) if self.blocks.contains_key(&key4(n)) => {
+                    let v = self.read_elem(n, &[], line)?;
+                    st.push(v);
+                }
                 Item::Var(n) => {
                     // Zmienna bez wartości: oryginał daje wartość przypadkową [G 58]; przyjmujemy 0.
                     let zero = if self.is_int_name(n) {
@@ -734,8 +877,20 @@ impl<'p> Interp<'p> {
                     };
                     st.push(self.vars.get(&key4(n)).copied().unwrap_or(zero));
                 }
+                Item::Index { name, argc } | Item::Call { func: name, argc }
+                    if self.blocks.contains_key(&key4(name)) =>
+                {
+                    let at = st.len() - argc;
+                    let idx = self.int_indices(&st[at..], line)?;
+                    st.truncate(at);
+                    let v = self.read_elem(name, &idx, line)?;
+                    st.push(v);
+                }
                 Item::Index { .. } => {
-                    return Err(unsupported(line, "elementy bloków: nieobsługiwane (M3)"))
+                    return Err(unsupported(
+                        line,
+                        "funkcja definiowana lub niezadeklarowany blok (M4)",
+                    ))
                 }
                 Item::UserCall { .. } => {
                     return Err(unsupported(
@@ -752,6 +907,17 @@ impl<'p> Interp<'p> {
                 }
                 Item::Pos { .. } => {}
                 Item::Call { func, argc } => {
+                    // `ELM(A)`, `ADR(A)`: argumentem jest nazwa bloku, nie wartość [G 308–309].
+                    let k3 = func.key3().to_uppercase();
+                    if *argc == 1 && pi > 0 && (k3 == "ELM" || k3 == "ADR") {
+                        if let Item::Var(n) = &e.items[pi - 1] {
+                            if let Some(v) = self.elm_adr(&k3, n) {
+                                st.pop();
+                                st.push(v);
+                                continue;
+                            }
+                        }
+                    }
                     let at = st.len() - argc;
                     let v = self.eval_call(func, &st[at..], line)?;
                     st.truncate(at);
@@ -928,6 +1094,7 @@ impl<'p> Interp<'p> {
             }
             let s = &prog.sentences[pc];
             let line = s.line;
+            self.cur = pc;
             if s.conditional {
                 return Err(unsupported(
                     line,
@@ -947,26 +1114,38 @@ impl<'p> Interp<'p> {
                 for p in todo {
                     self.init_loop(p)?;
                 }
+                self.cur = pc;
             }
             entry = Entry::Fall;
             let mut next = pc + 1;
             match &s.node {
                 Stmt::Assign { target, value } => match target {
+                    LValue::Var(name) if self.blocks.contains_key(&key4(name)) => {
+                        let v = self.eval(value, line)?;
+                        self.write_elem(name, &[], v, line)?;
+                    }
                     LValue::Var(name) => {
                         let v = self.eval(value, line)?;
                         let v = self.convert(self.is_int_name(name), v);
                         self.vars.insert(key4(name), v);
                     }
-                    LValue::Elem { .. } => {
-                        return Err(unsupported(line, "elementy bloków: nieobsługiwane (M3)"))
+                    LValue::Elem { name, indices } => {
+                        if !self.blocks.contains_key(&key4(name)) {
+                            return Err(unsupported(line, "zmienna indeksowana nieznanego bloku"));
+                        }
+                        let idx = self.eval_indices(indices, line)?;
+                        let v = self.eval(value, line)?;
+                        self.write_elem(name, &idx, v, line)?;
                     }
                 },
-                Stmt::AssignMulti { .. } => {
-                    return Err(unsupported(
-                        line,
-                        "przypisanie wielokrotne wymaga bloków (inna porcja M3): nieobsługiwane",
-                    ))
-                }
+                Stmt::AssignMulti {
+                    name,
+                    indices,
+                    value,
+                } => self.assign_multi(name, indices, value, line)?,
+                Stmt::Struktura { dims, names } => self.exec_struktura(pc, dims, names, line)?,
+                // Deklaracje działają statycznie; dane `TABLICA` omijane przy wykonaniu [G 73–74].
+                Stmt::Blok { .. } | Stmt::Tablica { .. } => {}
                 Stmt::SkoczDo(t) => next = self.resolve(t, pc, &mut entry),
                 Stmt::SkoczWedlug { index, targets } => {
                     let i = self.eval_int(index, line, "numer w SKOCZ WEDLUG")?.to_i32();
@@ -1086,15 +1265,35 @@ impl<'p> Interp<'p> {
                                 let int_target = self.is_int_name(name);
                                 let v =
                                     read_number(input, line, int_target, &mut self.soft_errors)?;
-                                self.vars.insert(key4(name), v);
+                                if self.blocks.contains_key(&key4(name)) {
+                                    self.write_elem(name, &[], v, line)?;
+                                } else {
+                                    self.vars.insert(key4(name), v);
+                                }
                             }
-                            _ => {
-                                return Err(unsupported(line, "CZYTAJ bloków: nieobsługiwane (M3)"))
+                            ReadItem::Var(LValue::Elem { name, indices }) => {
+                                if !self.blocks.contains_key(&key4(name)) {
+                                    return Err(unsupported(line, "CZYTAJ: nieznany blok"));
+                                }
+                                let idx = self.eval_indices(indices, line)?;
+                                let v = read_number(
+                                    input,
+                                    line,
+                                    self.is_int_name(name),
+                                    &mut self.soft_errors,
+                                )?;
+                                self.write_elem(name, &idx, v, line)?;
+                            }
+                            ReadItem::Block(name) => {
+                                if !self.blocks.contains_key(&key4(name)) {
+                                    return Err(unsupported(line, "CZYTAJ: nieznany blok"));
+                                }
+                                self.read_block(input, name, line)?;
                             }
                         }
                     }
                 }
-                Stmt::Blok { .. } | Stmt::Unsupported { .. } => {
+                Stmt::Unsupported { .. } => {
                     return Err(unsupported(
                         line,
                         format!("zdanie {} nieobsługiwane", stmt_name(&s.node)),
@@ -1135,6 +1334,7 @@ impl<'p> Interp<'p> {
         let Stmt::Powtorz { var, start, .. } = &s.node else {
             unreachable!("parowanie wskazuje tylko POWTORZ")
         };
+        self.cur = p;
         let v = self.eval(start, s.line)?;
         let v = self.convert(self.is_int_name(var), v);
         self.vars.insert(key4(var), v);
@@ -1288,7 +1488,6 @@ fn stmt_names(s: &Stmt, out: &mut HashSet<String>) {
 
 fn stmt_name(s: &Stmt) -> String {
     match s {
-        Stmt::Blok { .. } => "BLOK".into(),
         Stmt::Unsupported { kind, .. } => format!("{kind:?}"),
         _ => "?".into(),
     }
@@ -1404,7 +1603,9 @@ fn stmt_exprs(s: &Stmt) -> Vec<&Expr> {
                 }
             }
         }
-        Stmt::Blok { dims, .. } => v.extend(dims),
+        Stmt::Blok { dims, .. } | Stmt::Tablica { dims, .. } | Stmt::Struktura { dims, .. } => {
+            v.extend(dims)
+        }
         _ => {}
     }
     v

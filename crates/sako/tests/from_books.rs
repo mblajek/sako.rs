@@ -69,7 +69,7 @@ const KNOWN_PARSE_ERROR: &[&str] = &[
 ];
 
 /// Oczekiwane liczności klas: (PASS, FAIL, UNSUPPORTED, PARSE-ERROR, SKIP).
-const EXPECTED_COUNTS: [usize; 5] = [63, 6, 74, 9, 0];
+const EXPECTED_COUNTS: [usize; 5] = [80, 6, 57, 9, 0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Class {
@@ -213,6 +213,7 @@ fn book_cases_pass_or_are_known_failures() {
     let mut counts = [0usize; 5];
     let mut fails: Vec<(String, u32, String)> = Vec::new();
     let mut parse_errors: Vec<(String, u32, String)> = Vec::new();
+    let mut unsupported: Vec<(String, u32, String)> = Vec::new();
     for f in &files {
         let rel = f
             .strip_prefix(&root)
@@ -231,6 +232,7 @@ fn book_cases_pass_or_are_known_failures() {
             match class {
                 Class::Fail => fails.push((rel.clone(), case.n, msg)),
                 Class::ParseError => parse_errors.push((rel.clone(), case.n, msg)),
+                Class::Unsupported => unsupported.push((rel.clone(), case.n, msg)),
                 _ => {}
             }
         }
@@ -245,6 +247,9 @@ fn book_cases_pass_or_are_known_failures() {
     );
     for (f, n, m) in &fails {
         eprintln!("FAIL {f} #{n}: {m}");
+    }
+    for (f, n, m) in &unsupported {
+        eprintln!("UNSUPPORTED {f} #{n}: {m}");
     }
     for (f, n, m) in &parse_errors {
         eprintln!("PARSE-ERROR {f} #{n}: {m}");

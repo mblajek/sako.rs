@@ -137,7 +137,7 @@ fn unsupported_is_not_program_error() {
         "A = SIN(1.)",
         "A = 2. * 0.5",
         "A = LN(2)",
-        "CALKOWITE : I\nBLOK (3) : A",
+        "CALKOWITE : I\nTABLICA OKTALNA (1) : A\n1 2\n*",
     ] {
         assert_eq!(err(src).kind, ErrorKind::Unsupported, "{src}");
     }
@@ -586,8 +586,7 @@ fn multi_assign_checked_statically_t9() {
     // T9 [G 102]: identyczne zmienne kontrolujące = błąd; poprawne wymaga bloków (UNSUPPORTED)
     let e = err("CALKOWITE : I\nBLOK (3,3) : A\nA (=I, =I) = 0");
     assert_eq!(e.kind, ErrorKind::Program);
-    let e = err("CALKOWITE : I\nBLOK (3) : A\nA (=I) = 0");
-    assert_eq!(e.kind, ErrorKind::Unsupported);
+    assert!(run("CALKOWITE : I\nBLOK (3) : A\nA (=I) = 0").1.is_ok());
 }
 
 #[test]
@@ -641,4 +640,291 @@ fn gdy_klucz_index_expression_and_range() {
     );
     assert!(parse_key_list("1, 5,7").unwrap() == vec![1, 5, 7]);
     assert!(parse_key_list("24").is_err());
+}
+
+// ---------------------------------------------------------------- bloki i pamięć (06)
+
+/// Uruchamia program z danymi i przekazuje interpreter (do odczytu pamięci) do `f`.
+fn with_it(src: &str, data: &str, f: impl FnOnce(&mut Interp)) {
+    let prog = crate::parser::parse_program(src).unwrap();
+    let mut it = Interp::new(&prog).unwrap();
+    let mut o = String::new();
+    it.run(&mut StringInput::new(data), &mut o)
+        .unwrap_or_else(|e| panic!("błąd: {e}\nwydruk: {o:?}"));
+    f(&mut it);
+}
+
+fn name(s: &str) -> Name {
+    Name {
+        text: s.into(),
+        line: 1,
+        col: 1,
+    }
+}
+
+fn int_at(it: &Interp, n: &str, idx: &[i64]) -> i32 {
+    match it.read_elem(&name(n), idx, 1).unwrap() {
+        Value::Int(i) => i.to_i32(),
+        v => panic!("nie całkowita: {v:?}"),
+    }
+}
+
+fn flt_at(it: &Interp, n: &str, idx: &[i64]) -> Flt48 {
+    match it.read_elem(&name(n), idx, 1).unwrap() {
+        Value::Flt(f) => f,
+        v => panic!("nie ułamkowa: {v:?}"),
+    }
+}
+
+fn lit(s: &str) -> Flt48 {
+    parse_flt_literal(s).unwrap()
+}
+
+const FIELD: &str = "CALKOWITE : I,J\nBLOK (2) : M,N,I\nBLOK (3) : J,K\nBLOK (1,2) : L\n";
+
+#[test]
+fn block_sizes_and_layout() {
+    // 06 §9.1 p. 1–4, §6.3 (rys. 6, G 69–70): L, K, J, I, N, M od najniższego adresu; 39 słów
+    with_it(FIELD, "", |it| {
+        assert_eq!(it.mem.len(), 39);
+        let base = |n: &str| it.blocks[n].base;
+        assert_eq!(
+            [
+                base("L"),
+                base("K"),
+                base("J"),
+                base("I"),
+                base("N"),
+                base("M")
+            ],
+            [0, 12, 20, 24, 27, 33]
+        );
+        assert_eq!(it.blocks["L"].dims, vec![2, 3]);
+    });
+    // 06 §9.1 p. 6, p. 7 (ELM), p. 8
+    assert_eq!(
+        out("CALKOWITE : B\nBLOK (0) : A,B,C\nBLOK (3) : D\nDRUKUJ (1) : ELM (D)"),
+        " 4"
+    );
+    assert_eq!(out("BLOK (24-1) : A\nDRUKUJ (2) : ELM (A)"), " 24");
+}
+
+#[test]
+fn block_aliases_flat_memory() {
+    // 06 §9.2 [G 70]: L(2,2) = K(2); L(1,3) = K(0); K(4) niszczy J(0), J(1); K(7) ~ I(2)
+    let src = format!(
+        "{FIELD}K (2) = 7.5\nK (0) = 1.5\nJ (0) = 5\nJ (1) = 2\nI (2) = 9\nA = L (2,2)\nB = L (1,3)\nK (4) = 12.1\n"
+    );
+    with_it(&src, "", |it| {
+        assert_eq!(it.flt_var("A").unwrap(), lit("7.5"));
+        assert_eq!(it.flt_var("B").unwrap(), lit("1.5"));
+        // K(4) leży na słowach 20–21 = J(0), J(1)
+        assert_eq!(it.mem[20..22], {
+            let (a, b) = lit("12.1").to_words();
+            [a, b]
+        });
+        // I(2) = słowo 26 = pierwsze słowo K(7) (adres 12 + 7·2 = 26)
+        assert_eq!(it.mem[26], Int24::from_i32(9).0.to_word());
+    });
+}
+
+#[test]
+fn row_major_and_partial_indices() {
+    // 06 §3.6, §9.1 p. 3: B(2,4), 3×5; B(1,0) na pozycji 5; mniej indeksów: B(1) = B(0,1) [P1]
+    let src = "CALKOWITE : B\nBLOK (2,4) : B\nB (1,0) = 5\nB (2,4) = 14\nB (0,4) = 4\nB (1) = 77";
+    with_it(src, "", |it| {
+        let b = it.blocks["B"].base;
+        assert_eq!(it.mem[b + 5], 5);
+        assert_eq!(it.mem[b + 14], 14);
+        assert_eq!(it.mem[b + 4], 4);
+        assert_eq!(it.mem[b + 1], 77);
+        assert_eq!(int_at(it, "B", &[1, 0]), 5);
+    });
+    // wzór (1), 06 §9.1 p. 4: blok 2×3×4, C(1,2,3) na pozycji 23
+    with_it("CALKOWITE : C\nBLOK (1,2,3) : C\nC (1,2,3) = 8", "", |it| {
+        assert_eq!(it.mem[it.blocks["C"].base + 23], 8);
+    });
+}
+
+#[test]
+fn block_vs_function_by_declaration() {
+    // review-M1 N6: blok SUMA(I) to element, nie funkcja SUM
+    assert_eq!(
+        out("CALKOWITE : SUMA, I\nBLOK (3) : SUMA\nI = 2\nSUMA (I) = 6\nDRUKUJ (2) : SUMA (I) + SUMA (2)"),
+        " 12"
+    );
+}
+
+#[test]
+fn block_name_without_index_is_element_zero() {
+    // 06 §3.10 [G 67]: BLOK (0) : A ≡ zmienna prosta; A(0) = 1. i A to to samo
+    with_it("BLOK (0) : A\nA (0) = 1.5\nB = A + A", "", |it| {
+        assert_eq!(it.flt_var("B").unwrap(), lit("3."));
+    });
+}
+
+#[test]
+fn multi_assign_all_elements() {
+    // 05 §2.2 [G 100–102]: A(=I,=J) = W nadaje wartość wszystkim elementom; zmienne kontrolujące = 0
+    let src = "CALKOWITE : A,I,J\nBLOK (1,2) : A\nA (=I,=J) = I ◊ 10 + J";
+    with_it(src, "", |it| {
+        for i in 0..2 {
+            for j in 0..3 {
+                assert_eq!(int_at(it, "A", &[i, j]), (i * 10 + j) as i32);
+            }
+        }
+        assert_eq!(it.int_var("I"), Some(0));
+        assert_eq!(it.int_var("J"), Some(0));
+    });
+    // wyrażenie na pozycji 1, zmienna kontrolująca na 2.
+    with_it("CALKOWITE : A,I\nBLOK (1,2) : A\nA (1,=I) = 7", "", |it| {
+        assert_eq!(int_at(it, "A", &[1, 2]), 7);
+        assert_eq!(int_at(it, "A", &[0, 2]), 0);
+    });
+}
+
+#[test]
+fn tablica_values() {
+    // 06 §9.5 p. 1–3 [G 74]
+    let a = "TABLICA (0) : ALA\n1.7\n*\nDRUKUJ (1,2) : ALA";
+    assert_eq!(out(a), "+1.70");
+    // tablica całkowita z komentarzem, po `I = 3` tablica jest ominięta
+    let b = "CALKOWITE : B\nI = 3\nTABLICA (3) : B\n1  TO JEST TABLICA CALKOWITA\n2\n3    4\n*\nI = I + B (3)\nDRUKUJ (1) : B (0), B (3)";
+    assert_eq!(out(b), " 1 4");
+    // ułamkowa, zakresy bez nawiasów i komentarze z `=`, `:` (druk G 74)
+    let c = "TABLICA 1,2 : A\n3.7 + 4.2 -3.2\nA (1,0) = 3.5\nA (1,1) : 14\nA (1,2) = -12\n*\nX = A (1,1)";
+    with_it(c, "", |it| {
+        assert_eq!(it.flt_var("X").unwrap(), lit("14."));
+        assert_eq!(flt_at(it, "A", &[0, 1]), lit("4.2"));
+        assert_eq!(flt_at(it, "A", &[1, 2]), lit("-12."));
+    });
+}
+
+#[test]
+fn tablica_errors() {
+    // 06 §4.3 błędne [G 74–75]: 28 (za mało), 36 (ułamek w całkowitej), brak `*`
+    let e = err("TABLICA (4) : K\n1 2\n3 4\n*");
+    assert!(e.message.contains("28"), "{e}");
+    let e = err("CALKOWITE : B\nTABLICA (1) : B\n1\n-2.\n*");
+    assert!(e.message.contains("36"), "{e}");
+    let e = err("TABLICA (1) : B\n1 2\nSTOP 1");
+    assert!(e.message.contains("11"), "{e}");
+}
+
+#[test]
+fn declaration_errors() {
+    // 06 §3.10 [G 68]: zakres zmienny/ułamkowy, ujemny, blok po użyciu zmiennej, powtórka
+    assert!(err("BLOK (I,6, 0.3) : C").message.contains("27"));
+    assert!(err("BLOK (-7) : B").message.contains("27"));
+    assert!(err("A = 7.7\nBLOK (3) : A").message.contains("BLOK"));
+    assert!(err("BLOK (3) : A\nBLOK (2) : A").message.contains("78"));
+    // indeks ułamkowy (30) i brak deklaracji (33)
+    assert!(err("BLOK (3) : A\nX = A (1.3)").message.contains("30"));
+    assert!(err("A (1) = 3").message.contains("33"));
+    // zbyt wiele indeksów (24)
+    assert!(err("BLOK (3) : A\nA (1,1) = 3").message.contains("24"));
+    // STRUKTURA przed BLOK [G 82]
+    assert!(
+        err("CALKOWITE : I\nI = 7\nSTRUKTURA (I) : A\nBLOK (100) : A")
+            .message
+            .contains("33")
+    );
+}
+
+#[test]
+fn out_of_pool_is_error() {
+    // 06 §3.8, §10.2: poza całą pamięć programu błąd (polityka OUT_OF_POOL_IS_ERROR)
+    assert_eq!(err("BLOK (3) : A\nA (1000) = 1").kind, ErrorKind::Program);
+    assert_eq!(err("BLOK (3) : A\nA (-1) = 1").kind, ErrorKind::Program);
+    // w obrębie puli bez kontroli: B leży niżej niż A, więc A(-1) = B(3) [G 70]
+    let src = "CALKOWITE : A,B\nBLOK (3) : A\nBLOK (3) : B\nB (3) = 9\nX = A (-1)";
+    with_it(src, "", |it| {
+        assert_eq!(it.flt_var("X").unwrap(), lit("9."))
+    });
+}
+
+#[test]
+fn struktura_changes_dims() {
+    // 06 §9.6 p. 1 [G 81]: A(99) = 199, STRUKTURA (9,9): A(9,9) to ten sam element
+    let src = "BLOK (99) : A\nA (99) = 199\nSTRUKTURA (9,9) : A\nZ = A (9,9)\nSTRUKTURA (2,3,1) : A\nA (1,1,1) = 3";
+    with_it(src, "", |it| {
+        assert_eq!(it.flt_var("Z").unwrap(), lit("199."));
+        // pozycja 11, 2 słowa na element
+        assert_eq!(flt_at(it, "A", &[1, 1, 1]), lit("3."));
+        assert_eq!(it.dims_of("A"), &[3, 4, 2]);
+    });
+    // p. 2: STRUKTURA (I-1,J) z I=3, J=4: wymiary 3×5, A(1,2) na pozycji 7
+    let src = "CALKOWITE : I,J\nBLOK (49) : A\nI = 3\nJ = 4\nSTRUKTURA (I-1,J) : A\nA (I-2,2) = 1.7\nX = ELM (A)";
+    with_it(src, "", |it| {
+        let b = it.blocks["A"].base;
+        assert_eq!(it.mem[b + 14..b + 16], {
+            let (x, y) = lit("1.7").to_words();
+            [x, y]
+        });
+        assert_eq!(it.int_var("X"), None);
+        assert_eq!(it.flt_var("X").unwrap(), lit("15."));
+    });
+    // p. 4 zasięg tekstowy: wymiary 4×6 w odcinku 1, 3×4×2 w odcinku 2, BLOK przed nimi
+    let src = "BLOK (24-1) : A\nA (12) = 12\nSTRUKTURA (4-1, 6-1) : A\nA (2,1) = 13\nSTRUKTURA (3-1,4-1,2-1) : A\nA (1,3,1) = 15";
+    with_it(src, "", |it| {
+        assert_eq!(flt_at(it, "A", &[13]), lit("13."));
+        assert_eq!(flt_at(it, "A", &[15]), lit("15."));
+        assert_eq!(flt_at(it, "A", &[12]), lit("12."));
+    });
+    // przekroczenie pola [G 82]
+    assert!(err("BLOK (4) : A\nBLOK (5) : B\nSTRUKTURA (5) : A")
+        .message
+        .contains("pole"));
+}
+
+#[test]
+fn czytaj_blocks() {
+    // 06 §9.8 [SB 56–58]: BLOK (2,3) : A, dane wierszami; suma 5787,186
+    let data = "-2.\n3.5\n20.\n131.1\n-0.051\n10.2\n8.777\n1.\n155.\n5600.\n-99.9\n-40.44\n*\n";
+    with_it("BLOK (2,3) : A\nCZYTAJ : *A", data, |it| {
+        assert_eq!(flt_at(it, "A", &[0, 0]), lit("-2."));
+        assert_eq!(flt_at(it, "A", &[1, 0]), lit("-0.051"));
+        assert_eq!(flt_at(it, "A", &[2, 3]), lit("-40.44"));
+    });
+    // 07 §4.3 przykład 2 [G 131]: zmienne proste, bloki, komentarze, blok całkowity i B(0) = 12.
+    let src = "CALKOWITE : I1,I2\nBLOK (3) : A1,I1,A3\nBLOK (0) : B\nCZYTAJ : A2, * I1, * A1, I2, A3, * B";
+    let data = "DANA DLA A2 = 123.4\nDANE DLA BLOKU I1:\n   1     -2\nI (2) = 3   +4\n   *\n\nDANE DLA  A1 :\nA1 (0) = 1.1    A1 (1) = 1.2    A1 (2) = 1.3    A1 (3) = -1.4\n   *\n\nI2 = 12\nA3 = 123.4\nTU NIE PISALISMY GWIAZDKI GDYŻ Z PUNKTU WIDZENIA CZYTAJ\nA3 JEST ZMIENNA PROSTA:\nB = 12\n*\n";
+    with_it(src, data, |it| {
+        assert_eq!(it.flt_var("A2").unwrap(), lit("123.4"));
+        assert_eq!(
+            (0..4).map(|k| int_at(it, "I1", &[k])).collect::<Vec<_>>(),
+            [1, -2, 3, 4]
+        );
+        assert_eq!(flt_at(it, "A1", &[3]), lit("-1.4"));
+        assert_eq!(it.int_var("I2"), Some(12));
+        assert_eq!(flt_at(it, "A3", &[0]), lit("123.4"));
+        assert_eq!(flt_at(it, "B", &[0]), lit("12."));
+    });
+    // STRUKTURA(N) przed CZYTAJ czyta N+1 liczb [SB 68–69, 06 §9.6 p. 5]
+    let src = "CALKOWITE:N,I\nCZYTAJ:N\nBLOK(99):A\nSTRUKTURA(N):A\nCZYTAJ: *A\nS=0\n *) S=S+A(I)*2\nPOWTORZ:I=0(1)N\nDRUKUJ(3.3,6):S";
+    let (o, r) = run_source(src, "N=2\nA= 1.2  3.4  5.6\n*\n");
+    r.unwrap();
+    // S = 1,44 + 11,56 + 31,36 = 44,36 (format wykładniczy przy a3 = 6 jest poza tematem)
+    assert!(o.contains("443.6"), "{o}");
+}
+
+#[test]
+fn czytaj_block_il() {
+    // 07 §4.3 p. 5–6 [G 132–133]: błędna liczba danych to IL
+    let e = run_source("BLOK (4) : A\nCZYTAJ : * A", "1 2\n3\n4\n*\n")
+        .1
+        .unwrap_err();
+    assert_eq!(e.code, Some("IL"));
+    let e = run_source(
+        "BLOK (3) : A,B\nCZYTAJ : * A, * B",
+        "1 2 3 4\n1.1 1.2 1.3 1.4\n*\n",
+    )
+    .1
+    .unwrap_err();
+    assert_eq!(e.code, Some("IL"));
+    // brak gwiazdki do końca danych: BK
+    let e = run_source("BLOK (1) : A\nCZYTAJ : * A", "1 2\n")
+        .1
+        .unwrap_err();
+    assert_eq!(e.code, Some("BK"));
 }

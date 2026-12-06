@@ -369,6 +369,17 @@ pub enum Stmt {
         dims: Vec<Expr>,
         names: Vec<Name>,
     },
+    /// `TABLICA (w1,…) : nazwa` i dane do wiersza `*` włącznie (wiersze dosłowne) [G 72].
+    Tablica {
+        dims: Vec<Expr>,
+        name: Name,
+        data: Vec<RawLine>,
+    },
+    /// `STRUKTURA (w1,…) : nazwy` [G 79]: nowe zakresy indeksów bloków w czasie wykonania.
+    Struktura {
+        dims: Vec<Expr>,
+        names: Vec<Name>,
+    },
     /// Rozpoznany zwrot lub postać przypisania nieobsługiwana w M1.
     /// `tokens` to tokeny po zwrocie (lub całe zdanie dla przypisań), `raw` — wiersze dosłowne.
     Unsupported {

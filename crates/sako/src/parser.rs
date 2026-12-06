@@ -608,6 +608,24 @@ impl<'a> Cur<'a> {
         }
     }
 
+    /// Lista zakresów `(w1,…)`; nawiasy zewnętrzne opcjonalne, bo druk G ma `TABLICA 1,2 : A`
+    /// i `STRUKTURA a1,…` (06 §4.3, §5.2, P8). Nawias otwierający na początku jest zewnętrzny,
+    /// gdy pasujący do niego stoi tuż przed `:` lub nazwą.
+    fn dims_list(&mut self) -> R<Vec<Expr>> {
+        let outer = self.kind() == Some(Tok::LParen)
+            && matching_paren(self.toks, self.pos)
+                .and_then(|m| self.toks.get(m + 1))
+                .is_none_or(|t| matches!(t.tok, Tok::Colon | Tok::Name));
+        if outer {
+            self.pos += 1;
+            let v = self.expr_list()?;
+            self.expect(Tok::RParen, "„)” po zakresach")?;
+            Ok(v)
+        } else {
+            self.expr_list()
+        }
+    }
+
     fn name_list(&mut self) -> R<Vec<Name>> {
         let mut v = vec![self.expect_name("nazwa")?];
         while self.eat(Tok::Comma) {
@@ -971,6 +989,25 @@ fn parse_keyword(kw: Keyword, len: usize, rest: &[Token], eof: (u32, u32)) -> R<
                 names: c.name_list()?,
             }
         }
+        // `TABLICA (w1,…) : nazwa`; dane (wiersze dosłowne) dopisuje `set_raw` [G 72, 06 §4.1].
+        Keyword::Tablica => {
+            let dims = c.dims_list()?;
+            c.opt_colon();
+            Stmt::Tablica {
+                dims,
+                name: c.expect_name("nazwa tablicy")?,
+                data: Vec::new(),
+            }
+        }
+        // `STRUKTURA (w1,…) : nazwy` [G 79, 06 §5.2].
+        Keyword::Struktura => {
+            let dims = c.dims_list()?;
+            c.opt_colon();
+            Stmt::Struktura {
+                dims,
+                names: c.name_list()?,
+            }
+        }
         _ => {
             return Ok(Stmt::Unsupported {
                 kind: UnsupportedKind::Keyword(kw),
@@ -1111,6 +1148,7 @@ fn set_raw(stmt: &mut Stmt, raw: Vec<RawLine>) {
     match stmt {
         Stmt::Tekst { lines } | Stmt::TekstWierszy { lines, .. } => *lines = raw,
         Stmt::Unsupported { raw: r, .. } => *r = raw,
+        Stmt::Tablica { data, .. } => *data = raw,
         _ => {}
     }
 }
@@ -1799,10 +1837,14 @@ mod tests {
         let src = "TABLICA (2) : A\n1 2 3\n*\nA = 1\n";
         let p = parse_program(src).unwrap();
         assert_eq!(p.sentences.len(), 2);
-        let Stmt::Unsupported { raw, .. } = &p.sentences[0].node else {
+        let Stmt::Tablica { dims, data, .. } = &p.sentences[0].node else {
             panic!()
         };
-        assert_eq!(raw.len(), 2);
+        assert_eq!(dims.len(), 1);
+        assert_eq!(data.len(), 2);
+        // druk G 74: zakresy bez nawiasów
+        let p = parse_program("TABLICA 1,2 : A\n1 2 3 4 5 6\n*\n").unwrap();
+        assert!(matches!(&p.sentences[0].node, Stmt::Tablica { dims, .. } if dims.len() == 2));
     }
 
     #[test]
