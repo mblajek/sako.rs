@@ -207,3 +207,15 @@ fn postmortem_hard_error_gets_cause_number() {
     assert!(o.contains("PRZYCZYNA ZAKONCZENIA PROGRAMU SAKO 62"), "{o}");
     assert_eq!(cause_number(Some("ZZ")), 77);
 }
+
+#[test]
+fn postmortem_step_limit_cause_513() {
+    // 10 §3.3: wyczerpany czas programu = 513.
+    let mut it = Interp::new(prog("1) SKOCZ DO 1\nKONIEC")).unwrap();
+    it.set_postmortem(true);
+    it.set_max_steps(100);
+    let mut o = String::new();
+    let e = it.run(&mut StringInput::new(""), &mut o).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::StepLimit);
+    assert!(o.contains("PRZYCZYNA ZAKONCZENIA PROGRAMU SAKO 513"), "{o}");
+}

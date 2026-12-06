@@ -40,5 +40,26 @@ assert.match(await page.textContent("#status"), /przerwano przez użytkownika/);
 assert.equal(await page.isDisabled("#run"), false);
 console.log("OK: przerwanie działa");
 
+// Limit wydruku: pętla z TEKST kończy się błędem, a następne uruchomienie działa (nowy worker).
+await page.fill("#steps", "50000000");
+await page.fill("#source", "1) TEKST\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nSKOCZ DO 1\nKONIEC\n");
+await page.click("#run");
+await page.waitForFunction(() => !document.querySelector("#message").hidden, null, { timeout: 30000 });
+assert.match(await page.textContent("#message"), /pokazano początek wydruku/);
+console.log("OK: limit wydruku:", await page.textContent("#message"));
+await page.fill("#source", "DRUKUJ (3) : 7\nLINIA\nSTOP 1\nKONIEC\n");
+await page.click("#run");
+await page.waitForFunction(() => document.querySelector("#status").textContent.startsWith("zakończono"), null, { timeout: 15000 });
+assert.equal(await page.textContent("#output"), "   7\n");
+console.log("OK: po limicie kolejne uruchomienie działa");
+
+// ZMIEN: komunikat na konsoli operatora, nie w wydruku programu.
+await page.fill("#source", "CALKOWITE : T\nT = 0\nZMIEN T\nTEKST\nok\nLINIA\nSTOP 1\nKONIEC\n");
+await page.click("#run");
+await page.waitForFunction(() => document.querySelector("#status").textContent.startsWith("zakończono"), null, { timeout: 15000 });
+const zm = await page.textContent("#output");
+assert.match(zm, /^ok\n[\s\S]*\[konsola operatora\]\nZMIEN SZPULE NA 1 - 00/);
+console.log("OK: ZMIEN na konsoli operatora");
+
 assert.deepEqual(errors, []);
 await browser.close();

@@ -54,14 +54,19 @@
       const m = ev.data;
       if (!current || m.id !== current.id) return;
       finish();
+      // Po błędzie modułu (np. brak pamięci) albo przekroczeniu limitu wydruku pamięć instancji
+      // jest rozdęta i się nie zmniejsza: kolejne uruchomienie dostaje świeży worker.
+      const recycle = m.fatal || (m.result && m.result.error && m.result.error.kind === "limit-wyjscia");
       if (m.fatal) showFatal("Błąd modułu WASM: " + m.fatal);
       else show(m.result, performance.now() - current.t0);
       current = null;
+      if (recycle) { worker.terminate(); worker = null; }
     };
     worker.onerror = (ev) => {
       finish();
       showFatal("Błąd Web Workera: " + (ev.message || "nie udało się załadować sako.wasm"));
       current = null;
+      if (worker) { worker.terminate(); worker = null; }
     };
   }
 
@@ -74,6 +79,7 @@
 
   function show(r, ms) {
     out.textContent = r.output;
+    if (r.console) out.textContent += "\n[konsola operatora]\n" + r.console;
     msg.hidden = true;
     if (r.ok) {
       status.textContent = "zakończono: " + r.termination + " (" + Math.round(ms) + " ms)";
@@ -85,6 +91,7 @@
       if (e.code) t += " [" + e.code + "]";
       t += ": " + e.message.replace(/^wiersz \d+, /, "");
       if (e.kind === "limit-krokow") t += " (zwiększ limit kroków)";
+      if (e.kind === "limit-wyjscia") t += " (pokazano początek wydruku)";
       msg.hidden = false; msg.className = "message error"; msg.textContent = t;
       status.textContent = "przerwano błędem";
       if (e.phase === "translacja") gotoLine(e.line);

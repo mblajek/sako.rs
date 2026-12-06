@@ -65,7 +65,7 @@ fn tape_set_of_reels_zmien_cycle() {
         .output()
         .unwrap();
     assert!(o.status.success(), "{o:?}");
-    assert!(String::from_utf8_lossy(&o.stdout).contains("ZMIEN SZPULE NA 1 - 00"));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("ZMIEN SZPULE NA 1 - 00"));
     // Szpule zakładane dynamicznie: szpula 2 nie była założona, więc nie powstała.
     for i in 0..2 {
         assert!(reel(i).exists(), "brak szpuli {i}");

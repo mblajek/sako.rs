@@ -24,7 +24,7 @@ mod dbl;
 mod drum;
 mod system;
 mod tape;
-pub use drum::{DEFAULT_DRUM_WORDS, DRUM_OUT_OF_RANGE_IS_ERROR};
+pub use drum::{DEFAULT_DRUM_WORDS, DRUM_OUT_OF_RANGE_IS_ERROR, MAX_DRUM_WORDS};
 pub use tape::{
     MemoryReelStore, ReelStore, Tape, TapeBlock, DEFAULT_TAPE_WORDS, TAPE_BLOCK_WORDS,
     TAPE_ERROR_IS_FATAL,
@@ -466,6 +466,8 @@ pub struct Interp<'p> {
     mode: OverflowMode,
     overflow: OverflowFlag,
     soft_errors: Vec<SoftError>,
+    /// Komunikaty dla konsoli operatora (osobno od wydruku programu).
+    console_log: String,
     max_steps: u64,
     /// Rejestr kluczy: bit `n` = klucz `n` w stanie 1 [G 105].
     keys: u32,
@@ -642,6 +644,7 @@ impl<'p> Interp<'p> {
             mode,
             overflow: OverflowFlag::new(),
             soft_errors: Vec::new(),
+            console_log: String::new(),
             max_steps: DEFAULT_MAX_STEPS,
             keys: header_keys.unwrap_or(0),
             keys_from_header: header_keys.is_some(),
@@ -694,6 +697,11 @@ impl<'p> Interp<'p> {
     }
 
     /// Błędy miękkie zgłoszone podczas wykonania (komunikatów z gwiazdkami nie drukujemy).
+    /// Wszystkie komunikaty konsoli operatora z tego wykonania (poza wydrukiem programu).
+    pub fn console_text(&self) -> &str {
+        &self.console_log
+    }
+
     pub fn soft_errors(&self) -> &[SoftError] {
         &self.soft_errors
     }

@@ -1,0 +1,192 @@
+//! Testy end-to-end CLI: błędy miękkie, dane (UTF-8, BOM), limity (`--kroki`, `-b`), `-z` i `sako.ini`.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+const SAKO: &str = env!("CARGO_BIN_EXE_sako");
+
+fn dir(name: &str) -> PathBuf {
+    let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/cli-test")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// (stdout, stderr, kod wyjścia)
+fn run(cmd: &mut Command, stdin: &[u8]) -> (String, String, i32) {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut si = child.stdin.take().unwrap();
+    let _ = si.write_all(stdin);
+    drop(si);
+    let o = child.wait_with_output().unwrap();
+    (
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+        o.status.code().unwrap(),
+    )
+}
+
+const READ: &str = "CALKOWITE : N\nCZYTAJ : N\nDRUKUJ (3) : N\nLINIA\nKONIEC\n";
+
+#[test]
+fn soft_errors_on_stderr_exit_zero() {
+    // 10 §3.2: XZ (zbiór nie znaleziony) to błąd miękki: program liczy dalej, kod wyjścia 0.
+    let d = dir("soft");
+    std::fs::write(
+        d.join("p.sako"),
+        "ZNAJDZ 0 : NIMA\nDRUKUJ (2) : CHR(0)\nLINIA\nKONIEC\n",
+    )
+    .unwrap();
+    let (out, err, code) = run(Command::new(SAKO).arg(d.join("p.sako")), b"");
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains('1') || out.contains('3'), "{out}");
+    assert!(
+        err.contains(&format!("{} XZ (wiersz 1)", "*".repeat(64))),
+        "{err}"
+    );
+}
+
+#[test]
+fn invalid_utf8_data_is_call_error() {
+    let d = dir("utf8");
+    std::fs::write(d.join("p.sako"), READ).unwrap();
+    std::fs::write(d.join("bad.txt"), b"\xe9\n7\n").unwrap();
+    let mut c = Command::new(SAKO);
+    c.arg("-d").arg(d.join("bad.txt")).arg(d.join("p.sako"));
+    let (_, err, code) = run(&mut c, b"");
+    assert_eq!(code, 2);
+    assert!(err.contains("UTF-8"), "{err}");
+    // To samo na stdin.
+    let (_, err, code) = run(Command::new(SAKO).arg(d.join("p.sako")), b"\xe9\n");
+    assert_eq!(code, 2);
+    assert!(err.contains("stdin") && err.contains("UTF-8"), "{err}");
+}
+
+#[test]
+fn bom_in_data_is_stripped() {
+    let d = dir("bom");
+    std::fs::write(d.join("p.sako"), READ).unwrap();
+    std::fs::write(d.join("d.txt"), b"\xef\xbb\xbf42\n").unwrap();
+    let (out, err, code) = run(
+        Command::new(SAKO)
+            .arg("-d")
+            .arg(d.join("d.txt"))
+            .arg(d.join("p.sako")),
+        b"",
+    );
+    assert_eq!((code, out.trim()), (0, "42"), "{err}");
+    assert!(!err.contains("**"), "{err}");
+    let (out, _, code) = run(Command::new(SAKO).arg(d.join("p.sako")), b"\xef\xbb\xbf7\n");
+    assert_eq!((code, out.trim()), (0, "7"));
+}
+
+#[test]
+fn step_limit_option_ini_and_bundle() {
+    let d = dir("steps");
+    std::fs::write(d.join("loop.sako"), "1) SKOCZ DO 1\nKONIEC\n").unwrap();
+    let p = d.join("loop.sako");
+    let (_, err, code) = run(Command::new(SAKO).args(["--kroki", "1000"]).arg(&p), b"");
+    assert_eq!(code, 1);
+    assert!(err.contains("limit 1000 kroków"), "{err}");
+    // `kroki=` w sako.ini
+    std::fs::write(d.join("m.ini"), "kroki = 500\n").unwrap();
+    let (_, err, code) = run(
+        Command::new(SAKO).arg("-m").arg(d.join("m.ini")).arg(&p),
+        b"",
+    );
+    assert_eq!(code, 1);
+    assert!(err.contains("limit 500 kroków"), "{err}");
+    // opcja ma pierwszeństwo przed plikiem
+    let (_, err, _) = run(
+        Command::new(SAKO)
+            .arg("-m")
+            .arg(d.join("m.ini"))
+            .args(["--kroki", "700"])
+            .arg(&p),
+        b"",
+    );
+    assert!(err.contains("limit 700 kroków"), "{err}");
+    // wbudowany w plik `-z`
+    let exe = d.join("loop");
+    let (_, err, code) = run(
+        Command::new(SAKO)
+            .arg("-z")
+            .arg(&exe)
+            .args(["--kroki", "300"])
+            .arg(&p),
+        b"",
+    );
+    assert_eq!(code, 0, "{err}");
+    let (_, err, code) = run(&mut Command::new(&exe), b"");
+    assert_eq!(code, 1);
+    assert!(err.contains("limit 300 kroków"), "{err}");
+    let (_, err, _) = run(Command::new(&exe).args(["--kroki", "400"]), b"");
+    assert!(err.contains("limit 400 kroków"), "{err}");
+    // zła wartość
+    let (_, _, code) = run(Command::new(SAKO).args(["--kroki", "x"]).arg(&p), b"");
+    assert_eq!(code, 2);
+}
+
+#[test]
+fn drum_size_limit() {
+    let d = dir("drum");
+    std::fs::write(d.join("p.sako"), "KONIEC\n").unwrap();
+    let (_, err, code) = run(
+        Command::new(SAKO)
+            .args(["-b", "4000000000k"])
+            .arg(d.join("p.sako")),
+        b"",
+    );
+    assert_eq!(code, 2);
+    assert!(err.contains("pojemność"), "{err}");
+}
+
+#[test]
+fn bundle_refuses_to_overwrite_inputs_and_detects_damage() {
+    let d = dir("z");
+    let p = d.join("p.sako");
+    std::fs::write(&p, "KONIEC\n").unwrap();
+    let (_, err, code) = run(Command::new(SAKO).arg("-z").arg(&p).arg(&p), b"");
+    assert_eq!(code, 2);
+    assert!(err.contains("wejściowym"), "{err}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "KONIEC\n");
+    // uszkodzony plik wykonywalny (dopisany bajt) daje błąd, nie zwykłe `sako`
+    let exe = d.join("prog");
+    let (_, _, code) = run(Command::new(SAKO).arg("-z").arg(&exe).arg(&p), b"");
+    assert_eq!(code, 0);
+    let mut bytes = std::fs::read(&exe).unwrap();
+    bytes.push(b'\n');
+    std::fs::write(&exe, &bytes).unwrap();
+    let (_, err, code) = run(&mut Command::new(&exe), b"");
+    assert_eq!(code, 2);
+    assert!(err.contains("uszkodzony"), "{err}");
+}
+
+#[test]
+fn ini_bom_hash_unknown_key_and_bad_postmortem() {
+    let d = dir("ini");
+    let p = d.join("p.sako");
+    std::fs::write(&p, "KONIEC\n").unwrap();
+    std::fs::write(d.join("a.ini"), "\u{feff}beben = 100:out#1.bin\nbeb = 5\n").unwrap();
+    let mut c = Command::new(SAKO);
+    c.current_dir(&d).args(["-m", "a.ini", "p.sako"]);
+    let (_, err, code) = run(&mut c, b"");
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("nieznany klucz „beb”"), "{err}");
+    assert!(d.join("out#1.bin").exists() || !d.join("out").exists());
+    std::fs::write(d.join("b.ini"), "postmortem = yess\n").unwrap();
+    let (_, err, code) = run(
+        Command::new(SAKO).arg("-m").arg(d.join("b.ini")).arg(&p),
+        b"",
+    );
+    assert_eq!(code, 2);
+    assert!(err.contains("postmortem"), "{err}");
+}

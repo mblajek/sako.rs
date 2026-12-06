@@ -115,6 +115,12 @@ fn fmt_pm_flt(f: Flt48) -> String {
     if a == 0.0 {
         return "+0.000".into();
     }
+    // Zaokrąglenie do 4 cyfr znaczących przed wyborem postaci: 9.9996 → 1.000E+1, nie `+10.000`.
+    let a = if a >= 1.0 {
+        format!("{a:.3e}").parse().unwrap_or(a)
+    } else {
+        a
+    };
     if (1.0..10.0).contains(&a) {
         return format!("{sign}{a:.3}");
     }
@@ -174,6 +180,10 @@ impl Interp<'_> {
             ),
             Ok(Termination::Koniec | Termination::EndOfText) => {
                 format!("PRZYCZYNA ZAKONCZENIA PROGRAMU SAKO KONIEC W ROZDZIALE {chapter}")
+            }
+            // Limit kroków = „wyczerpany czas programu”, przyczyna 513 [10 §3.3].
+            Err(e) if e.kind == ErrorKind::StepLimit => {
+                "PRZYCZYNA ZAKONCZENIA PROGRAMU SAKO 513".to_string()
             }
             Err(e) => format!(
                 "PRZYCZYNA ZAKONCZENIA PROGRAMU SAKO {}",
@@ -254,6 +264,8 @@ mod tests {
         assert_eq!(fmt_pm_flt(flt("16.5")), "+1.650E+1");
         assert_eq!(fmt_pm_flt(flt("-1088.5")), "-1.088E+3");
         assert_eq!(fmt_pm_flt(flt("0.04")), "+0.400E-1");
+        assert_eq!(fmt_pm_flt(flt("9.9996")), "+1.000E+1");
+        assert_eq!(fmt_pm_flt(flt("9.9994")), "+9.999");
     }
 
     #[test]

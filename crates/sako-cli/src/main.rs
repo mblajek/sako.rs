@@ -1,5 +1,5 @@
 //! Wiersz poleceń interpretera SAKO (docs/interpreter.md §4.5):
-//! `sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--postmortem] kod.sako`.
+//! `sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--kroki N] [--postmortem] kod.sako`.
 //! Z `-z PLIK` zamiast uruchomić program buduje samodzielny plik wykonywalny (§8.3).
 //! Planowane: `-k`/`--kompiluj` (zamiast interpretera emulator ZAM-41 ze skompilowanym kodem
 //! maszynowym; ten sam interfejs). Jeszcze niezaimplementowane.
@@ -20,15 +20,59 @@ use sako::interp::{ErrorKind, Input, Interp, Output, StringInput};
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
 
-/// Wejście z dowolnego `BufRead` (stdin, plik).
-struct ReaderInput<R: BufRead>(R);
+/// Błąd odczytu danych (zły UTF-8, błąd wejścia), współdzielony z `execute`, bo `Input`
+/// umie tylko „koniec danych”. Taki błąd to błąd wywołania (kod 2), a nie cichy koniec danych.
+type InputError = std::rc::Rc<std::cell::RefCell<Option<String>>>;
+
+/// Wejście z dowolnego `BufRead` (stdin, plik). BOM UTF-8 na początku danych jest usuwany
+/// [docs/interpreter.md §4.1].
+struct ReaderInput<R: BufRead> {
+    reader: R,
+    first: bool,
+    error: InputError,
+    name: String,
+}
+
+impl<R: BufRead> ReaderInput<R> {
+    fn new(reader: R, name: &str, error: InputError) -> Self {
+        ReaderInput {
+            reader,
+            first: true,
+            error,
+            name: name.to_string(),
+        }
+    }
+}
 
 impl<R: BufRead> Input for ReaderInput<R> {
     fn next_line(&mut self) -> Option<String> {
-        let mut s = String::new();
-        match self.0.read_line(&mut s) {
-            Ok(0) | Err(_) => None,
-            Ok(_) => Some(s.trim_end_matches(['\n', '\r']).to_string()),
+        if self.error.borrow().is_some() {
+            return None;
+        }
+        let mut b = Vec::new();
+        match self.reader.read_until(b'\n', &mut b) {
+            Ok(0) => None,
+            Ok(_) => {
+                if std::mem::take(&mut self.first) {
+                    if let Some(rest) = b.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+                        b = rest.to_vec();
+                    }
+                }
+                match String::from_utf8(b) {
+                    Ok(s) => Some(s.trim_end_matches(['\n', '\r']).to_string()),
+                    Err(_) => {
+                        *self.error.borrow_mut() = Some(format!(
+                            "{}: dane nie są poprawnym UTF-8 (zapisz plik jako UTF-8)",
+                            self.name
+                        ));
+                        None
+                    }
+                }
+            }
+            Err(e) => {
+                *self.error.borrow_mut() = Some(format!("{}: błąd odczytu danych: {e}", self.name));
+                None
+            }
         }
     }
 }
@@ -40,11 +84,18 @@ impl Output for StdoutOutput {
     fn put_str(&mut self, s: &str) {
         let _ = self.0.write_all(s.as_bytes());
     }
+
+    /// Konsola operatora na stderr, od razu (przed wydrukiem programu zaległym w buforze wierszy nie czekamy).
+    fn console(&mut self, s: &str) {
+        let _ = self.0.flush();
+        eprint!("{s}");
+    }
 }
 
 const USAGE: &str =
-    "użycie: sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--postmortem] kod.sako
+    "użycie: sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--kroki N] [--postmortem] kod.sako
   -z, --zbuduj PLIK   zamiast uruchamiać, zbuduj samodzielny plik wykonywalny
+      --kroki N       limit kroków programu (domyślnie 50 mln, 0 = bez limitu)
       --czekaj S      czekaj najwyżej S s na plik zajęty przez inny proces (0 = nie czekaj)
   (planowane: -k, --kompiluj — kod maszynowy ZAM-41 zamiast interpretera)";
 
@@ -55,6 +106,7 @@ struct Args {
     tapes: Vec<String>,
     postmortem: bool,
     wait: Option<Wait>,
+    steps: Option<u64>,
     build: Option<String>,
     program: String,
 }
@@ -84,6 +136,12 @@ fn parse_drum(spec: &str) -> Result<DrumSpec, String> {
         .and_then(|v| v.checked_mul(mult))
         .filter(|&w| w > 0)
         .ok_or_else(|| format!("zła pojemność bębna „{spec}” (oczekiwano N lub Nk)"))?;
+    if words > sako::interp::MAX_DRUM_WORDS {
+        return Err(format!(
+            "zła pojemność bębna „{spec}” (największa: {} słów)",
+            sako::interp::MAX_DRUM_WORDS
+        ));
+    }
     Ok(DrumSpec { words, file })
 }
 
@@ -188,10 +246,26 @@ fn parse_tape(spec: &str) -> Result<TapeSpec, String> {
     })
 }
 
+/// Limit kroków: liczba całkowita, `0` = bez limitu [docs/interpreter.md §6.2].
+fn parse_steps(v: &str) -> Result<u64, String> {
+    v.trim().replace('_', "").parse::<u64>().map_err(|_| {
+        format!("zły limit kroków „{v}” (oczekiwano liczby całkowitej, 0 = bez limitu)")
+    })
+}
+
+/// `tak`/`nie` i warianty; inna wartość to błąd, a nie ciche „nie”.
+fn parse_bool(v: &str) -> Option<bool> {
+    match v.trim().to_lowercase().as_str() {
+        "tak" | "1" | "true" | "yes" | "on" => Some(true),
+        "nie" | "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let (mut data, mut machine, mut program) = (None, None, None);
     let (mut drum, mut postmortem, mut tapes) = (None, false, Vec::new());
-    let (mut build, mut wait) = (None, None);
+    let (mut build, mut wait, mut steps) = (None, None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -208,6 +282,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 return Err("opcja -k/--kompiluj jest jeszcze niezaimplementowana".into())
             }
             "--czekaj" => wait = Some(parse_wait(it.next().ok_or("brak S po --czekaj")?)?),
+            "--kroki" => steps = Some(parse_steps(it.next().ok_or("brak N po --kroki")?)?),
             "--postmortem" => postmortem = true,
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with('-') && s.len() > 1 => return Err(format!("nieznana opcja {s}")),
@@ -223,6 +298,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         tapes,
         postmortem,
         wait,
+        steps,
         program: program.ok_or("brak pliku programu")?,
     })
 }
@@ -237,6 +313,8 @@ struct Settings {
     postmortem: bool,
     /// Czekanie na zajęte pliki (`czekaj=`, `--czekaj`); `None` = bez limitu.
     wait: Option<Wait>,
+    /// Limit kroków (`kroki=`, `--kroki`); `None` = domyślny, `0` = bez limitu.
+    steps: Option<u64>,
 }
 
 /// Wczytuje plik konfiguracji: `-m PLIK`, inaczej `sako.ini` z bieżącego katalogu, jeśli jest.
@@ -262,18 +340,40 @@ fn load_settings(machine: Option<&str>) -> Result<Settings, String> {
             });
         }
     }
+    // Nieznany klucz to najczęściej literówka (`beb=`): ostrzeżenie na stderr, bez przerywania.
+    for (k, _) in &config.values {
+        let known = matches!(
+            k.as_str(),
+            "klucze" | "beben" | "czekaj" | "postmortem" | "kroki"
+        ) || k
+            .strip_prefix("tasma_")
+            .is_some_and(|c| matches!(c, "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h"));
+        if !known {
+            eprintln!("sako: {path}: nieznany klucz „{k}” (ignoruję)");
+        }
+    }
+    let steps = config
+        .get("kroki")
+        .map(|v| parse_steps(v).map_err(|m| format!("{path}: {m}")))
+        .transpose()?;
+    let postmortem = config
+        .get("postmortem")
+        .map(|v| {
+            parse_bool(v).ok_or_else(|| format!("{path}: zła wartość postmortem „{v}” (tak/nie)"))
+        })
+        .transpose()?
+        .unwrap_or(false);
     let wait = config
         .get("czekaj")
         .map(|v| parse_wait(v).map_err(|m| format!("{path}: {m}")))
         .transpose()?;
     Ok(Settings {
         wait,
+        steps,
         keys,
         drum: config.get("beben").map(str::to_string),
         tapes,
-        postmortem: config
-            .get("postmortem")
-            .is_some_and(|v| matches!(v.to_lowercase().as_str(), "tak" | "1" | "true")),
+        postmortem,
     })
 }
 
@@ -324,6 +424,7 @@ fn main() -> ExitCode {
     }
     settings.postmortem |= args.postmortem;
     settings.wait = args.wait.or(settings.wait);
+    settings.steps = args.steps.or(settings.steps);
     let source = match std::fs::read_to_string(&args.program) {
         Ok(t) => t,
         Err(e) => {
@@ -356,6 +457,21 @@ fn add_tapes(settings: &mut Settings, specs: &[String]) -> Result<(), String> {
 /// postmortem oraz bęben i taśmy jako ustawienia domyślne (rozmiar/ścieżki, nie zawartość plików).
 fn make_bundle(args: &Args) -> Result<(), String> {
     let out = args.build.clone().ok_or("brak PLIKU")?;
+    // `-z` usuwa i zapisuje plik wyjściowy, więc nie może to być żaden z plików wejściowych.
+    let machine_file = args
+        .machine
+        .clone()
+        .or_else(|| Some("sako.ini".to_string()).filter(|p| std::path::Path::new(p).exists()));
+    let inputs = std::iter::once(&args.program)
+        .chain(args.data.as_ref())
+        .chain(machine_file.as_ref());
+    for i in inputs {
+        if same_file(&out, i) {
+            return Err(format!(
+                "{out}: plik wyjściowy jest jednocześnie wejściowym ({i})"
+            ));
+        }
+    }
     let read = |p: &str| std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"));
     let source = read(&args.program)?;
     sako::parser::parse_program(&source).map_err(|e| format!("{}: {e}", args.program))?;
@@ -365,6 +481,7 @@ fn make_bundle(args: &Args) -> Result<(), String> {
     }
     add_tapes(&mut settings, &args.tapes)?;
     settings.wait = args.wait.or(settings.wait);
+    settings.steps = args.steps.or(settings.steps);
     if let Some(d) = &settings.drum {
         parse_drum(d)?;
     }
@@ -376,6 +493,7 @@ fn make_bundle(args: &Args) -> Result<(), String> {
         tapes: settings.tapes.iter().map(TapeSpec::to_text).collect(),
         postmortem: settings.postmortem || args.postmortem,
         wait: settings.wait.and_then(wait_text),
+        steps: settings.steps.map(|n| n.to_string()),
     };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut f = std::fs::File::open(&exe).map_err(|e| format!("{}: {e}", exe.display()))?;
@@ -401,6 +519,14 @@ fn make_bundle(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// Czy dwie ścieżki wskazują ten sam plik (po `canonicalize`; nieistniejący plik to nie to samo).
+fn same_file(a: &str, b: &str) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
 /// Uruchomienie osadzonego programu. Argumenty (§8.3) nadpisują ustawienia domyślne:
 /// `-d PLIK` (dane zamiast osadzonych), `-b N[:PLIK]`, `-t S[:N]:PLIK`, `--czekaj S`, `--postmortem`.
 fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
@@ -410,6 +536,7 @@ fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
         tapes: p.tapes.iter().filter_map(|t| parse_tape(t).ok()).collect(),
         postmortem: p.postmortem,
         wait: p.wait.as_deref().and_then(|w| parse_wait(w).ok()),
+        steps: p.steps.as_deref().and_then(|n| parse_steps(n).ok()),
     };
     let mut tape_specs = Vec::new();
     let mut data_file = None;
@@ -445,10 +572,21 @@ fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
+            "--kroki" => match it.next().map(|v| parse_steps(v)) {
+                Some(Ok(n)) => settings.steps = Some(n),
+                Some(Err(m)) => {
+                    eprintln!("sako: {m}");
+                    return ExitCode::from(2);
+                }
+                None => {
+                    eprintln!("sako: brak wartości po {a}");
+                    return ExitCode::from(2);
+                }
+            },
             "--postmortem" => settings.postmortem = true,
             _ => {
                 eprintln!(
-                    "sako: nieznany argument {a}; dozwolone: -d PLIK, -b N[:PLIK], -t S[:N]:PLIK, --czekaj S, --postmortem"
+                    "sako: nieznany argument {a}; dozwolone: -d PLIK, -b N[:PLIK], -t S[:N]:PLIK, --czekaj S, --kroki N, --postmortem"
                 );
                 return ExitCode::from(2);
             }
@@ -522,6 +660,9 @@ fn execute(
         }
     }
     interp.set_postmortem(settings.postmortem);
+    if let Some(n) = settings.steps {
+        interp.set_max_steps(if n == 0 { u64::MAX } else { n });
+    }
 
     // Czołówka `KLUCZE` ma pierwszeństwo przed plikiem konfiguracji (§4.5).
     match sako::interp::parse_key_list(&settings.keys) {
@@ -532,20 +673,29 @@ fn execute(
         }
     }
 
+    let input_error: InputError = Default::default();
     let mut input: Box<dyn Input> = if let Some(d) = &program.data {
         Box::new(StringInput::new(d))
     } else if let (Some(d), None) = (embedded_data, data_file) {
-        Box::new(StringInput::new(d))
+        Box::new(StringInput::new(d.trim_start_matches('\u{feff}')))
     } else if let Some(p) = data_file {
         match std::fs::File::open(p) {
-            Ok(f) => Box::new(ReaderInput(std::io::BufReader::new(f))),
+            Ok(f) => Box::new(ReaderInput::new(
+                std::io::BufReader::new(f),
+                p,
+                input_error.clone(),
+            )),
             Err(e) => {
                 eprintln!("sako: {p}: {e}");
                 return ExitCode::from(2);
             }
         }
     } else {
-        Box::new(ReaderInput(std::io::BufReader::new(std::io::stdin())))
+        Box::new(ReaderInput::new(
+            std::io::BufReader::new(std::io::stdin()),
+            "stdin",
+            input_error.clone(),
+        ))
     };
 
     let mut out = StdoutOutput(std::io::LineWriter::new(std::io::stdout()));
@@ -576,7 +726,17 @@ fn execute(
     for m in &write_errors {
         eprintln!("sako: {m}");
     }
-    if !write_errors.is_empty() && res.is_ok() {
+    // Błędy miękkie (`BC`, `XZ`, `UW`…): program liczył dalej, ale ślad zostaje na stderr w stylu
+    // komunikatu systemu: 64 gwiazdki i kod [10 §3.2, docs/interpreter.md §5.2].
+    for s in interp.soft_errors() {
+        eprintln!("{} {} (wiersz {})", "*".repeat(64), s.code, s.line);
+    }
+    let input_failed = input_error.borrow().clone();
+    if let Some(m) = &input_failed {
+        eprintln!("sako: {m}");
+    }
+    // Błąd danych wyprzedza `BK`, który jest tylko jego skutkiem (udawany koniec danych).
+    if input_failed.is_some() || (!write_errors.is_empty() && res.is_ok()) {
         return ExitCode::from(2);
     }
     match res {
@@ -691,6 +851,8 @@ mod tests {
             })
         );
         assert!(parse_drum("0").is_err() && parse_drum("abc").is_err());
+        assert!(parse_drum("8192k").is_ok() && parse_drum("8193k").is_err());
+        assert!(parse_drum("4000000000k").is_err());
     }
 
     // §4.5: słowa po 3 bajty, big-endian; krótki ogon dopełniany zerami po prawej.

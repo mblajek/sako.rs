@@ -210,6 +210,11 @@ impl Tape {
     /// `ZAPISZ`: dopisuje bloki danych w miejscu głowicy; zwraca numer pierwszego bloku TM albo
     /// `None` przy końcu taśmy (`CHR = 1`, taśma bez zmian) [G 163–165].
     pub fn write_data(&mut self, blocks: &[Vec<u32>]) -> Option<usize> {
+        // Bez otwartego zbioru (brak MEP) zapis psułby strukturę taśmy: `CHR = 1`, taśma bez zmian [G 165].
+        if !self.set_is_open() {
+            self.chr = 1;
+            return None;
+        }
         let first = self.head.min(self.blocks.len());
         let kept: usize = self.blocks[..first]
             .iter()
@@ -701,8 +706,8 @@ impl Interp<'_> {
         self.tape_signal(a, code, line)
     }
 
-    /// `ZMIEN a`: komunikat `ZMIEN SZPULE NA c - dd`; zakłada następną szpulę kompletu
-    /// cyklicznie 1 → 2 → … → N → 1 (przy N = 1 ponownie tę samą); stacja bez kompletu dostaje
+    /// `ZMIEN a`: komunikat `ZMIEN SZPULE NA c - dd` (na konsolę operatora); zakłada następną szpulę kompletu
+    /// cyklicznie 0 → 1 → … → N → 0 (komplet szpul 0..N; przy jednej szpuli ponownie tę samą); stacja bez kompletu dostaje
     /// pustą szpulę [G 172–173].
     // PO 7.3: wiązanie stacji z kanałem i modułem; przyjmujemy kanał 1, moduł = numer stacji.
     pub(super) fn exec_zmien(
@@ -744,7 +749,10 @@ impl Interp<'_> {
         self.tapes[a].head = 0;
         self.tapes[a].chr = 0;
         // Komunikat po wymianie szpul (zdjęta już zapisana i zwolniona, nowa założona).
-        io.out.put_str(&format!("ZMIEN SZPULE NA 1 - {a:02}\n"));
+        // Na konsolę operatora, nie na wydruk programu [09 §2.5, G 172–173].
+        let msg = format!("ZMIEN SZPULE NA 1 - {a:02}\n");
+        io.out.console(&msg);
+        self.console_log.push_str(&msg);
         Ok(())
     }
 }

@@ -12,6 +12,10 @@ use super::*;
 /// `BEB = 42384`). Zmienia ją [`Interp::set_drum_size`] (CLI: `-b`, `beben=` w `sako.ini`).
 pub const DEFAULT_DRUM_WORDS: usize = 40 * 1024;
 
+/// Największa pojemność bębna w słowach: adresy bębna to Int24 (≤ 8 388 607), więc więcej jest
+/// bezużyteczne, a większa wartość z opcji `-b` kończyłaby się przerwaniem procesu (brak pamięci).
+pub const MAX_DRUM_WORDS: usize = 1 << 23;
+
 /// Adres bębnowy poza pojemnością (lub ujemny): źródła milczą, w Dodatku H nie ma kodu [09 §1.5].
 // PO 7.4: `true` = błąd wykonania własny (zalecenie 09 hints pkt 2); `false` = zapis pomijany,
 // odczyt daje zera („przypadkowa zawartość”), bez sygnalizacji jak w oryginale.
@@ -21,7 +25,7 @@ impl Interp<'_> {
     /// Ustawia pojemność bębna w słowach; zachowuje dotychczasową zawartość (ucina nadwyżkę,
     /// dopełnia zerami). Zdanie `BEBEN : k` czołówki, `WYMAGANY BEBEN`, opcja `-b` [10 §2.2].
     pub fn set_drum_size(&mut self, words: usize) {
-        self.drum.resize(words, 0);
+        self.drum.resize(words.min(MAX_DRUM_WORDS), 0);
     }
 
     /// Wpisuje początkowe słowa bębna od adresu 0 (słowa 24-bitowe; nadwyżka ponad pojemność

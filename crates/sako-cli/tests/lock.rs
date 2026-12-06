@@ -126,8 +126,8 @@ fn tape_reels_are_locked_dynamically() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // Komunikat ZMIEN idzie na stdout przed CZYTAJ; potem program czeka na dane.
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    // Komunikat ZMIEN idzie na stderr (konsola operatora) przed CZYTAJ; potem program czeka na dane.
+    let mut stdout = BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
     stdout.read_line(&mut line).unwrap();
     assert!(line.contains("ZMIEN SZPULE NA 1"), "{line}");

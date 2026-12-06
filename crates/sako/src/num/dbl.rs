@@ -155,6 +155,15 @@ impl Dbl {
         let shift = mant.leading_zeros() - (128 - DBL_MANT_BITS);
         mant <<= shift;
         exp -= shift as i32;
+        // Zero ułamkowe z niezerową „mantysą” słów (np. dwa zera zwykłe w słowach 0–1) po
+        // normalizacji schodzi poniżej −255: traktujemy jak zero, nie jak liczbę poza zakresem [03 §8.1].
+        if exp < -EXP_MAX {
+            return Parts {
+                neg: false,
+                mant: 0,
+                exp: 0,
+            };
+        }
         Parts {
             neg: self.w[0] & SIGN != 0,
             mant,
@@ -416,6 +425,14 @@ mod tests {
     }
 
     const E: OverflowMode = OverflowMode::Error;
+
+    #[test]
+    fn abs_neg_of_two_fraction_zeros_do_not_panic() {
+        // Mantysa tylko w słowie 1 i wykładnik −230: po normalizacji poniżej −255 = niedomiar do zera.
+        let z = Dbl::from_words([0, 1, 0, 0x80_00E6]);
+        assert_eq!(z.abs(), Dbl::ZERO);
+        assert_eq!(z.neg(), Dbl::ZERO);
+    }
 
     #[test]
     fn words_roundtrip_and_layout() {

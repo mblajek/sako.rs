@@ -6,11 +6,11 @@
 //! `długość ładunku: u64 | CRC32 ładunku: u32 | wersja formatu: u32 | "SAKOEXE1"`.
 //!
 //! Ładunek (wersja 1):
-//! `flagi: u8` (bit 0 = są dane, bit 1 = POST MORTEM, bit 2 = jest czas czekania), potem pola, każde jako
+//! `flagi: u8` (bit 0 = są dane, bit 1 = POST MORTEM, bit 2 = jest czas czekania, bit 3 = jest limit kroków), potem pola, każde jako
 //! `u32 długość + bajty UTF-8`: program, dane (tylko gdy bit 0), klucze (tekst jak `klucze=`
 //! w `sako.ini`, może być pusty), bęben (tekst jak `-b`, pusty = brak), potem taśmy
 //! (pole tekstowe: wiersze `S:N:PLIK` albo `S:PLIK` jak w `-t`, czyli z numerem ostatniej szpuli kompletu;
-//! pusty = brak), na końcu czas czekania (tylko gdy bit 2; tekst jak `--czekaj`). Bęben i taśmy to więc ustawienia
+//! pusty = brak), potem czas czekania (tylko gdy bit 2; tekst jak `--czekaj`) i limit kroków (tylko gdy bit 3; tekst jak `--kroki`). Bęben i taśmy to więc ustawienia
 //! domyślne (rozmiar i ścieżki plików), nie zawartość plików.
 
 use std::io::{Read, Seek, SeekFrom};
@@ -31,6 +31,8 @@ pub struct Payload {
     pub postmortem: bool,
     /// Domyślny czas czekania na zajęte pliki w sekundach (tekst jak `--czekaj`); `None` = bez limitu.
     pub wait: Option<String>,
+    /// Limit kroków (tekst jak `--kroki`, `0` = bez limitu); `None` = domyślny.
+    pub steps: Option<String>,
 }
 
 fn crc32(bytes: &[u8]) -> u32 {
@@ -58,7 +60,8 @@ impl Payload {
         let mut out = vec![
             u8::from(self.data.is_some())
                 | u8::from(self.postmortem) << 1
-                | u8::from(self.wait.is_some()) << 2,
+                | u8::from(self.wait.is_some()) << 2
+                | u8::from(self.steps.is_some()) << 3,
         ];
         put_str(&mut out, &self.program);
         if let Some(d) = &self.data {
@@ -69,6 +72,9 @@ impl Payload {
         put_str(&mut out, &self.tapes.join("\n"));
         if let Some(w) = &self.wait {
             put_str(&mut out, w);
+        }
+        if let Some(n) = &self.steps {
+            put_str(&mut out, n);
         }
         out
     }
@@ -97,6 +103,7 @@ impl Payload {
         let drum = field()?;
         let tapes: Vec<String> = field()?.lines().map(str::to_string).collect();
         let wait = if flags & 4 != 0 { Some(field()?) } else { None };
+        let steps = if flags & 8 != 0 { Some(field()?) } else { None };
         if pos != b.len() {
             return Err(bad());
         }
@@ -108,6 +115,7 @@ impl Payload {
             tapes,
             postmortem: flags & 2 != 0,
             wait,
+            steps,
         })
     }
 }
@@ -137,6 +145,17 @@ pub fn locate<R: Read + Seek>(r: &mut R) -> Result<Option<(u64, Payload)>, Strin
     let mut f = [0u8; FOOTER_LEN];
     r.read_exact(&mut f).map_err(io)?;
     if &f[16..] != MAGIC {
+        // Znacznik w ostatnich bajtach, ale nie na samym końcu: plik ucięty lub z dopisanymi
+        // bajtami, czyli uszkodzony plik wykonywalny, a nie zwykłe `sako`.
+        let tail = total.min(FOOTER_LEN as u64 + 64);
+        r.seek(SeekFrom::Start(total - tail)).map_err(io)?;
+        let mut t = vec![0u8; tail as usize];
+        r.read_exact(&mut t).map_err(io)?;
+        if t.windows(6).any(|w| w == &MAGIC[..6]) {
+            return Err(
+                "uszkodzony plik wykonywalny: stopka ładunku nie jest na końcu pliku".into(),
+            );
+        }
         return Ok(None);
     }
     let len = u64::from_le_bytes(f[..8].try_into().unwrap());
@@ -178,6 +197,7 @@ mod tests {
             tapes: vec!["A:3:a.bin".into(), "3:t.bin".into()],
             postmortem: true,
             wait: Some("2.5".into()),
+            steps: Some("1000".into()),
         }
     }
 
@@ -226,6 +246,13 @@ mod tests {
         assert!(locate(&mut Cursor::new(f)).is_err());
         // obcięty plik: sama stopka bez ładunku
         let f = ok[ok.len() - FOOTER_LEN..].to_vec();
+        assert!(locate(&mut Cursor::new(f)).is_err());
+        // dopisany bajt albo ucięty koniec: znacznik nie na końcu = uszkodzony plik, nie zwykłe `sako`
+        let mut f = ok.clone();
+        f.push(b'\n');
+        assert!(locate(&mut Cursor::new(f)).is_err());
+        let mut f = ok.clone();
+        f.pop();
         assert!(locate(&mut Cursor::new(f)).is_err());
         // inna wersja
         let mut f = ok.clone();

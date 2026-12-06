@@ -116,7 +116,8 @@ fn t11_zmien_message_and_reel_swap() {
     // 09 T11 [G 173]: komunikat `ZMIEN SZPULE NA c - dd`, CHR = 0, nowa szpula pusta.
     let src = "CALKOWITE : A\nOTWORZ 0 : AAAA\nZAMKNIJ (S) 0\nZMIEN 0\nA = CHR(0)\nKONIEC";
     let (it, out) = run_it(src);
-    assert_eq!(out, "ZMIEN SZPULE NA 1 - 00\n");
+    assert_eq!(out, "", "komunikat nie trafia do wydruku programu");
+    assert_eq!(it.console_text(), "ZMIEN SZPULE NA 1 - 00\n");
     assert!(it.tape(0).blocks.is_empty());
     assert_eq!(it.reels(0).len(), 1);
 }
@@ -354,4 +355,17 @@ fn external_store_mount_failure_is_runtime_error() {
         fail_mount: Some(0),
     };
     assert!(it.set_reel_store(Box::new(store)).is_err());
+}
+
+#[test]
+fn zapisz_without_open_set_sets_chr_and_keeps_tape() {
+    // 09 §2.5, G 165: ZAPISZ bez otwartego zbioru: CHR = 1, taśma bez zmian.
+    let src = "CALKOWITE : K\nBLOK (3) : A\nOTWORZ 0 : AAAA\nZAMKNIJ (Z) 0\nZAPISZ 0 : A\nK = CHR(0)\nKONIEC";
+    let (it, _) = run_it(src);
+    assert_eq!(it.int_var("K"), Some(1));
+    assert!(it
+        .tape(0)
+        .blocks
+        .iter()
+        .all(|b| !matches!(b, TapeBlock::Data(_))));
 }
