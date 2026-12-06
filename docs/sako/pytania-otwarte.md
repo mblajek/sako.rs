@@ -130,7 +130,7 @@ G 89 „nie większą od ilości etykiet” (0..n czy 0..n+1); poza zakresem „
 Błędy 75/95 [G 380–381] milczą. Linki: `05#P2`, `11#12`. Decyzja: unikalność w obrębie rozdziału/podprogramu, jak ZAM-2 `[wniosek]`.
 
 **3.5. `STOP etykieta` bez etykiety w programie; `STOP NASTEPNY`; `KONIEC:O` w SB** — P3
-Linki: `05#P9`, `05#P13`. Decyzja: `O` = zero.
+Linki: `05#P9`, `05#P13`. Decyzja: `O` = zero; `STOP` bez parametru to błąd składni (stała `STOP_WITHOUT_LABEL_ALLOWED`).
 
 **3.6. Zakres kluczy i numeracja bitów rejestru kluczy (klucz 0 = który koniec)** — P3 (interfejs operatora). Link: `05#P8`, `10#8`.
 

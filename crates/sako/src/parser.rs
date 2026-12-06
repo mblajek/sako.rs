@@ -1080,7 +1080,7 @@ fn parse_powtorz(rest: &[Token], with_od: bool, eof: (u32, u32)) -> R<Stmt> {
     })
 }
 
-/// PO 5.9: czy dopuszczać `STOP` bez etykiety (dialekt M22/brief). Dla ZAM-41 `false`.
+/// PO 3.5: czy dopuszczać `STOP` bez etykiety (dialekt M22/brief). Dla ZAM-41 `false`.
 pub const STOP_WITHOUT_LABEL_ALLOWED: bool = false;
 
 /// Zdanie ze zwrotem; zwroty nieobsługiwane w M1 dają [`Stmt::Unsupported`].
@@ -1147,7 +1147,7 @@ fn parse_keyword(kw: Keyword, len: usize, rest: &[Token], eof: (u32, u32)) -> R<
         Keyword::Powtorz => return parse_powtorz(rest, len == "POWTORZOD".len(), eof),
         Keyword::Stop => {
             c.opt_colon();
-            // PO 5.9, 05 §9 [G 107]: w ZAM-41 `STOP` wymaga etykiety. Korpus `tests/from-books`
+            // PO 3.5, 05 §9 [G 107]: w ZAM-41 `STOP` wymaga etykiety. Korpus `tests/from-books`
             // nie ma `STOP` bez etykiety (N1), więc domyślnie błąd.
             if c.peek().is_none() && !STOP_WITHOUT_LABEL_ALLOWED {
                 return c.err("STOP wymaga etykiety (05 §9, G 107)");
