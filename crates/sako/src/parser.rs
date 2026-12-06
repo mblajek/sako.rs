@@ -1650,7 +1650,14 @@ fn set_raw(stmt: &mut Stmt, raw: Vec<RawLine>) {
 }
 
 /// Parsuje cały program (czołówka, zdania, dane). Zatrzymuje się na pierwszym błędzie.
+/// Wersje zmiennych względem `CALKOWITE` rozstrzyga zgodnie z `DECLARE_AFTER_USE_IS_ERROR`.
 pub fn parse_program(text: &str) -> R<Program> {
+    parse_program_versioned(text, !crate::interp::DECLARE_AFTER_USE_IS_ERROR)
+}
+
+/// Jak [`parse_program`]; `versioned` = użycia nazw przed `CALKOWITE` to osobne zmienne
+/// [G 65, 06 §2.3, `crate::versions`], niezależnie od stałej polityki.
+pub fn parse_program_versioned(text: &str, versioned: bool) -> R<Program> {
     let mut src = Source::new(text);
     let mut sentences = Vec::new();
     while let Some(s) = src.next_sentence()? {
@@ -1675,11 +1682,16 @@ pub fn parse_program(text: &str) -> R<Program> {
             node: stmt,
         });
     }
-    Ok(Program {
+    let mut prog = Program {
         header: src.header().to_vec(),
         sentences,
         data: src.data(),
-    })
+    };
+    // Użycie nazwy przed `CALKOWITE` to osobna zmienna ułamkowa [G 65, 06 §2.3].
+    if versioned {
+        crate::versions::resolve(&mut prog);
+    }
+    Ok(prog)
 }
 
 /// Parsuje samo wyrażenie arytmetyczne (testy, narzędzia). Kolumny liczone od 1 w jednym wierszu.

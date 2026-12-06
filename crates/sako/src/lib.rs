@@ -9,6 +9,7 @@ pub mod lexer;
 pub mod num;
 pub mod parser;
 pub mod source;
+pub mod versions;
 
 /// Wersja biblioteki.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

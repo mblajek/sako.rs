@@ -90,11 +90,13 @@ pub const KONIEC_WITHOUT_STOP_IS_ERROR: bool = false;
 // PO: brak numeru; przyjęto błąd wykonania.
 pub const JUMP_INTO_LOOP_IS_ERROR: bool = true;
 
-/// `CALKOWITE` po użyciu nazwy: G 65 mówi o „błędzie programisty” i o dwóch różnych wielkościach
-/// (całkowita bez wartości, ułamkowa z wartością), a nie o błędzie translacji [G 65, 06 §2.3].
-/// Typ zmiennej wynika w interpreterze statycznie z nazwy (`declared`), więc modelowanie dwóch
-/// zmiennych o jednym kluczu nie jest możliwe bez rozdzielenia tablicy symboli: `true` = odrzucamy
-/// program (polityka ostrzegawcza), `false` nie jest zaimplementowane.
+/// `CALKOWITE : Z` po użyciu `Z`. G 65 mówi, że `Z` przed deklaracją (ułamkowa, z wartością) i po
+/// niej (całkowita, bez wartości) to dwie różne wielkości, ale nazywa przykład błędnym („błąd
+/// programisty”), a SB 36 pisze „musi być przed użyciem”; przypadki z książek (`deklaracje/
+/// g-deklaracje` #10, `wejscie/sb-czytaj` #3) oczekują odrzucenia programu [G 65, SB 36, 06 §2.3].
+/// `true` (domyślnie) = odrzucamy program; `false` = dwie zmienne, rozdzielone w czasie translacji
+/// po tekstowej kolejności zdań w jednostce (`crate::versions`). Zakres `false`: tylko zmienne
+/// proste; deklaracja bloku, funkcji lub nazwy formalnej po użyciu zostaje błędem [G 68, G 80].
 // PO: brak numeru; zob. docs/interpreter.md §6.2.
 pub const DECLARE_AFTER_USE_IS_ERROR: bool = true;
 
@@ -313,15 +315,20 @@ fn analyze_unit(
             }
         }
     }
-    // Deklaracja musi poprzedzać użycie [G 65, 06 §2.3].
+    // Deklaracja musi poprzedzać użycie [G 65, 06 §2.3]. Przy `DECLARE_AFTER_USE_IS_ERROR = false`
+    // użycia zmiennych prostych sprzed pierwszej deklaracji są już osobnymi nazwami (`versions`),
+    // więc w `used` zostają tylko użycia niewersjonowane (bloki, funkcje, nazwy formalne).
     let mut used: HashSet<String> = HashSet::new();
+    let mut declared_so_far: HashSet<String> = HashSet::new();
     let mut blocks_seen: HashSet<String> = HashSet::new();
     for s in &prog.sentences[range.clone()] {
         match &s.node {
             Stmt::Calkowite(items) => {
                 for it in items {
                     let (DeclItem::Var(n) | DeclItem::Block(n) | DeclItem::Func(n)) = it;
-                    if DECLARE_AFTER_USE_IS_ERROR && used.contains(&key4(n)) {
+                    // Powtórna deklaracja tej samej nazwy nic nie zmienia (typ już całkowity).
+                    let first_time = declared_so_far.insert(key4(n));
+                    if first_time && used.contains(&key4(n)) {
                         return Err(program_error(
                             s.line,
                             None,
@@ -341,7 +348,9 @@ fn analyze_unit(
                             format!("błąd translacji 78: blok {n} zadeklarowany powtórnie"),
                         ));
                     }
-                    if !used.insert(k) {
+                    let was_used =
+                        used.contains(&crate::versions::before_declaration(&k).unwrap_or_default());
+                    if !used.insert(k) || was_used {
                         return Err(program_error(
                             s.line,
                             None,

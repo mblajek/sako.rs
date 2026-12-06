@@ -1210,3 +1210,146 @@ fn struktura_limited_to_block_field_g82() {
     let src = "BLOK (4) : A\nTABLICA (3) : T\n1. 2. 3. 4.\n*\nSTRUKTURA (5) : A\nSTOP : 1\nKONIEC";
     assert!(err(src).message.contains("pole bloków"));
 }
+
+// ---------------------------------------------------------------- CALKOWITE po użyciu (06 §2.3)
+
+/// Jak `with_it`, ale z wersjonowaniem zmiennych niezależnie od stałej polityki.
+fn with_ver(src: &str, data: &str, f: impl FnOnce(&mut Interp)) {
+    let prog = crate::parser::parse_program_versioned(src, true).unwrap();
+    let mut it = Interp::new(&prog).unwrap();
+    let mut o = String::new();
+    it.run(&mut StringInput::new(data), &mut o)
+        .unwrap_or_else(|e| panic!("błąd: {e}\nwydruk: {o:?}"));
+    f(&mut it);
+}
+
+/// Błąd translacji programu z wersjonowaniem zmiennych.
+fn err_ver(src: &str) -> RunError {
+    let prog = crate::parser::parse_program_versioned(src, true).unwrap();
+    match Interp::new(&prog) {
+        Err(e) => e,
+        Ok(mut it) => it
+            .run(&mut StringInput::new(""), &mut String::new())
+            .unwrap_err(),
+    }
+}
+
+/// Wartość zmiennej ułamkowej sprzed deklaracji `CALKOWITE` (osobna wielkość [G 65, 06 §2.3]).
+fn flt_before(it: &Interp<'_>, name: &str) -> Option<Flt48> {
+    it.flt_var(&crate::versions::before_declaration(name).unwrap())
+}
+
+#[test]
+fn declare_after_use_g65_two_variables() {
+    // 06 §2.3 [G 65]: `Z = 5` (ułamkowa), `CALKOWITE : Z,M`, `M = Z + 2`: Z po deklaracji to inna
+    // wielkość (całkowita, bez wartości = 0 w interpreterze), więc M = 2, a nie 7.
+    with_ver("Z = 5\nCALKOWITE : Z,M\nM = Z + 2", "", |it| {
+        assert_eq!(flt_before(it, "Z").unwrap(), lit("5."));
+        assert_eq!(it.int_var("M"), Some(2));
+        assert_eq!(it.int_var("Z"), None, "całkowita Z nie dostała wartości");
+        assert!(it.flt_var("Z").is_none());
+    });
+}
+
+#[test]
+fn declare_after_use_is_textual_not_execution_order() {
+    // 06 §2.3 [G 65]: „miejsce w tekście”: skok nad deklaracją nie zmienia wersji zmiennej.
+    let src = "SKOCZ DO 1A\nZ = 2\nSTOP 1\nCALKOWITE : Z\n1A) Y = Z + 1\nSTOP 1";
+    with_ver(src, "", |it| {
+        assert_eq!(it.flt_var("Y").unwrap(), lit("1."));
+        assert!(
+            flt_before(it, "Z").is_none(),
+            "przypisanie sprzed deklaracji nie wykonane"
+        );
+    });
+    // pętla wstecz: `Z` po deklaracji w tekście pozostaje całkowita przy każdym obiegu
+    let src = "CALKOWITE : N\nN = 0\n1A) Z = 1.5\nCALKOWITE : Z\nZ = 2\nN = N + Z\nGDY N > 5 : 1B, INACZEJ 1A\n1B) STOP 1";
+    with_ver(src, "", |it| {
+        assert_eq!(it.int_var("Z"), Some(2));
+        assert_eq!(flt_before(it, "Z").unwrap(), lit("1.5"));
+        assert_eq!(it.int_var("N"), Some(6));
+    });
+}
+
+#[test]
+fn declare_after_use_in_powtorz() {
+    // 06 §2.3 [G 65] z `POWTORZ` (05 §6): zmienna sterująca pętli sprzed deklaracji jest
+    // ułamkowa, a `I` po `CALKOWITE : I` to osobna całkowita.
+    let src = "S = 0\n*) S = S + I\nPOWTORZ : I = 1. (1.) 3.\nCALKOWITE : I\nI = 7";
+    with_ver(src, "", |it| {
+        assert_eq!(it.flt_var("S").unwrap(), lit("6."));
+        assert_eq!(it.int_var("I"), Some(7));
+        assert_eq!(flt_before(it, "I").unwrap(), lit("3."));
+    });
+}
+
+#[test]
+fn declare_after_use_in_subprogram_is_per_unit() {
+    // 06 §2.3, §1.4 [G 65, G 193]: kolejność liczy się osobno w podprogramie; `CALKOWITE : Z`
+    // w podprogramie nie dotyczy programu głównego i odwrotnie.
+    let src = "\
+Z = 5.5
+Y = F(1.)
+STOP 1
+PODPROGRAM : F(X)
+Z = 2.5
+U = Z
+CALKOWITE : Z
+V = Z + 1
+F() = U + V
+WROC
+KONIEC";
+    with_ver(src, "", |it| {
+        // U = 2,5 (ułamkowa Z), V = 0 + 1 (całkowita Z bez wartości)
+        assert_eq!(it.flt_var("Y").unwrap(), lit("3.5"));
+        assert_eq!(
+            it.flt_var("Z").unwrap(),
+            lit("5.5"),
+            "Z programu głównego bez zmian"
+        );
+    });
+    // deklaracja w programie głównym nie obejmuje podprogramu, który używa `Z` jako ułamkowej
+    let src = "\
+CALKOWITE : Z
+Z = 1
+Y = F(1.)
+STOP 1
+PODPROGRAM : F(X)
+Z = 2.5
+F() = Z
+WROC
+KONIEC";
+    with_ver(src, "", |it| {
+        assert_eq!(it.flt_var("Y").unwrap(), lit("2.5"))
+    });
+}
+
+#[test]
+fn declare_after_use_twice_and_block() {
+    // 06 §2.3 [G 64–65]: powtórna deklaracja tej samej nazwy nic nie zmienia
+    let src = "Z = 5\nCALKOWITE : Z\nZ = 3\nCALKOWITE : Z\nY = Z + 1";
+    with_ver(src, "", |it| {
+        assert_eq!(it.int_var("Z"), Some(3));
+        assert_eq!(it.flt_var("Y").unwrap(), lit("4."));
+        assert_eq!(flt_before(it, "Z").unwrap(), lit("5."));
+    });
+    // 06 §1.6, §3.10 [G 68]: `BLOK` po użyciu nazwy jako zmiennej prostej zostaje błędem,
+    // także gdy między użyciem a `BLOK` jest `CALKOWITE`
+    assert!(err_ver("Z = 5\nCALKOWITE : Z\nBLOK (3) : Z")
+        .message
+        .contains("BLOK"));
+    // deklaracja bloku po użyciu bloku nie jest wersjonowana [G 68, G 80]
+    assert!(err_ver("A = 1\nCALKOWITE : *A\nBLOK (3) : A")
+        .message
+        .contains("BLOK"));
+}
+
+#[test]
+fn declare_after_use_unversioned_is_rejected() {
+    // 06 §2.3 [G 65, SB 36]: bez wersjonowania (`DECLARE_AFTER_USE_IS_ERROR = true`) program
+    // z `CALKOWITE` po użyciu jest odrzucany.
+    let prog =
+        crate::parser::parse_program_versioned("Z = 5\nCALKOWITE : Z,M\nM = Z + 2", false).unwrap();
+    let e = Interp::new(&prog).err().expect("błąd translacji");
+    assert!(e.message.contains("po użyciu"), "{e}");
+}

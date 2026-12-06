@@ -195,7 +195,7 @@ impl Interp<'_> {
         let mut lines: Vec<(String, String)> = Vec::new();
         for (name, v) in &ctx.vars {
             if !ctx.blocks.contains_key(name) {
-                lines.push((name.clone(), fmt_pm_value(*v)));
+                lines.push((crate::versions::display_text(name), fmt_pm_value(*v)));
             }
         }
         for (name, b) in &ctx.blocks {
