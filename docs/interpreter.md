@@ -32,7 +32,7 @@ Skróty linków: `02`=[leksyka](sako/02-leksyka-znaki-kody.md), `03`=[liczby](sa
 
 ### 1.2. Niecele (na start)
 
-- **Brak SAS na start.** Zdania `JEZYK SAS … JEZYK SAKO` [13] są **rozpoznawane leksykalnie** (wiersze surowe, [02 §10 pkt 5]), ale ich wykonanie to błąd wykonania „wstawka SAS nieobsługiwana” z numerem wiersza i etykietą. Wyjątki [propozycja]: whitelist wstawek, które da się zastąpić wywołaniem hosta (np. wstawka-funkcja matematyczna z biblioteki), dopiero po M6. Zachowanie przy wstawce jest sterowane opcją `sas = error | skip | warn-skip` (domyślnie `error`).
+- **Wstawki SAS [stan: rozpoznawane, bez wykonania].** Zdania `JEZYK SAS … JEZYK SAKO` [13] są rozpoznawane (lista nazw, błąd 57 przy złej liście; wiersze wstawki surowe, [02 §10 pkt 5]; `JEZYK SAKO` poza wstawką to błąd 29). Program z wstawką kończy się **błędem translacji** „wstawka SAS nieobsługiwana (wymaga emulatora ZAM-41)” (`ErrorKind::Unsupported`, kod wyjścia 3, nic nie jest wykonane). Przełącznik `SAS_INSERT_IS_ERROR` (`interp/mod.rs`, PO 10.4): `false` pomija wstawki bez śladu. Whitelisty nie ma, bo żadna wstawka nie daje się wiernie odwzorować (opis w §8.2, M6).
 - Brak emulacji maszyny (rozkazy [zam-41/rozkazy.md](zam-41/rozkazy.md), przerwania, kanały, czasy). Interpreter nie ma adresów kodu; adresy danych są tylko tam, gdzie program je widzi (bloki, `ADR`).
 - Brak odtworzenia SO-141/JOM poza tym, co sensowne dla programu (§5). Wieloprogramowość, `LIKWIDUJ STOP` interaktywne, czas procesora (`POZOSTALO CZASU`) pomijane lub udawane.
 - Brak M22. ZAM-2 dopiero po ZAM-41 (§6, M7).
@@ -187,7 +187,7 @@ Oryginalna biblioteka SAKO (Część III „Biblioteka”, nieznana, PO „Czego
 
 - **Rozdział** = osobna jednostka kodu + dane inicjalne (`TABLICA`), współdzielone pamięć bloków. `IDZ DO ROZDZIALU e` ładuje kod rozdziału; **nie zeruje** i **nie dotyka** pamięci danych, w której leżą bloki (przydział tym samym algorytmem od tego samego adresu, [G 216; 08 §11 pkt 10]). Po powrocie do wcześniej wykonywanego rozdziału: regeneracja `TABLICA` i brak wartości formalnych (G 215). Tablica `Vec<Chapter>`, `chapter_no ≤ 32000`.
 - **Bęben:** `Vec<u32>` słów krótkich, indeksowany od 0; ułamkowa = 2 słowa, blok = rozmiar w słowach [09 hints pkt 1]. Pojemność parametr (domyślnie 40 000, wg `BEB = 42384` w JL) [09 hints pkt 3]. Adres poza pojemnością → błąd własny (oryginał milczy). Trwa między rozdziałami; w obrębie jednego uruchomienia w pamięci, opcjonalnie plik (`-b N:plik`, §4.5) [09 hints pkt 4].
-- **Taśmy magnetyczne** [09 hints pkt 5–10]: każda stacja 0–7 = abstrakcja `trait Tape { fn open(...); fn read_block(); fn write_block(); fn rewind(); fn find(name4,section); fn chr(&self)->u8; fn btm(&self)->u32 }`; implementacje: **plik** (CLI), **bufor w pamięci/IndexedDB-like** (WASM). Format rekordów logicznych: `MEP{nazwa[4], sekcja, ważność}`, `DANE{≤1024 słów}`, `MEK`, `MKS`, `MKZ`. Rozmiar bloku 1024 (PO 7.3). Wartości `CHR`/`BTM` wg G 389–390. M6+ (poza rdzeniem).
+- **Taśmy magnetyczne** [09 hints pkt 5–10; zrobione, M6]: stacje 0–7 to `Tape { blocks: Vec<TapeBlock>, head, chr, capacity_words }` w `interp/tape.rs` (bloki logiczne `Mep{nazwa[4], sekcja, ważność}`, `Data(≤1024 słów)`, `Mek`, `Mks`, `Mkz`; numer bloku TM = indeks). API: `Interp::set_tape/tape/queue_reel/retired_reels`, `Tape::to_bytes/from_bytes`. Rdzeń nie robi I/O; plik taśmy obsługuje CLI (§4.5).
 
 ---
 
@@ -249,7 +249,7 @@ sako -m zam.ini kod.sako
 | `-b`, `--beben N` | Bęben o pojemności N słów, tylko w pamięci. Znika po zakończeniu programu. Domyślnie 40k. |
 | `-b`, `--beben N:PLIK` | Bęben trwały, który przechowuje dane między uruchomieniami. Na starcie wczytuje zawartość pliku, na końcu ją zapisuje. Plik krótszy niż N jest dopełniany zerami. Z dłuższego widać tylko pierwsze N słów, a reszta pliku zostaje nietknięta. |
 | `--postmortem` | Włącza POST MORTEM po zakończeniu programu (§5.2). |
-| `-t`, `--tasma S:PLIK` | **[plan, nie zaimplementowane]** Stacja taśmowa S (`A`–`H`, czyli TMA–TMH) podłączona do pliku taśmy (§3.6). |
+| `-t`, `--tasma S:PLIK` | Stacja taśmowa S (`A`–`H` = stacje 0–7 albo cyfra 0–7) podłączona do pliku taśmy (§3.6); opcję można powtarzać. Na starcie wczytuje plik (brak lub pusty plik = pusta szpula), na końcu zapisuje bieżącą szpulę. Szpule zdjęte zdaniem `ZMIEN` idą do `PLIK.1`, `PLIK.2`… |
 | `-m`, `--maszyna PLIK` | Plik konfiguracji maszyny (INI). Domyślnie `sako.ini` w bieżącym katalogu, jeśli istnieje. |
 
 Plik konfiguracji opisuje „maszynę i pulpit operatora”, czyli to, co w oryginale ustawiał system albo operator:
@@ -260,13 +260,13 @@ klucze = 1,5,7         ; klucze pulpitu dla GDY KLUCZ
 postmortem = tak       ; jak --postmortem
 ```
 
-Klucz `niweluj=` (domyślne `NIWELUJ NADMIARY`) jest planem; obecnie działa tylko zdanie czołówki.
+Klucz `niweluj=` (domyślne `NIWELUJ NADMIARY`) jest planem; obecnie działa tylko zdanie czołówki. Pliki taśm: klucze `tasma_a=`…`tasma_h=` (jak `-t`; opcja `-t` ma pierwszeństwo).
 
 - **Pierwszeństwo:** zdania czołówki programu (`KLUCZE`, `NIWELUJ NADMIARY`, `BEBEN`) mają pierwszeństwo przed plikiem konfiguracji, bo to deklaracja samego programu. Opcje wiersza poleceń (`-b`, `-d`) mają pierwszeństwo przed plikiem.
 - **Dialekt:** zawsze ZAM-41. Przełącznika dialektu (§6) jeszcze nie ma.
 - **Liczby słów:** przyrostek `k` znaczy 1024, tak jak w źródłach (20k = 20480 słów).
 - **Format pliku bębna:** słowa 24-bitowe po 3 bajty, big-endian; słowo o adresie n zajmuje bajty 3n…3n+2.
-- **Taśma [plan]** to plik z ciągiem bloków (długość i słowa) oraz rekordami MEP/MEK/MKS/MKZ. Czasu przewijania nie symulujemy.
+- **Format pliku taśmy:** nagłówek `SKTP`, potem rekordy big-endian: znacznik `u8` (1 MEP, 2 dane, 3 MEK, 4 MKS, 5 MKZ); MEP: 4 bajty nazwy (dopełnione spacjami), `u32` sekcja, `u32` ważność; dane: `u32` liczba słów (≤ 1024) i słowa po 3 bajty. Własny format logiczny, nie standard KO 117–122 (sumy kontrolne i nagłówki bloków pomijamy, G 157). Czasu przewijania nie symulujemy.
 
 ## 5. Czołówka i diagnostyka [10]
 
@@ -361,6 +361,8 @@ Niepewne reguły (`[wniosek]`, `[sprzeczność]`, pytania otwarte) są w kodzie 
 | `OUT_OF_POOL_IS_ERROR` | `interp/memory.rs` | `true` | dostęp do słowa poza całą pamięcią programu jest błędem (przyczyna 511); `false` = odczyt 0, zapis pomijany | 06 §10.2, G 70 |
 | `IL_IS_FATAL` | `interp/memory.rs` | `false` | zła liczba danych bloku (`IL`) jest błędem miękkim, program liczy dalej (G 388); `true` = kończy program | 07 §5 |
 | `DRUM_OUT_OF_RANGE_IS_ERROR` | `interp/drum.rs` | `true` | adres bębnowy poza pojemnością to błąd wykonania; `false` = zapis pomijany, odczyt zera | PO 7.4; 09 §1.5 |
+| `TAPE_ERROR_IS_FATAL` | `interp/tape.rs` | `false` | `XZ`/`XP`/`XC` po zdaniu taśmowym (G 390) są błędami miękkimi, program bada `CHR`; `true` = kończą program | PO 7.2; 09 §3 |
+| `SAS_INSERT_IS_ERROR` | `interp/mod.rs` | `true` | wstawka `JEZYK SAS` to błąd translacji; `false` = pomijana bez śladu | PO 10.4; 13 §8 |
 | `DEFAULT_ERROR_CAUSE` | `interp/system.rs` | `511` | przyczyna zakończenia dla błędów bez kodu w Dodatku H („nielegalny rozkaz”) | PO 4.10; 10 §3.3 |
 
 **Limity** (nie są wyborem dialektu, ale mają ustalone wartości):
@@ -371,6 +373,8 @@ Niepewne reguły (`[wniosek]`, `[sprzeczność]`, pytania otwarte) są w kodzie 
 | `MAX_CHAPTERS` | `interp/units.rs` | 50 | rozdziały programu; więcej to błąd translacji 89 [G 381] |
 | `MAX_NESTING` | `parser.rs` | 256 | zagnieżdżenie wyrażeń i zdań (ochrona stosu) |
 | `MAX_POOL_WORDS` | `interp/memory.rs` | 4 Mi słów | rozmiar pola bloków i tablic (błąd translacji 21); źródła granicy nie podają |
+| `DEFAULT_TAPE_WORDS` | `interp/tape.rs` | 3 300 000 | pojemność pustej szpuli w słowach danych (ok. 10 mln znaków, KO 32); przekroczenie daje `CHR = 1` (PO 7.6) |
+| `TAPE_BLOCK_WORDS` | `interp/tape.rs` | 1024 | maks. słów danych w bloku TM (G 157, PO 7.3) |
 | `DEFAULT_DRUM_WORDS` | `interp/drum.rs` | 40 · 1024 | domyślna pojemność bębna; zmienia ją `-b` / `beben=` |
 | `DEFAULT_MAX_STEPS` | `interp/mod.rs` | 50 000 000 | limit kroków (ochrona przed pętlą nieskończoną); po nim błąd, kod wyjścia 1 |
 | `KEY_COUNT` | `interp/mod.rs` | 24 | klucze pulpitu 0–23 (`GDY KLUCZ`) |
@@ -485,7 +489,11 @@ Zależności w rdzeniu: `num` ← `lexer`/`parser` ← `interp`. Moduł `num` ni
 - **M4:** są podprogramy, rozdziały, bęben, POST MORTEM, kody błędów wykonania i błędy translacji. Pominięte: `OPISZ PROGRAM` (zdanie czołówki jest rozpoznawane i pomijane, opis nie jest wypisywany), pozostałe zdania czołówki poza `PROBLEM`, `URUCHAMIANIE`, `KLUCZE`, `NIWELUJ NADMIARY`, `POST MORTEM` (pomijane), format czterolinowy błędów translacji i słownik etykiet w POST MORTEM, adresy zmiennych (kod jest poza pamięcią). Taśmy magnetyczne (`OTWORZ` itd.) kończą się błędem „nieobsługiwane”, kod wyjścia 3 (zakres M6).
 - **Odbiór:** testy z książek: 127 z 152 przypadków zgodnych, 15 z niezgodnym wydrukiem, 10 odrzuconych przez parser (zob. README). Część JL-139…JL-155 wciąż się różni.
 - **M8** (dwuprecyzja) zrobione: typ `Dbl` (4 słowa, mantysa 84 bity, arytmetyka na `u128`, bez `f64`), funkcje `DOD ODD MND DZD IKD IDK ABD` na blokach przez nazwę (`(*A) = DOD (*B,*C)` i `DOD (*B,*C,*A)`), `CZD` (kod powrotu wg G 315) i `DRD` (parametry `I,J,K,S`, `PODSTAW : DRD (…)`), tabela G 319 (03 T44) w testach. Ograniczenia: `CZD` trzyma resztę wiersza wejścia we własnym buforze, więc następny `CZYTAJ` jej nie widzi; argumenty tylko jako nazwy bloków (bez `ADR`-owych elementów większych bloków); układ spacji `S` i wartość `ABD` to rekonstrukcje (PO 1.12). W korpusie z książek nie ma przypadków dwuprecyzji.
-- **M5** (WASM, playground), **M6** (plik wykonywalny, taśmy, wstawki SAS) i **M7** (ZAM-2) są w planie.
+- **M5** (WASM, playground) zrobione; **M7** (ZAM-2) jest w planie.
+- **M6: zrobione** (plik wykonywalny §8.3, taśmy, wstawki SAS bez wykonania).
+  - *Taśmy* [09 §2, G 157–173, 389–390]: `OTWORZ` (`a`, `a,x`, `a,*`; sekcja i ważność), `ZAPISZ a[,z]` (dzielenie na bloki po 1024 słowa; `z` = numer pierwszego bloku TM; koniec taśmy → `CHR = 1`, taśma bez zmian), `ZAMKNIJ (S|Z)`, `ZNAJDZ a : y[,s]` (od początku, 4 znaki nazwy), `POSUN`, `POBIERZ a[,n]` (suma długości bloków TM musi równać się rozmiarowi bloku), `ZMIEN` (komunikat `ZMIEN SZPULE NA 1 - 0a` na wyjściu programu, zdjęcie szpuli, założenie następnej z kolejki albo pustej), funkcje `CHR(n)` i `BTM(n)`. `CHR` zgodnie z G, głowica wg §2.6 dokumentu 09. Kody `XZ`/`XP`/`XC` z tabeli G 390 to błędy miękkie (`soft_errors`), numer stacji spoza 0–7 to `XT` (przyczyna 62). Błędy własne (bez opisu skutku w G): niezgodny rozmiar w `POBIERZ` (PO 7.7), `POSUN`/`POBIERZ a,n` poza taśmą (PO 7.9).
+  - *Wstawki SAS*: tylko rozpoznanie składni i błąd translacji (patrz §1.2). Whitelisty nie ma z trzech powodów. (1) Treść wstawek w G to kreski [G 179]; przykład SIN [G 356] to kod maszynowy zależny od układu pamięci. (2) Makrorozkazy biblioteczne (`SCT`, `ARS`, `EXP`, `LNX`, `PKS`…, 13 §4) mają w G tylko listy parametrów; formaty argumentów (`K` jako adres stałej, `Q` jako etykieta błędu, `INF`, linie robocze) są w Części III, poza korpusem. (3) Wstawka współdzieli pamięć i rejestry ze zmiennymi SAKO [13 §1.4, §8 pkt 5]; funkcje elementarne interpretera liczy bez biblioteki ZAM-41, więc „emulacja” `SCT` byłaby tylko zamiennikiem `SIN`/`COS`, a nie wierną wstawką. Wykonanie to zakres M9.
+  - Nowe PO: 7.11 (wiązanie stacji z kanałem i modułem), 7.12 (pojemność szpuli, 3,3 mln słów), 7.14 (niezgodny rozmiar `POBIERZ`), 7.15 (`OTWORZ a,*` na pustej taśmie lub bez MKZ: `CHR = 3`), 7.16 (`POSUN` poza taśmą), 13.11 (wykonanie wstawki poza emulacją). Numery do dopisania w `pytania-otwarte.md`.
 
 ### 8.3. Samodzielny plik wykonywalny
 
@@ -522,7 +530,7 @@ Odrzucony wariant B (`include_str!`/`build.rs`, program wkompilowany przy budowi
 | R8 | **WASM: blokowanie, rozmiar, brak wątków** | zawieszanie karty, duży `.wasm` | `run(max_steps)` + `Yield`; `sako-num` w `alloc`; unikanie `std::fmt` floatów (i tak ich nie używamy) |
 | R9 | **Środowisko: brak gotowego toolchainu Rusta** | nie da się zbudować ani testować | przed M1 przygotować środowisko z `cargo`, `wasm32-unknown-unknown`, `wasm-bindgen-cli`, `wasm-pack` |
 | R10 | **Fałszywa pewność wydruków JL** (skośne skany, spacje) | testy ostre fałszywie czerwone/zielone | normalizacja spacji tylko dla JL; ścisłe testy tylko z G (`␣`) [tests/from-books/README.md] |
-| R11 | **Wstawki SAS** w programach (SIN w G 356 itd.) | programy z `JEZYK SAS` nie działają | rozpoznawane, jawny błąd; M6 whitelist; docelowo kompilator/emulator (M9) |
+| R11 | **Wstawki SAS** w programach (SIN w G 356 itd.) | programy z `JEZYK SAS` nie działają | rozpoznawane, jawny błąd translacji (M6: whitelisty nie ma, §8.2); docelowo kompilator/emulator (M9) |
 | R12 | **ZAM-2** wymaga innego modelu liczb i dialektu parsera; brak przykładów w korpusie | duży koszt bez testów | dopiero po M5; wcześniej przygotować korpus W2 (przykłady W2, PDF 59–95) |
 | R13 | **Rozmiar projektu a „oracle”**: jeśli interpreter ma być wzorcem, każda niepewność P1 to potencjalny falszywy wzorzec | błędne testy emulatora | wersjonowane polityki i etykieta w wydruku `--config-dump` (jakie decyzje P1 były aktywne) |
 
@@ -533,6 +541,6 @@ Odrzucony wariant B (`include_str!`/`build.rs`, program wkompilowany przy budowi
 3. Domyślny tryb pamięci: `compat` w CLI; `safe` w playgroundzie dla edukacji? **[propozycja]** `compat` wszędzie, `safe` opcją.
 4. Zaokrąglanie domyślne mantysy (nearest half-up) do czasu dowodów — **[propozycja]**, patrz §6.2.
 5. Środowisko budowania z Rustem i narzędziami WASM (R9).
-6. Format taśm (własny vs KO 117–122) i pojemność bębna (40 000 słów) — tylko gdy ruszy M6.
+6. Format taśm: przyjęty własny (§4.5, nagłówek `SKTP`); zgodność z KO 117–122 odłożona. Pojemność bębna: 40 000 słów.
 7. Czy czołówka ma być wymagana (`header = required`) w trybie ścisłym zgodności z korpusem JL: **[propozycja]** nie wymagana, rozpoznawana.
 8. Strategia wersjonowania polityk P1 w trailerze pliku wykonywalnego i w wydruku (R13).

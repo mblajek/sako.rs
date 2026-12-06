@@ -23,7 +23,14 @@ pub use io::{Input, Output, StringInput};
 mod dbl;
 mod drum;
 mod system;
+mod tape;
 pub use drum::{DEFAULT_DRUM_WORDS, DRUM_OUT_OF_RANGE_IS_ERROR};
+pub use tape::{Tape, TapeBlock, DEFAULT_TAPE_WORDS, TAPE_BLOCK_WORDS, TAPE_ERROR_IS_FATAL};
+
+/// Wstawka `JEZYK SAS` jest błędem translacji (`false`: pomijana bez śladu). Interpreter nie
+/// emuluje maszyny [13 §8 pkt 1]; opis w docs/interpreter.md §1.2.
+// PO 10.4: źródła nie opisują wykonania wstawki poza emulacją ZAM-41.
+pub const SAS_INSERT_IS_ERROR: bool = true;
 use memory::{parse_octal_value, plan_chapter, BlockDecl, UnitIn};
 pub use memory::{IL_IS_FATAL, MAX_POOL_WORDS, OUT_OF_POOL_IS_ERROR};
 pub use system::{cause_number, DEFAULT_ERROR_CAUSE, POST_MORTEM_BLOCK_LIMIT};
@@ -466,6 +473,10 @@ pub struct Interp<'p> {
     cur: usize,
     /// Bęben: słowa 24-bitowe, trwa między rozdziałami i wykonaniami [09 §1].
     drum: Vec<u32>,
+    /// Taśmy magnetyczne stacji 0–7, zdjęte szpule i kolejki szpul do `ZMIEN` [09 §2].
+    tapes: Vec<Tape>,
+    retired: Vec<Vec<Tape>>,
+    reel_queue: Vec<std::collections::VecDeque<Tape>>,
     /// `URUCHAMIANIE`: które zdania warunkowe są tłumaczone [10 §2.3].
     conditional: Conditional,
     /// Liczba wykonań programu (`PROGRAM` w `PROBLEM`) [10 §1.1].
@@ -620,6 +631,9 @@ impl<'p> Interp<'p> {
             pool_top,
             cur: 0,
             drum: vec![0; DEFAULT_DRUM_WORDS],
+            tapes: vec![Tape::default(); 8],
+            retired: vec![Vec::new(); 8],
+            reel_queue: vec![Default::default(); 8],
             conditional: header_conditional(prog)?,
             programs: header_programs(prog),
             postmortem: false,
@@ -762,6 +776,7 @@ impl<'p> Interp<'p> {
                         }
                         "SIN" | "COS" | "TG" | "ASN" | "ACS" | "ATG" | "ARC" | "PWK" | "PWS"
                         | "LN" | "EXP" => Some(Ty::Frac),
+                        "CHR" | "BTM" => Some(Ty::Int),
                         _ => None,
                     });
                 }
@@ -1176,6 +1191,17 @@ impl<'p> Interp<'p> {
                             }
                             _ => {}
                         }
+                    }
+                }
+                Stmt::Sas { .. } if SAS_INSERT_IS_ERROR => {
+                    return Err(unsupported(
+                        line,
+                        "błąd translacji: wstawka SAS nieobsługiwana (wymaga emulatora ZAM-41)",
+                    ));
+                }
+                Stmt::ZapiszTasma { blocks, .. } | Stmt::Pobierz { blocks, .. } => {
+                    for b in blocks {
+                        self.need_block(b, line)?;
                     }
                 }
                 Stmt::Czytaj(items) | Stmt::CzytajOktalnie(items) => {
@@ -1595,6 +1621,7 @@ impl<'p> Interp<'p> {
             "SIN" | "COS" | "TG" | "ASN" | "ACS" | "ATG" | "PWK" | "PWS" | "LN" | "EXP" => Some(1),
             "DIV" | "MOD" | "SGN" | "ARC" => Some(2),
             "MAX" | "MIN" => None,
+            "CHR" | "BTM" => Some(1),
             _ => return Err(unsupported(line, format!("funkcja {key}: nieobsługiwana"))),
         };
         let bad_count = match want {
@@ -1609,6 +1636,17 @@ impl<'p> Interp<'p> {
             ));
         }
         match key.as_str() {
+            // Stan taśmy stacji `n` [G 159, 307].
+            "CHR" | "BTM" => {
+                let Value::Int(n) = args[0] else {
+                    return Err(program_error(
+                        line,
+                        None,
+                        format!("funkcja {key} wymaga argumentu całkowitego"),
+                    ));
+                };
+                self.tape_function(&key, n.to_i32(), line)
+            }
             // Funkcje elementarne: argument całkowity sprowadzany do ułamkowego [04 §4.2, G 298–302].
             "SIN" | "COS" | "TG" | "ASN" | "ACS" | "ATG" | "PWK" | "PWS" | "LN" | "EXP" => {
                 let x = args[0].to_flt();
@@ -2078,6 +2116,30 @@ impl<'p> Interp<'p> {
                         "wewnętrzny błąd: zdanie granicy jednostki w ciele",
                     ));
                 }
+                Stmt::Otworz { .. } => self.exec_otworz(io, &s.node, line)?,
+                Stmt::ZapiszTasma {
+                    station,
+                    first,
+                    blocks,
+                } => self.exec_zapisz_tasma(io, station, first.as_ref(), blocks, line)?,
+                Stmt::Zamknij {
+                    end_of_reel,
+                    station,
+                } => self.exec_zamknij(io, *end_of_reel, station, line)?,
+                Stmt::Znajdz {
+                    station,
+                    name,
+                    section,
+                } => self.exec_znajdz(io, (station, name, section.as_ref()), line)?,
+                Stmt::Posun { station, block } => self.exec_posun(io, station, block, line)?,
+                Stmt::Pobierz {
+                    station,
+                    from,
+                    blocks,
+                } => self.exec_pobierz(io, (station, from.as_ref(), blocks), line)?,
+                Stmt::Zmien(station) => self.exec_zmien(io, station, line)?,
+                // Wstawka pomijana tylko przy `SAS_INSERT_IS_ERROR = false` (sprawdza `check_range`).
+                Stmt::Sas { .. } => {}
                 Stmt::Unsupported { .. } => {
                     return Err(unsupported(
                         line,
@@ -2454,6 +2516,24 @@ fn stmt_exprs(s: &Stmt) -> Vec<&Expr> {
         } => v.extend([start, step, limit]),
         Stmt::Drukuj { params, items } => v.extend(params.iter().chain(items)),
         Stmt::Linia(Some(e)) | Stmt::Spacja(Some(e)) => v.push(e),
+        Stmt::Otworz {
+            station,
+            section,
+            validity,
+            ..
+        } => v.extend(std::iter::once(station).chain(section).chain(validity)),
+        Stmt::ZapiszTasma { station, first, .. } => {
+            v.push(station);
+            if let Some(l) = first {
+                lvalue(l, &mut v);
+            }
+        }
+        Stmt::Zamknij { station, .. } | Stmt::Zmien(station) => v.push(station),
+        Stmt::Znajdz {
+            station, section, ..
+        } => v.extend(std::iter::once(station).chain(section)),
+        Stmt::Posun { station, block } => v.extend([station, block]),
+        Stmt::Pobierz { station, from, .. } => v.extend(std::iter::once(station).chain(from)),
         Stmt::DrukujOktalnie(items) => v.extend(items),
         Stmt::Podstaw { call } | Stmt::Operacyjna { call, .. } => v.push(call),
         Stmt::FuncValue { value, .. } | Stmt::IdzDoRozdzialu(value) => v.push(value),
@@ -2504,6 +2584,9 @@ mod tests_dbl;
 
 #[cfg(test)]
 mod tests_system;
+
+#[cfg(test)]
+mod tests_tape;
 
 #[cfg(test)]
 mod tests_units;

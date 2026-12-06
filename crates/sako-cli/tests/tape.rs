@@ -1,0 +1,43 @@
+//! Test end-to-end opcji `-t S:PLIK` (docs/interpreter.md §4.5, docs/sako/09 §2).
+
+use std::process::Command;
+
+const SAKO: &str = env!("CARGO_BIN_EXE_sako");
+
+#[test]
+fn tape_file_persists_between_runs() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tape-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let tape = dir.join("tasma.bin");
+    let _ = std::fs::remove_file(&tape);
+    let write = dir.join("zapis.sako");
+    std::fs::write(
+        &write,
+        "CALKOWITE : I\nBLOK (2) : A\nA(0)=11\nA(1)=22\nA(2)=33\n\
+         OTWORZ 0 : DANE\nZAPISZ 0, I : A\nZAMKNIJ (Z) 0\nKONIEC\n",
+    )
+    .unwrap();
+    let read = dir.join("odczyt.sako");
+    std::fs::write(
+        &read,
+        "CALKOWITE : S\nBLOK (2) : A\nZNAJDZ A : DANE\nPOBIERZ A : A\nS = A(1)\nDRUKUJ (3) S\nLINIA\nKONIEC\n"
+            .replace("ZNAJDZ A", "ZNAJDZ 0")
+            .replace("POBIERZ A", "POBIERZ 0"),
+    )
+    .unwrap();
+    let spec = format!("A:{}", tape.display());
+    let st = Command::new(SAKO)
+        .args(["-t", &spec])
+        .arg(&write)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    assert!(tape.exists());
+    let o = Command::new(SAKO)
+        .args(["-t", &spec])
+        .arg(&read)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
+    assert_eq!(String::from_utf8(o.stdout).unwrap().trim(), "22");
+}

@@ -133,10 +133,9 @@ fn negative_power_is_soft_error() {
 
 #[test]
 fn unsupported_is_not_program_error() {
-    // taśmy magnetyczne: M6 (bęben od M4b)
-    for src in ["ZNAJDZ 0 : DANE", "OTWORZ : 1,2"] {
-        assert_eq!(err(src).kind, ErrorKind::Unsupported, "{src}");
-    }
+    // wstawki SAS wymagają emulatora ZAM-41 [13 §8]; taśmy i bęben są obsługiwane
+    let src = "JEZYK SAS : A\n  UMM A\nJEZYK SAKO\nSTOP NASTEPNY\nKONIEC";
+    assert_eq!(err(src).kind, ErrorKind::Unsupported, "{src}");
 }
 
 /// Uruchamia program i zwraca interpreter (do odczytu zmiennych).

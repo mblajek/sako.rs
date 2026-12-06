@@ -68,7 +68,7 @@ impl Interp<'_> {
     /// Słowa pozycji listy: zmienna prosta (nazwa bloku bez `*` to element 0 [G 153]),
     /// element bloku albo cały blok. Zmienna bez wartości daje zera („wartość przypadkowa”,
     /// bez sygnalizacji [G 153–154]).
-    fn drum_item_words(
+    pub(super) fn drum_item_words(
         &mut self,
         io: &mut Io<'_>,
         it: &ReadItem,

@@ -225,7 +225,7 @@ Linki: `08#3`, `08#4`. Decyzja: typ wynika z deklaracji w programie wołającym.
 Link: `09#1`. Decyzja: `ZNAJDZ` ustawia głowicę za MEP; `POBIERZ` czyta blok danych nr 1 `[wniosek]`. Rozstrzygnięcie: T7 (rozdz. 09), JL przykłady z taśmą.
 
 **7.2. Skutki błędów `XC`/`XP`/`XZ`/`XT` i `CHR` po końcu taśmy; wieloszpulowy cykl; `MKS` w `POBIERZ`** — P2
-Linki: `09#6`, `09#12`, `09#13`. Decyzja: błąd kończy program; `CHR` ustawiane wg mapy G 389–390.
+Linki: `09#6`, `09#12`, `09#13`. Decyzja: `CHR` ustawiane wg mapy G 389–390; `XC`/`XP`/`XZ` to błędy miękkie (program bada `CHR`, jak w przykładach G), przełącznik `TAPE_ERROR_IS_FATAL`; `XT` kończy program (przyczyna 62).
 
 **7.3. Rozmiar bloku (1024 słowa danych vs 2048), nazwa zbioru (4 vs 18 znaków), numery stacji i czołówka** — P2
 Linki: `09#9–11`. Decyzja: 1024; nazwa 4 znaki (G). Rozstrzygnięcie: KO 118–120 (format MEP) vs G 157–159.
@@ -233,6 +233,18 @@ Linki: `09#9–11`. Decyzja: 1024; nazwa 4 znaki (G). Rozstrzygnięcie: KO 118�
 **7.4. Adresy bębnowe: kontrola zakresu, typy mieszane przy przeliczaniu adresów (Dodatek C)** — P3. Linki: `09#5`, `09#7`, `12#9`.
 
 **7.5. `POSUN`, błędy druku T1/T4 (1553 vs 1552)** — P3. Linki: `09#2–4`, `09#8`; `09#14` (ZAM-2 bez taśm).
+
+**7.6. Pojemność szpuli w słowach** — P3
+Źródła nie podają. Decyzja: 3 300 000 słów danych (ok. 10 mln znaków, KO 32), `DEFAULT_TAPE_WORDS`; przekroczenie daje `CHR = 1`.
+
+**7.7. `POBIERZ` z sumą bloków TM różną od rozmiaru bloku** — P3
+G 171 wymaga zgodności, skutku nie opisuje. Decyzja: własny błąd wykonania.
+
+**7.8. `OTWORZ a,*` na pustej taśmie lub bez MKZ** — P3
+G 162: „poprawność zależy od MKZ”. Decyzja: `CHR = 3`.
+
+**7.9. `POSUN` i `POBIERZ a,n` poza końcem taśmy** — P3
+Oryginał przewinąłby do końca; skutek nieopisany. Decyzja: własny błąd wykonania.
 
 ---
 
@@ -279,6 +291,9 @@ Linki: `13#4`, `13#11`, `13#10`. Decyzja: wstawka wykonywana w kolejności jak z
 Linki: `13#3`, `13#5–7`. Rozstrzygnięcie: obraz G 356.
 
 **10.3. Brak: Część III „Biblioteka” — lista argumentów makrorozkazów numerycznych** — P3 (czytane tylko dla pełnej biblioteki). Link: `13#8`.
+
+**10.4. Wykonanie wstawki SAS bez emulatora ZAM-41** — P2
+Interpreter nie ma kodu maszynowego ani pamięci rozkazów, a treść wstawek w G zależy od układu pamięci. Decyzja: program z wstawką to błąd translacji (kod wyjścia 3), `SAS_INSERT_IS_ERROR = false` pomija wstawki. Rozstrzygnięcie: emulator ZAM-41 (M9).
 
 ---
 

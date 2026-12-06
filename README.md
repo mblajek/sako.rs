@@ -10,14 +10,13 @@ Działa interpreter wiersza poleceń `sako` dla dialektu ZAM-41 (kamienie M1–M
 
 - arytmetyka maszyny bit w bit: liczby całkowite 24-bitowe i ułamkowe 48-bitowe (mantysa 38 bitów), nadmiar i `NIWELUJ NADMIARY`, funkcje elementarne;
 - wszystkie zdania sterujące (`GDY`, `POWTORZ`, `SKOCZ WEDLUG`, `GDY KLUCZ`, `GDY BYL NADMIAR` itd.), deklaracje, bloki, tablice, struktury, przypisanie wielokrotne;
-- podprogramy, funkcje definiowane, formalne i `PODSTAW`, rozdziały (`IDZ DO ROZDZIALU`), bęben (`PISZ NA BEBEN`, `CZYTAJ Z BEBNA`);
+- podprogramy, funkcje definiowane, formalne i `PODSTAW`, rozdziały (`IDZ DO ROZDZIALU`), bęben (`PISZ NA BEBEN`, `CZYTAJ Z BEBNA`), taśmy magnetyczne (`OTWORZ`, `ZAPISZ`, `ZAMKNIJ`, `ZNAJDZ`, `POSUN`, `POBIERZ`, `ZMIEN`, `CHR`, `BTM`);
 - wejście i wyjście: `DRUKUJ` (w tym `OKTALNIE` i `WIERSZ`), `CZYTAJ`, `TEKST`, `LINIA`, `SPACJA`, `STRONA`, formaty wydruku liczone dokładną arytmetyką dziesiętną;
 - komunikaty błędów wykonania (kody z Dodatku H), przyczyna zakończenia programu, `POST MORTEM`, błędy translacji.
 
 Czego jeszcze brak:
 
-- taśmy magnetyczne (`OTWORZ` i pozostałe zdania taśmowe): program kończy się błędem „nieobsługiwane” (kod wyjścia 3);
-- wstawki w asemblerze SAS (`JEZYK SAS`);
+- wykonanie wstawek w asemblerze SAS (`JEZYK SAS`): składnia jest rozpoznawana, ale program kończy się błędem translacji „wstawka SAS nieobsługiwana (wymaga emulatora ZAM-41)” (kod wyjścia 3);
 - tryb ZAM-2 (stały przecinek ze skalą, 18-bitowe całkowite);
 - dwuprecyzja (`DOD…ABD`, `CZD`, `DRD`);
 - zdania czołówki poza `PROBLEM`, `URUCHAMIANIE`, `KLUCZE`, `NIWELUJ NADMIARY` i `POST MORTEM` są rozpoznawane i pomijane; `OPISZ PROGRAM` nie wypisuje opisu.
@@ -36,13 +35,14 @@ docker compose run --rm dev cargo test              # testy
 ## Użycie
 
 ```
-sako [-d PLIK] [-m PLIK] [-b N[:PLIK]] [--postmortem] kod.sako
+sako [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S:PLIK]… [--postmortem] kod.sako
 ```
 
 | Opcja | Znaczenie |
 |---|---|
 | `-d`, `--dane PLIK` | Dane dla `CZYTAJ`. Bez tej opcji dane idą ze standardowego wejścia. Jeśli program ma własne dane (po wierszu `DANE`), czyta tylko je. |
 | `-b`, `--beben N` | Pojemność bębna w słowach (`40k` = 40·1024; domyślnie 40k). Bęben istnieje tylko w pamięci. |
+| `-t`, `--tasma S:PLIK` | Stacja taśmowa S (`A`–`H` lub `0`–`7`) w pliku (opcję można powtarzać): wczytywana na starcie (brak pliku = pusta szpula), zapisywana na końcu. Szpule zdjęte przez `ZMIEN` trafiają do `PLIK.1`, `PLIK.2`… Format: docs/interpreter.md §4.5. |
 | `-b`, `--beben N:PLIK` | Bęben trwały: na starcie wczytany z pliku, na końcu zapisany (słowa 24-bitowe po 3 bajty, big-endian). Brak pliku oznacza bęben pusty. |
 | `--postmortem` | Po zakończeniu wypisuje wartości zmiennych programu głównego (bloki do 15 elementów). |
 | `-m`, `--maszyna PLIK` | Plik konfiguracji maszyny. Bez tej opcji używany jest `sako.ini` z bieżącego katalogu, jeśli istnieje. |
@@ -53,6 +53,7 @@ Wynik programu idzie na standardowe wyjście, komunikaty o błędach na standard
 
 ```ini
 beben = 40k          ; jak -b (opcja wiersza poleceń ma pierwszeństwo)
+tasma_a = tasma.bin  ; jak -t A:tasma.bin (klucze tasma_a … tasma_h)
 postmortem = tak     ; tak, 1 albo true = jak --postmortem
 klucze = 1,5,7       ; włączone klucze pulpitu (numery 0-23) dla GDY KLUCZ
 ```
@@ -73,7 +74,7 @@ sako bundle prog.sako -o prog [-d dane.txt] [-b 40k] [--postmortem]
 | 0 | program zakończony |
 | 1 | błąd programu: składnia, błąd translacji, błąd wykonania, przekroczony limit kroków |
 | 2 | błąd wywołania lub pliku (zła opcja, brak pliku, zły plik `sako.ini`) |
-| 3 | program używa czegoś, czego interpreter jeszcze nie obsługuje (np. taśmy) |
+| 3 | program używa czegoś, czego interpreter nie obsługuje (np. wstawki SAS) |
 
 ### Przykład
 

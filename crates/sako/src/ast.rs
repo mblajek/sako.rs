@@ -286,6 +286,17 @@ pub enum ReadItem {
     Block(Name),
 }
 
+/// Drugi parametr `OTWORZ` [G 160–161, 09 §2.5].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TapeFrom {
+    /// Brak: MEP od początku taśmy.
+    Start,
+    /// `*`: MEP po ostatnim zbiorze.
+    Star,
+    /// Nazwa `x`: nowa metryka w miejsce MEP zbioru `x`.
+    Name(Name),
+}
+
 /// Rodzaj zdania rozpoznanego, ale nieobsługiwanego w M1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UnsupportedKind {
@@ -430,6 +441,49 @@ pub enum Stmt {
     CzytajZBebna {
         addr: Expr,
         items: Vec<ReadItem>,
+    },
+    /// `OTWORZ a [, {* | x}] : y [, s [, w]]` [G 160–162, 09 §2.5].
+    Otworz {
+        station: Expr,
+        from: TapeFrom,
+        name: Name,
+        section: Option<Expr>,
+        validity: Option<Expr>,
+    },
+    /// `ZAPISZ a [, z] : b1,…` (taśma; nie czołówka) [G 163–165, 09 §2.5].
+    ZapiszTasma {
+        station: Expr,
+        first: Option<LValue>,
+        blocks: Vec<Name>,
+    },
+    /// `ZAMKNIJ (S) a` (`end_of_reel`: MKS) albo `ZAMKNIJ (Z) a` (MEK + MKZ) [G 166].
+    Zamknij {
+        end_of_reel: bool,
+        station: Expr,
+    },
+    /// `ZNAJDZ a : y [, s]` [G 167–168].
+    Znajdz {
+        station: Expr,
+        name: Name,
+        section: Option<Expr>,
+    },
+    /// `POSUN a : n` [G 169].
+    Posun {
+        station: Expr,
+        block: Expr,
+    },
+    /// `POBIERZ a [, n] : b1,…` [G 170–171].
+    Pobierz {
+        station: Expr,
+        from: Option<Expr>,
+        blocks: Vec<Name>,
+    },
+    /// `ZMIEN a` [G 172–173].
+    Zmien(Expr),
+    /// Wstawka `JEZYK SAS [:] lista` … `JEZYK SAKO` (wiersze surowe razem z zamykającym) [G 178, 13 §1.1].
+    Sas {
+        names: Vec<Name>,
+        raw: Vec<RawLine>,
     },
     /// `CZYTAJ OKTALNIE : lista` [G 136].
     CzytajOktalnie(Vec<ReadItem>),

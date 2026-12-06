@@ -1,5 +1,5 @@
 //! Wiersz poleceń interpretera SAKO (docs/interpreter.md §4.5):
-//! `sako [-d PLIK] [-m PLIK] [-b N[:PLIK]] [--postmortem] kod.sako`.
+//! `sako [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S:PLIK]… [--postmortem] kod.sako`.
 //!
 //! Wynik programu idzie na stdout, błędy na stderr. Kod wyjścia: 0 = program zakończony,
 //! 1 = błąd programu (składnia, typ, błąd wykonania), 2 = błąd wywołania lub pliku,
@@ -8,7 +8,7 @@
 mod bundle;
 mod ini;
 
-use sako::interp::{ErrorKind, Input, Interp, Output, StringInput};
+use sako::interp::{ErrorKind, Input, Interp, Output, StringInput, Tape};
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
 
@@ -34,12 +34,14 @@ impl Output for StdoutOutput {
     }
 }
 
-const USAGE: &str = "użycie: sako [-d PLIK] [-m PLIK] [-b N[:PLIK]] [--postmortem] kod.sako";
+const USAGE: &str =
+    "użycie: sako [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S:PLIK]… [--postmortem] kod.sako";
 
 struct Args {
     data: Option<String>,
     machine: Option<String>,
     drum: Option<String>,
+    tapes: Vec<String>,
     postmortem: bool,
     program: String,
 }
@@ -87,15 +89,35 @@ fn drum_to_bytes(words: &[u32]) -> Vec<u8> {
         .collect()
 }
 
+/// `S:PLIK`, S = `A`–`H` (TMA–TMH) albo `0`–`7` [docs/interpreter.md §4.5].
+fn parse_tape(spec: &str) -> Result<(usize, String), String> {
+    let bad = || format!("zła taśma „{spec}” (oczekiwano S:PLIK, S = A–H lub 0–7)");
+    let (s, f) = spec.split_once(':').ok_or_else(bad)?;
+    let station = match s.trim().to_uppercase().as_bytes() {
+        [c @ b'A'..=b'H'] => usize::from(c - b'A'),
+        [c @ b'0'..=b'7'] => usize::from(c - b'0'),
+        _ => return Err(bad()),
+    };
+    if f.is_empty() {
+        return Err(bad());
+    }
+    Ok((station, f.to_string()))
+}
+
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let (mut data, mut machine, mut program) = (None, None, None);
-    let (mut drum, mut postmortem) = (None, false);
+    let (mut drum, mut postmortem, mut tapes) = (None, false, Vec::new());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "-d" | "--dane" => data = Some(it.next().ok_or("brak PLIKU po -d")?.clone()),
             "-m" | "--maszyna" => machine = Some(it.next().ok_or("brak PLIKU po -m")?.clone()),
             "-b" | "--beben" => drum = Some(it.next().ok_or("brak N po -b")?.clone()),
+            "-t" | "--tasma" => {
+                let t = it.next().ok_or("brak S:PLIK po -t")?.clone();
+                parse_tape(&t)?;
+                tapes.push(t);
+            }
             "--postmortem" => postmortem = true,
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with('-') && s.len() > 1 => return Err(format!("nieznana opcja {s}")),
@@ -107,6 +129,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         data,
         machine,
         drum,
+        tapes,
         postmortem,
         program: program.ok_or("brak pliku programu")?,
     })
@@ -117,6 +140,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
 struct Settings {
     keys: String,
     drum: Option<String>,
+    /// Stacja → plik taśmy (`-t`, `tasma_a=`…`tasma_h=` w pliku konfiguracji).
+    tapes: Vec<(usize, String)>,
     postmortem: bool,
 }
 
@@ -131,9 +156,16 @@ fn load_settings(machine: Option<&str>) -> Result<Settings, String> {
     let config = ini::Config::parse(&t);
     let keys = config.get("klucze").unwrap_or("").to_string();
     sako::interp::parse_key_list(&keys).map_err(|m| format!("{path}: klucze: {m}"))?;
+    let mut tapes = Vec::new();
+    for (i, c) in ('a'..='h').enumerate() {
+        if let Some(f) = config.get(&format!("tasma_{c}")).filter(|f| !f.is_empty()) {
+            tapes.push((i, f.to_string()));
+        }
+    }
     Ok(Settings {
         keys,
         drum: config.get("beben").map(str::to_string),
+        tapes,
         postmortem: config
             .get("postmortem")
             .is_some_and(|v| matches!(v.to_lowercase().as_str(), "tak" | "1" | "true")),
@@ -175,6 +207,10 @@ fn main() -> ExitCode {
     if args.drum.is_some() {
         settings.drum = args.drum.clone();
     }
+    if let Err(m) = add_tapes(&mut settings, &args.tapes) {
+        eprintln!("sako: {m}");
+        return ExitCode::from(2);
+    }
     settings.postmortem |= args.postmortem;
     let source = match std::fs::read_to_string(&args.program) {
         Ok(t) => t,
@@ -190,6 +226,16 @@ fn main() -> ExitCode {
         None,
         args.data.as_deref(),
     )
+}
+
+/// Dodaje taśmy z opcji `-t`; opcja zastępuje wpis `tasma_x=` tej samej stacji.
+fn add_tapes(settings: &mut Settings, specs: &[String]) -> Result<(), String> {
+    for t in specs {
+        let (st, f) = parse_tape(t)?;
+        settings.tapes.retain(|(s, _)| *s != st);
+        settings.tapes.push((st, f));
+    }
+    Ok(())
 }
 
 const BUNDLE_USAGE: &str =
@@ -278,8 +324,10 @@ fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
     let mut settings = Settings {
         keys: p.keys,
         drum: Some(p.drum).filter(|d| !d.is_empty()),
+        tapes: Vec::new(),
         postmortem: p.postmortem,
     };
+    let mut tape_specs = Vec::new();
     let mut data_file = None;
     let mut it = argv.iter();
     while let Some(a) = it.next() {
@@ -295,14 +343,25 @@ fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
                     settings.drum = Some(v);
                 }
             }
+            "-t" | "--tasma" => {
+                let Some(v) = it.next().cloned() else {
+                    eprintln!("sako: brak wartości po {a}");
+                    return ExitCode::from(2);
+                };
+                tape_specs.push(v);
+            }
             "--postmortem" => settings.postmortem = true,
             _ => {
                 eprintln!(
-                    "sako: nieznany argument {a}; dozwolone: -d PLIK, -b N[:PLIK], --postmortem"
+                    "sako: nieznany argument {a}; dozwolone: -d PLIK, -b N[:PLIK], -t S:PLIK, --postmortem"
                 );
                 return ExitCode::from(2);
             }
         }
+    }
+    if let Err(m) = add_tapes(&mut settings, &tape_specs) {
+        eprintln!("sako: {m}");
+        return ExitCode::from(2);
     }
     execute(
         "program",
@@ -350,6 +409,18 @@ fn execute(
             }
         }
     }
+    for (st, f) in &settings.tapes {
+        // Nieistniejący lub pusty plik = pusta taśma (nowa szpula) [§4.5].
+        let tape = match std::fs::read(f).map(|b| Tape::from_bytes(&b)) {
+            Ok(Ok(t)) => t,
+            Ok(Err(m)) => {
+                eprintln!("sako: {f}: {m}");
+                return ExitCode::from(2);
+            }
+            Err(_) => Tape::default(),
+        };
+        interp.set_tape(*st, tape);
+    }
     interp.set_postmortem(settings.postmortem);
 
     // Czołówka `KLUCZE` ma pierwszeństwo przed plikiem konfiguracji (§4.5).
@@ -393,6 +464,19 @@ fn execute(
             return ExitCode::from(2);
         }
     }
+    // Taśmy: na końcu zapis bieżącej szpuli; zdjęte `ZMIEN` szpule idą do PLIK.1, PLIK.2…
+    for (st, f) in &settings.tapes {
+        let reels = interp.retired_reels(*st).iter().enumerate();
+        let files = reels
+            .map(|(i, t)| (format!("{f}.{}", i + 1), t))
+            .chain([(f.clone(), interp.tape(*st))]);
+        for (path, t) in files {
+            if let Err(e) = std::fs::write(&path, t.to_bytes()) {
+                eprintln!("sako: {path}: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    }
     match res {
         Ok(_) => ExitCode::SUCCESS,
         Err(e) => report(name, &e),
@@ -432,6 +516,17 @@ mod tests {
     }
 
     // docs/interpreter.md §4.5: `k` = 1024, `N:PLIK` = bęben trwały.
+    #[test]
+    fn tape_spec() {
+        assert_eq!(parse_tape("A:t.bin"), Ok((0, "t.bin".to_string())));
+        assert_eq!(parse_tape("h:x"), Ok((7, "x".to_string())));
+        assert_eq!(parse_tape("3:x"), Ok((3, "x".to_string())));
+        assert!(parse_tape("I:x").is_err() && parse_tape("8:x").is_err());
+        assert!(parse_tape("A").is_err() && parse_tape("A:").is_err());
+        let r = parse_args(&a(&["-t", "B:b.bin", "p.sako"])).unwrap();
+        assert_eq!(r.tapes, ["B:b.bin"]);
+    }
+
     #[test]
     fn drum_spec() {
         assert_eq!(

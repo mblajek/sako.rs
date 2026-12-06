@@ -104,6 +104,16 @@ fn syntax<T>(line: u32, col: u32, message: impl Into<String>) -> R<T> {
     })
 }
 
+/// Błąd 57: zła lista parametrów `JEZYK SAS` [G 380].
+fn bad_sas_list(c: &Cur<'_>) -> R<Stmt> {
+    Err(ParseError::Translator {
+        code: 57,
+        line: c.peek().map_or(c.eof.0, |t| t.line),
+        col: c.peek().map_or(c.eof.1, |t| t.col),
+        message: "zła lista parametrów JEZYK SAS".into(),
+    })
+}
+
 /// Czy stała całkowita (same cyfry) mieści się w Int24 (moduł <= 8 388 607).
 fn int_literal_fits(text: &str) -> bool {
     let t = text.trim_start_matches('0');
@@ -1356,6 +1366,130 @@ fn parse_keyword(kw: Keyword, len: usize, rest: &[Token], eof: (u32, u32)) -> R<
             Stmt::IdzDoRozdzialu(c.expr()?)
         }
         Keyword::KoniecRozdzialu => Stmt::KoniecRozdzialu,
+        // Zdania taśm magnetycznych [G 160–173, 09 §2.5].
+        Keyword::Otworz => {
+            let station = c.expr()?;
+            let from = if c.eat(Tok::Comma) {
+                if c.eat(Tok::Star) {
+                    TapeFrom::Star
+                } else {
+                    TapeFrom::Name(c.expect_name("nazwa zbioru x w OTWORZ")?)
+                }
+            } else {
+                TapeFrom::Start
+            };
+            c.expect(Tok::Colon, "„:” w OTWORZ")?;
+            let name = c.expect_name("nazwa nowego zbioru y w OTWORZ")?;
+            let (mut section, mut validity) = (None, None);
+            if c.eat(Tok::Comma) {
+                section = Some(c.expr()?);
+                if c.eat(Tok::Comma) {
+                    validity = Some(c.expr()?);
+                }
+            }
+            Stmt::Otworz {
+                station,
+                from,
+                name,
+                section,
+                validity,
+            }
+        }
+        // Na liście tylko nazwy bloków, bez `*` [G 165].
+        Keyword::Zapisz => {
+            let station = c.expr()?;
+            let first = if c.eat(Tok::Comma) {
+                Some(c.lvalue()?)
+            } else {
+                None
+            };
+            c.expect(Tok::Colon, "„:” w ZAPISZ")?;
+            Stmt::ZapiszTasma {
+                station,
+                first,
+                blocks: c.name_list()?,
+            }
+        }
+        Keyword::Zamknij => {
+            c.expect(Tok::LParen, "„(” w ZAMKNIJ")?;
+            let t = c.expect(Tok::Name, "S lub Z w ZAMKNIJ")?;
+            let end_of_reel = match t.text.as_str() {
+                "S" => true,
+                "Z" => false,
+                _ => return syntax(t.line, t.col, "w ZAMKNIJ oczekiwano (S) lub (Z)"),
+            };
+            c.expect(Tok::RParen, "„)” w ZAMKNIJ")?;
+            Stmt::Zamknij {
+                end_of_reel,
+                station: c.expr()?,
+            }
+        }
+        Keyword::Znajdz => {
+            let station = c.expr()?;
+            c.expect(Tok::Colon, "„:” w ZNAJDZ")?;
+            let name = c.expect_name("nazwa zbioru w ZNAJDZ")?;
+            let section = if c.eat(Tok::Comma) {
+                Some(c.expr()?)
+            } else {
+                None
+            };
+            Stmt::Znajdz {
+                station,
+                name,
+                section,
+            }
+        }
+        Keyword::Posun => {
+            let station = c.expr()?;
+            c.expect(Tok::Colon, "„:” w POSUN")?;
+            Stmt::Posun {
+                station,
+                block: c.expr()?,
+            }
+        }
+        Keyword::Pobierz => {
+            let station = c.expr()?;
+            let from = if c.eat(Tok::Comma) {
+                Some(c.expr()?)
+            } else {
+                None
+            };
+            c.expect(Tok::Colon, "„:” w POBIERZ")?;
+            Stmt::Pobierz {
+                station,
+                from,
+                blocks: c.name_list()?,
+            }
+        }
+        Keyword::Zmien => Stmt::Zmien(c.expr()?),
+        // `JEZYK SAS [:] [b1,…]`: nazwy z opcjonalną `*`; zła lista to błąd 57 [G 178, 380].
+        Keyword::JezykSas => {
+            c.opt_colon();
+            let mut names = Vec::new();
+            while c.peek().is_some() {
+                c.eat(Tok::Star);
+                match c.expect_name("nazwa na liście JEZYK SAS") {
+                    Ok(n) => names.push(n),
+                    Err(_) => return bad_sas_list(&c),
+                }
+                if c.peek().is_some() && !c.eat(Tok::Comma) {
+                    return bad_sas_list(&c);
+                }
+            }
+            Stmt::Sas {
+                names,
+                raw: Vec::new(),
+            }
+        }
+        // `JEZYK SAKO` poza wstawką [G 379, błąd 29].
+        Keyword::JezykSako => {
+            return Err(ParseError::Translator {
+                code: 29,
+                line: c.peek().map_or(eof.0, |t| t.line),
+                col: c.peek().map_or(eof.1, |t| t.col),
+                message: "JEZYK SAKO w programie, który jest w SAKO".into(),
+            })
+        }
         _ => {
             return Ok(Stmt::Unsupported {
                 kind: UnsupportedKind::Keyword(kw),
@@ -1509,7 +1643,7 @@ fn set_raw(stmt: &mut Stmt, raw: Vec<RawLine>) {
     match stmt {
         Stmt::Tekst { lines } | Stmt::TekstWierszy { lines, .. } => *lines = raw,
         Stmt::TablicaOktalna { data, .. } => *data = raw,
-        Stmt::Unsupported { raw: r, .. } => *r = raw,
+        Stmt::Unsupported { raw: r, .. } | Stmt::Sas { raw: r, .. } => *r = raw,
         Stmt::Tablica { data, .. } => *data = raw,
         _ => {}
     }
@@ -2176,10 +2310,6 @@ mod tests {
 
     #[test]
     fn unsupported_forms() {
-        let kind = |s: &str| match stmt(s) {
-            Stmt::Unsupported { kind, .. } => kind,
-            o => panic!("{s}: {o:?}"),
-        };
         assert!(matches!(
             stmt("GDY KLUCZ 7 : 1A, INACZEJ 2"),
             Stmt::GdyKlucz { .. }
@@ -2193,14 +2323,29 @@ mod tests {
             stmt("CZYTAJ Z BEBNA OD J*2 : *B,A"),
             Stmt::CzytajZBebna { .. }
         ));
+        // Taśmy (M6) mają własne zdania [09 §2.5].
+        assert!(matches!(stmt("ZNAJDZ 0 : DANE"), Stmt::Znajdz { .. }));
+        assert!(matches!(
+            stmt("OTWORZ 1, * : DAL, 1, 10"),
+            Stmt::Otworz { .. }
+        ));
+        assert!(matches!(stmt("ZAMKNIJ (Z) TMA"), Stmt::Zamknij { .. }));
+        assert!(matches!(
+            stmt("ZAPISZ 0, I : B,A,D"),
+            Stmt::ZapiszTasma { .. }
+        ));
+        // `ZAPISZ TMA, I : * A` — gwiazdka na liście jest błędem [G 165].
+        assert!(parse_program("ZAPISZ TMA, I : * A").is_err());
         assert_eq!(
-            kind("ZNAJDZ 0 : DANE"),
-            UnsupportedKind::Keyword(Keyword::Znajdz)
+            parse_program("JEZYK SAKO").unwrap_err().translator_code(),
+            Some(29)
         );
-        let Stmt::Unsupported { tokens, .. } = stmt("OTWORZ : 1,2") else {
-            panic!()
-        };
-        assert!(!tokens.is_empty());
+        assert_eq!(
+            parse_program("JEZYK SAS : A,*")
+                .unwrap_err()
+                .translator_code(),
+            Some(57)
+        );
     }
 
     /// Zdania podprogramów i rozdziałów [08 §2–3, §5–6; G 180–215].
