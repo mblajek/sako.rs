@@ -59,6 +59,13 @@ klucze = 1,5,7       ; włączone klucze pulpitu (numery 0-23) dla GDY KLUCZ
 
 Zdanie `KLUCZE` w czołówce programu ma pierwszeństwo przed `klucze=` z pliku.
 
+**Samodzielny plik wykonywalny** (kopia `sako` z dopisanym programem, danymi `-d` i ustawieniami; format w `docs/interpreter.md` §8.3):
+
+```
+sako bundle prog.sako -o prog [-d dane.txt] [-b 40k] [--postmortem]
+./prog < dane.txt
+```
+
 **Kody wyjścia:**
 
 | Kod | Znaczenie |

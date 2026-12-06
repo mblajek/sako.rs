@@ -484,12 +484,22 @@ Zależności w rdzeniu: `num` ← `lexer`/`parser` ← `interp`. Moduł `num` ni
 
 ### 8.3. Samodzielny plik wykonywalny
 
-Dwa warianty:
+**Stan: zrobione (M6, część „plik wykonywalny”).** Wybrany wariant: dołączony ładunek (trailer), jak w QuickJS i `deno compile`. Binarka `sako` zawiera cały interpreter; `sako bundle` kopiuje ją i dopisuje na końcu program z ustawieniami.
 
-- **A. Dołączony tekst (trailer).** Binarka `sako` zawiera cały interpreter. `sako bundle prog.sako [--data d.txt] [--config c.toml] -o prog` kopiuje siebie (`std::env::current_exe`) i dopisuje na końcu: `payload` (UTF-8: program, opcjonalnie dane i Config jako TOML) + `nagłówek[ długość: u64 LE | CRC32 | wersja ]` + sygnatura `"SAKOEXE1"`. Przy starcie plik czyta własne ostatnie 20–32 bajtów; jeśli jest sygnatura, uruchamia program z payloadu (argumenty CLI jako dane/opcje po `--`), inaczej zachowuje się jak zwykłe `sako`. **Plusy:** bez toolchaina Rust u użytkownika, jeden plik, niezależne od platformy (Linux/Windows/macOS-bez-podpisu), także w WASM: „plik wykonywalny” = strona HTML z osadzonym programem. **Minusy:** zmiana pliku po podpisaniu kodu (macOS/Windows Authenticode) łamie podpis — rozwiązanie: podpisywanie po `bundle`; antywirusy mogą marudzić (nieistotne tu).
-- **B. `include_str!` / `build.rs` w czasie budowy.** Program wkompilowany w binarkę (`SAKO_PROGRAM=prog.sako cargo build --release`). **Plusy:** nie ma trailera, można sprawdzić program statycznie w `build.rs`, a nawet przetłumaczyć na `Stmt` w czasie kompilacji (prekompilacja do `static`). **Minusy:** wymaga Rusta (i środowiska budowania) przy każdym programie; nie da się z przeglądarki; wolne.
+```
+sako bundle kod.sako -o prog [-d PLIK] [-m PLIK] [-b N[:PLIK]] [--postmortem]
+```
 
-**[propozycja] Wybór: A** (trailer), tak jak w tym stylu pracuje np. `deno compile` / „self-extracting” binarki; wariant B zostawić jako opcję budowy dla dystrybutorów (`--features embed-from-env`) bez zmian rdzenia. Format trailera wersjonowany (`SAKOEXE1`), tak aby późniejsze kompilowane do SAS programy (M9) mogły mieć inny kontener (`SAKOEXE2`).
+- `-o PLIK` jest wymagane. Opcje `-d` (dane osadzone w pliku), `-m` (konfiguracja; domyślnie `sako.ini` z bieżącego katalogu), `-b` i `--postmortem` jak w §4.5. Program jest sprawdzany parserem już przy tworzeniu. Z konfiguracji i opcji do pliku trafiają `klucze`, `beben` (z `-b` wyżej) i `postmortem`. Plik wynikowy dostaje prawa 0755 na Uniksie.
+- Plik czyta przy starcie swoją stopkę (`current_exe`, odczyt z końca). Jeśli ma znacznik, wykonuje osadzony program; jeśli nie, działa jak zwykłe `sako`. Uszkodzony ładunek (zła suma, długość, wersja) kończy się błędem, kod wyjścia 2.
+- Ładunek jest doklejany do **czystej** binarki: gdy `bundle` uruchomiono z pliku, który ma już ładunek, kopiowana jest tylko część przed nim, więc ładunki się nie dublują.
+- Argumenty pliku z ładunkiem: `-d PLIK` (dane dla `CZYTAJ`, tylko gdy program nie ma `DANE` i nie osadzono danych), `-b N[:PLIK]`, `--postmortem`; inne są błędem. Kolejność źródeł danych: `DANE` w programie, dane osadzone, `-d`, stdin.
+
+Format (little-endian; kod w `crates/sako-cli/src/bundle.rs`): `[binarka][ładunek][stopka 24 B]`.
+Stopka: `długość ładunku u64 | CRC32 ładunku u32 | wersja u32 (=1) | "SAKOEXE1"`.
+Ładunek: `flagi u8` (bit 0 = są dane, bit 1 = POST MORTEM), potem pola `u32 długość + UTF-8`: program, dane (tylko przy bicie 0), klucze (jak `klucze=`), bęben (jak `-b`, pusty = brak). Późniejszy kontener dla programów kompilowanych do SAS (M9) dostanie inny znacznik (`SAKOEXE2`).
+
+Odrzucony wariant B (`include_str!`/`build.rs`, program wkompilowany przy budowie): wymaga Rusta przy każdym programie i nie działa z przeglądarki. Minus wybranego wariantu: zmiana pliku po podpisaniu kodu (macOS/Windows) łamie podpis, więc podpisywać trzeba po `bundle`.
 
 ---
 

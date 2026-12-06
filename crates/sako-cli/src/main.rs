@@ -5,6 +5,7 @@
 //! 1 = błąd programu (składnia, typ, błąd wykonania), 2 = błąd wywołania lub pliku,
 //! 3 = program używa czegoś, czego ten etap interpretera jeszcze nie obsługuje.
 
+mod bundle;
 mod ini;
 
 use sako::interp::{ErrorKind, Input, Interp, Output, StringInput};
@@ -111,8 +112,48 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     })
 }
 
+/// Ustawienia maszyny z `sako.ini` / opcji (§4.5); klucze i bęben jako tekst, rozbierane przy starcie.
+#[derive(Default)]
+struct Settings {
+    keys: String,
+    drum: Option<String>,
+    postmortem: bool,
+}
+
+/// Wczytuje plik konfiguracji: `-m PLIK`, inaczej `sako.ini` z bieżącego katalogu, jeśli jest.
+fn load_settings(machine: Option<&str>) -> Result<Settings, String> {
+    let path = match machine {
+        Some(p) => p.to_string(),
+        None if std::path::Path::new("sako.ini").exists() => "sako.ini".to_string(),
+        None => return Ok(Settings::default()),
+    };
+    let t = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+    let config = ini::Config::parse(&t);
+    let keys = config.get("klucze").unwrap_or("").to_string();
+    sako::interp::parse_key_list(&keys).map_err(|m| format!("{path}: klucze: {m}"))?;
+    Ok(Settings {
+        keys,
+        drum: config.get("beben").map(str::to_string),
+        postmortem: config
+            .get("postmortem")
+            .is_some_and(|v| matches!(v.to_lowercase().as_str(), "tak" | "1" | "true")),
+    })
+}
+
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // Plik z osadzonym programem (§8.3) uruchamia go; inaczej zwykłe `sako`.
+    match bundle::own_payload() {
+        Ok(Some(p)) => return run_bundled(p, &argv),
+        Ok(None) => {}
+        Err(m) => {
+            eprintln!("sako: {m}");
+            return ExitCode::from(2);
+        }
+    }
+    if argv.first().map(String::as_str) == Some("bundle") {
+        return bundle_command(&argv[1..]);
+    }
     let args = match parse_args(&argv) {
         Ok(a) => a,
         Err(m) => {
@@ -123,42 +164,18 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-
-    // Konfiguracja maszyny (§4.5): na razie używamy tylko `klucze=` (rejestr kluczy GDY KLUCZ).
-    let mut config_keys: Vec<u8> = Vec::new();
-    let mut config_drum: Option<String> = None;
-    let mut config_postmortem = false;
-    let config_path = match &args.machine {
-        Some(p) => Some(p.clone()),
-        None => std::path::Path::new("sako.ini")
-            .exists()
-            .then(|| "sako.ini".to_string()),
-    };
-    if let Some(p) = config_path {
-        match std::fs::read_to_string(&p) {
-            Ok(t) => {
-                let config = ini::Config::parse(&t);
-                config_drum = config.get("beben").map(str::to_string);
-                if let Some(v) = config.get("postmortem") {
-                    config_postmortem = matches!(v.to_lowercase().as_str(), "tak" | "1" | "true");
-                }
-                if let Some(k) = config.get("klucze") {
-                    match sako::interp::parse_key_list(k) {
-                        Ok(v) => config_keys = v,
-                        Err(m) => {
-                            eprintln!("sako: {p}: klucze: {m}");
-                            return ExitCode::from(2);
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                eprintln!("sako: {p}: {e}");
-                return ExitCode::from(2);
-            }
+    let mut settings = match load_settings(args.machine.as_deref()) {
+        Ok(s) => s,
+        Err(m) => {
+            eprintln!("sako: {m}");
+            return ExitCode::from(2);
         }
+    };
+    // Bęben: opcja `-b` ma pierwszeństwo przed `beben=` pliku [§4.5].
+    if args.drum.is_some() {
+        settings.drum = args.drum.clone();
     }
-
+    settings.postmortem |= args.postmortem;
     let source = match std::fs::read_to_string(&args.program) {
         Ok(t) => t,
         Err(e) => {
@@ -166,27 +183,162 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let program = match sako::parser::parse_program(&source) {
+    execute(
+        &args.program,
+        &source,
+        &settings,
+        None,
+        args.data.as_deref(),
+    )
+}
+
+const BUNDLE_USAGE: &str =
+    "użycie: sako bundle kod.sako -o PLIK [-d PLIK] [-m PLIK] [-b N[:PLIK]] [--postmortem]";
+
+/// `sako bundle`: kopia czystej binarki + ładunek (§8.3). Gdy sami jesteśmy bundlem, bierzemy
+/// z siebie tylko część przed ładunkiem, więc ładunki się nie dublują.
+fn bundle_command(argv: &[String]) -> ExitCode {
+    match make_bundle(argv) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(m) => {
+            if m.is_empty() {
+                eprintln!("{BUNDLE_USAGE}");
+            } else {
+                eprintln!("sako: bundle: {m}");
+            }
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn make_bundle(argv: &[String]) -> Result<(), String> {
+    let (mut out, mut data, mut machine, mut drum) = (None, None, None, None);
+    let (mut postmortem, mut program) = (false, None);
+    let mut it = argv.iter();
+    while let Some(a) = it.next() {
+        let mut val = |opt: &str| it.next().cloned().ok_or(format!("brak wartości po {opt}"));
+        match a.as_str() {
+            "-o" | "--wyjscie" => out = Some(val("-o")?),
+            "-d" | "--dane" => data = Some(val("-d")?),
+            "-m" | "--maszyna" => machine = Some(val("-m")?),
+            "-b" | "--beben" => drum = Some(val("-b")?),
+            "--postmortem" => postmortem = true,
+            "-h" | "--help" => return Err(String::new()),
+            s if s.starts_with('-') && s.len() > 1 => return Err(format!("nieznana opcja {s}")),
+            _ if program.is_none() => program = Some(a.clone()),
+            _ => return Err("podano więcej niż jeden plik programu".into()),
+        }
+    }
+    let program = program.ok_or("brak pliku programu")?;
+    let out = out.ok_or("brak -o PLIK")?;
+    let read = |p: &str| std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"));
+    let source = read(&program)?;
+    sako::parser::parse_program(&source).map_err(|e| format!("{program}: {e}"))?;
+    let mut settings = load_settings(machine.as_deref())?;
+    if drum.is_some() {
+        settings.drum = drum;
+    }
+    if let Some(d) = &settings.drum {
+        parse_drum(d)?;
+    }
+    let payload = bundle::Payload {
+        program: source,
+        data: data.as_deref().map(read).transpose()?,
+        keys: settings.keys,
+        drum: settings.drum.unwrap_or_default(),
+        postmortem: settings.postmortem || postmortem,
+    };
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut f = std::fs::File::open(&exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+    let clean_len = match bundle::locate(&mut f)? {
+        Some((n, _)) => n,
+        None => {
+            std::io::Seek::seek(&mut f, std::io::SeekFrom::End(0)).map_err(|e| e.to_string())?
+        }
+    };
+    let mut bytes = Vec::new();
+    std::io::Seek::rewind(&mut f).map_err(|e| e.to_string())?;
+    std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, clean_len), &mut bytes)
+        .map_err(|e| e.to_string())?;
+    bytes.extend(bundle::encode_trailer(&payload));
+    let _ = std::fs::remove_file(&out); // nowy i, jeśli trzeba, zapisywalny plik (np. bundle samego siebie)
+    std::fs::write(&out, bytes).map_err(|e| format!("{out}: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("{out}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Uruchomienie osadzonego programu. Argumenty (§8.3): `-d PLIK` (dane, gdy nie osadzono),
+/// `-b N[:PLIK]` (bęben), `--postmortem`.
+fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
+    let mut settings = Settings {
+        keys: p.keys,
+        drum: Some(p.drum).filter(|d| !d.is_empty()),
+        postmortem: p.postmortem,
+    };
+    let mut data_file = None;
+    let mut it = argv.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-d" | "--dane" | "-b" | "--beben" => {
+                let Some(v) = it.next().cloned() else {
+                    eprintln!("sako: brak wartości po {a}");
+                    return ExitCode::from(2);
+                };
+                if a.starts_with("-d") || a == "--dane" {
+                    data_file = Some(v);
+                } else {
+                    settings.drum = Some(v);
+                }
+            }
+            "--postmortem" => settings.postmortem = true,
+            _ => {
+                eprintln!(
+                    "sako: nieznany argument {a}; dozwolone: -d PLIK, -b N[:PLIK], --postmortem"
+                );
+                return ExitCode::from(2);
+            }
+        }
+    }
+    execute(
+        "program",
+        &p.program,
+        &settings,
+        p.data.as_deref(),
+        data_file.as_deref(),
+    )
+}
+
+/// Wspólne wykonanie programu (CLI i plik z osadzonym programem).
+/// Dane: z programu (po `DANE`), potem `embedded_data`, potem plik `data_file`, na końcu stdin (§4.5).
+fn execute(
+    name: &str,
+    source: &str,
+    settings: &Settings,
+    embedded_data: Option<&str>,
+    data_file: Option<&str>,
+) -> ExitCode {
+    let program = match sako::parser::parse_program(source) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("sako: {}: {e}", args.program);
+            eprintln!("sako: {name}: {e}");
             return ExitCode::from(1);
         }
     };
     let mut interp = match Interp::new(&program) {
         Ok(i) => i,
-        Err(e) => return report(&args.program, &e),
+        Err(e) => return report(name, &e),
     };
-
-    // Bęben: opcja `-b` ma pierwszeństwo przed `beben=` pliku [§4.5].
-    let drum_spec = match args.drum.as_deref().or(config_drum.as_deref()) {
-        Some(t) => match parse_drum(t) {
-            Ok(d) => Some(d),
-            Err(m) => {
-                eprintln!("sako: {m}");
-                return ExitCode::from(2);
-            }
-        },
+    let drum_spec = match settings.drum.as_deref().map(parse_drum) {
+        Some(Ok(d)) => Some(d),
+        Some(Err(m)) => {
+            eprintln!("sako: {m}");
+            return ExitCode::from(2);
+        }
         None => None,
     };
     if let Some(d) = &drum_spec {
@@ -198,15 +350,22 @@ fn main() -> ExitCode {
             }
         }
     }
-    interp.set_postmortem(args.postmortem || config_postmortem);
+    interp.set_postmortem(settings.postmortem);
 
     // Czołówka `KLUCZE` ma pierwszeństwo przed plikiem konfiguracji (§4.5).
-    interp.set_default_keys(&config_keys);
+    match sako::interp::parse_key_list(&settings.keys) {
+        Ok(k) => interp.set_default_keys(&k),
+        Err(m) => {
+            eprintln!("sako: klucze: {m}");
+            return ExitCode::from(2);
+        }
+    }
 
-    // Dane: te z programu (po `DANE`), jeśli są; inaczej plik z -d, inaczej stdin (§4.5).
     let mut input: Box<dyn Input> = if let Some(d) = &program.data {
         Box::new(StringInput::new(d))
-    } else if let Some(p) = &args.data {
+    } else if let Some(d) = embedded_data {
+        Box::new(StringInput::new(d))
+    } else if let Some(p) = data_file {
         match std::fs::File::open(p) {
             Ok(f) => Box::new(ReaderInput(std::io::BufReader::new(f))),
             Err(e) => {
@@ -236,7 +395,7 @@ fn main() -> ExitCode {
     }
     match res {
         Ok(_) => ExitCode::SUCCESS,
-        Err(e) => report(&args.program, &e),
+        Err(e) => report(name, &e),
     }
 }
 
