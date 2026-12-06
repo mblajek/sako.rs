@@ -49,6 +49,7 @@ Rozmiary są przybliżone: tokeny ≈ znaki / 3. Cała dokumentacja to około 30
 | wstawki SAS | `13-wstawki-sas.md` (~14k) |
 | emulator ZAM-41 | `docs/zam-41/architektura.md` (~9k), `docs/zam-41/rozkazy.md` (~13k) |
 | projekt interpretera | `docs/interpreter.md` (~16k) |
+| kompilator SAKO → ZAM-41 (M9) | `docs/kompilator.md` (~3k), `docs/interpreter.md` §3.7 |
 | decyzje przy niepewnych regułach | `docs/sako/pytania-otwarte.md` (~8k) |
 | historia, kontekst | `docs/sako/historia.md` (~8k) |
 | porównanie z innymi implementacjami | `docs/implementacje.md` (~11k) |

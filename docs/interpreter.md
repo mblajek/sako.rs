@@ -561,7 +561,7 @@ Zależności w rdzeniu: `num` ← `lexer`/`parser` ← `interp`. Moduł `num` ni
 | **M6** | **Plik wykonywalny z osadzonym programem** (§8.3), taśmy magnetyczne (`OTWORZ`…), wstawki SAS „whitelista” | `sako -z prog prog.sako && ./prog` daje wydruk | **S–M** |
 | M7 | tryb ZAM-2 (`Arith` stałoprzecinkowy ze skalą, W2) | przykłady W2 (brak w korpusie — najpierw przygotować) | **L** |
 | M8 | dwuprecyzja `DOD…ABD`, `CZD/DRD` | G 314–319 | **M** |
-| M9 | kompilator SAKO→SAS + asembler + emulator ZAM-41; interpreter jako oracle | testy różnicowe | **L+** (osobny projekt) |
+| M9 | kompilator SAKO→SAS + asembler + emulator ZAM-41; interpreter jako oracle ([kompilator.md](kompilator.md)) | testy różnicowe | **L+** |
 
 **Stan: M1–M4 zrobione.** Co z zakresu pominięto lub odłożono:
 
