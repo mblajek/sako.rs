@@ -20,6 +20,9 @@ use crate::source::RawLine;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+/// Wartość na stosie wyrażenia. M2: zamieni się w enum z liczbą ułamkową (Float48).
+type Value = Int24;
+
 /// Komunikat dla wszystkiego, co ułamkowe [docs/interpreter.md §8.2: Float48 = M2].
 pub const FRACTION_UNSUPPORTED: &str = "nieobsługiwane w M1 (Float48 = M2)";
 
@@ -230,38 +233,62 @@ impl<'p> Interp<'p> {
     }
 
     /// Typ wyrażenia; `None` = nieznany. `/` i funkcje elementarne dają ułamkowe.
+    /// Pętla po RPN ze stosem typów (bez rekurencji).
     fn type_of(&self, e: &Expr) -> Option<Ty> {
-        match e {
-            Expr::Num(n) => Some(if n.kind == NumKind::Int {
-                Ty::Int
-            } else {
-                Ty::Frac
-            }),
-            Expr::Var(n) | Expr::Index { name: n, .. } | Expr::UserCall { name: n, .. } => {
-                Some(if self.is_int_name(n) {
+        let mut st: Vec<Option<Ty>> = Vec::new();
+        for it in &e.items {
+            match it {
+                Item::Num(n) => st.push(Some(if n.kind == NumKind::Int {
                     Ty::Int
                 } else {
                     Ty::Frac
-                })
-            }
-            Expr::Call { func, args } => match func.key3().to_uppercase().as_str() {
-                "DIV" | "MOD" => Some(Ty::Int),
-                "ABS" => args.first().and_then(|a| self.type_of(a)),
-                "SIN" | "COS" | "TG" | "ASN" | "ACS" | "ATG" | "ARC" | "PWK" | "PWS" | "LN"
-                | "EXP" => Some(Ty::Frac),
-                _ => None,
-            },
-            Expr::Neg(x) | Expr::Pos(x) => self.type_of(x),
-            Expr::Bin { op, lhs, rhs } => {
-                if *op == BinOp::Div {
-                    return Some(Ty::Frac);
+                })),
+                Item::Var(n) => st.push(Some(self.name_ty(n))),
+                Item::Index { name, argc } => {
+                    st.truncate(st.len().saturating_sub(*argc));
+                    st.push(Some(self.name_ty(name)));
                 }
-                match (self.type_of(lhs), self.type_of(rhs)) {
-                    (Some(Ty::Int), Some(Ty::Int)) => Some(Ty::Int),
-                    (Some(Ty::Frac), _) | (_, Some(Ty::Frac)) => Some(Ty::Frac),
-                    _ => None,
+                Item::UserCall { name, args } => {
+                    let n = args.iter().filter(|a| matches!(a, ArgSpec::Expr)).count();
+                    st.truncate(st.len().saturating_sub(n));
+                    st.push(Some(self.name_ty(name)));
+                }
+                Item::Call { func, argc } => {
+                    let at = st.len().saturating_sub(*argc);
+                    let first = st.get(at).copied().flatten();
+                    st.truncate(at);
+                    st.push(match func.key3().to_uppercase().as_str() {
+                        "DIV" | "MOD" => Some(Ty::Int),
+                        "ABS" => first,
+                        "SIN" | "COS" | "TG" | "ASN" | "ACS" | "ATG" | "ARC" | "PWK" | "PWS"
+                        | "LN" | "EXP" => Some(Ty::Frac),
+                        _ => None,
+                    });
+                }
+                Item::Neg { .. } | Item::Pos { .. } => {}
+                Item::Bin { op, .. } => {
+                    let r = st.pop().flatten();
+                    let l = st.pop().flatten();
+                    st.push(if *op == BinOp::Div {
+                        Some(Ty::Frac)
+                    } else {
+                        match (l, r) {
+                            (Some(Ty::Int), Some(Ty::Int)) => Some(Ty::Int),
+                            (Some(Ty::Frac), _) | (_, Some(Ty::Frac)) => Some(Ty::Frac),
+                            _ => None,
+                        }
+                    });
                 }
             }
+        }
+        st.pop().flatten()
+    }
+
+    fn name_ty(&self, n: &Name) -> Ty {
+        if self.is_int_name(n) {
+            Ty::Int
+        } else {
+            Ty::Frac
         }
     }
 
@@ -325,59 +352,75 @@ impl<'p> Interp<'p> {
 
     // ---------------------------------------------------------------- wartości
 
-    fn eval(&mut self, e: &Expr, line: u32) -> Result<Int24, RunError> {
-        match e {
-            Expr::Num(n) => {
-                if n.kind != NumKind::Int {
-                    return Err(frac_unsupported(line));
+    /// Wartość wyrażenia: pętla po RPN ze stosem wartości (bez rekurencji).
+    /// M2: tu pojawi się wartość ułamkowa; stos jest już stosem [`Value`].
+    fn eval(&mut self, e: &Expr, line: u32) -> Result<Value, RunError> {
+        let mut st: Vec<Value> = Vec::with_capacity(8);
+        for it in &e.items {
+            match it {
+                Item::Num(n) => {
+                    if n.kind != NumKind::Int {
+                        return Err(frac_unsupported(line));
+                    }
+                    // Za długi zapis nie mieści się w i64: i tak jest nadmiarem.
+                    let v = n.text.parse::<i64>().unwrap_or(i64::MAX);
+                    st.push(self.overflow.absorb(Int24::from_i64(v)));
                 }
-                // Za długi zapis nie mieści się w i64: i tak jest nadmiarem.
-                let v = n.text.parse::<i64>().unwrap_or(i64::MAX);
-                Ok(self.overflow.absorb(Int24::from_i64(v)))
-            }
-            Expr::Var(n) => {
-                if !self.is_int_name(n) {
-                    return Err(frac_unsupported(line));
+                Item::Var(n) => {
+                    if !self.is_int_name(n) {
+                        return Err(frac_unsupported(line));
+                    }
+                    // Zmienna bez wartości: oryginał daje wartość przypadkową [G 58]; przyjmujemy 0.
+                    st.push(self.vars.get(&key4(n)).copied().unwrap_or(Int24::ZERO));
                 }
-                // Zmienna bez wartości: oryginał daje wartość przypadkową [G 58]; przyjmujemy 0.
-                Ok(self.vars.get(&key4(n)).copied().unwrap_or(Int24::ZERO))
-            }
-            Expr::Index { .. } => Err(unsupported(line, "elementy bloków: nieobsługiwane w M1")),
-            Expr::UserCall { .. } => Err(unsupported(
-                line,
-                "funkcje definiowane: nieobsługiwane w M1",
-            )),
-            Expr::Neg(x) => {
-                let v = self.eval(x, line)?;
-                Ok(self.overflow.absorb(v.neg()))
-            }
-            Expr::Pos(x) => self.eval(x, line),
-            Expr::Call { func, args } => self.eval_call(func, args, line),
-            Expr::Bin { op, lhs, rhs } => {
-                if *op == BinOp::Div {
-                    return Err(frac_unsupported(line));
+                Item::Index { .. } => {
+                    return Err(unsupported(line, "elementy bloków: nieobsługiwane w M1"))
                 }
-                let a = self.eval(lhs, line)?;
-                let b = self.eval(rhs, line)?;
-                Ok(match op {
-                    BinOp::Add => self.overflow.absorb(a.add(b)),
-                    BinOp::Sub => self.overflow.absorb(a.sub(b)),
-                    BinOp::Mul => self.overflow.absorb(a.mul(b)),
-                    BinOp::Pow => match a.pow(b) {
-                        Ok(r) => self.overflow.absorb(r),
-                        // Ujemny wykładnik: błąd UW, wynik = podstawa, liczy dalej [03 §6.1, G 389].
-                        Err(PowError::NegativeExponent) => {
-                            self.soft_errors.push(SoftError { code: "UW", line });
-                            a
-                        }
-                    },
-                    BinOp::Div => unreachable!(),
-                })
+                Item::UserCall { .. } => {
+                    return Err(unsupported(
+                        line,
+                        "funkcje definiowane: nieobsługiwane w M1",
+                    ))
+                }
+                Item::Neg { .. } => {
+                    let v = st.pop().expect("RPN: brak operandu");
+                    st.push(self.overflow.absorb(v.neg()));
+                }
+                Item::Pos { .. } => {}
+                Item::Call { func, argc } => {
+                    let at = st.len() - argc;
+                    let v = self.eval_call(func, &st[at..], line)?;
+                    st.truncate(at);
+                    st.push(v);
+                }
+                Item::Bin { op, .. } => {
+                    if *op == BinOp::Div {
+                        return Err(frac_unsupported(line));
+                    }
+                    let b = st.pop().expect("RPN: brak operandu");
+                    let a = st.pop().expect("RPN: brak operandu");
+                    st.push(match op {
+                        BinOp::Add => self.overflow.absorb(a.add(b)),
+                        BinOp::Sub => self.overflow.absorb(a.sub(b)),
+                        BinOp::Mul => self.overflow.absorb(a.mul(b)),
+                        BinOp::Pow => match a.pow(b) {
+                            Ok(r) => self.overflow.absorb(r),
+                            // Ujemny wykładnik: błąd UW, wynik = podstawa, liczy dalej [03 §6.1, G 389].
+                            Err(PowError::NegativeExponent) => {
+                                self.soft_errors.push(SoftError { code: "UW", line });
+                                a
+                            }
+                        },
+                        BinOp::Div => unreachable!(),
+                    });
+                }
             }
         }
+        Ok(st.pop().expect("RPN: puste wyrażenie"))
     }
 
-    fn eval_call(&mut self, func: &Name, args: &[Expr], line: u32) -> Result<Int24, RunError> {
+    /// Funkcja standardowa na już obliczonych argumentach.
+    fn eval_call(&mut self, func: &Name, args: &[Value], line: u32) -> Result<Value, RunError> {
         let key = func.key3().to_uppercase();
         let want = match key.as_str() {
             "DIV" | "MOD" => 2,
@@ -396,11 +439,11 @@ impl<'p> Interp<'p> {
                 format!("funkcja {key} wymaga {want} argumentów"),
             ));
         }
-        let a = self.eval(&args[0], line)?;
+        let a = args[0];
         if want == 1 {
             return Ok(self.overflow.absorb(a.abs()));
         }
-        let b = self.eval(&args[1], line)?;
+        let b = args[1];
         // Dzielenie przez zero: nadmiar i wartość 0 [G 303].
         Ok(self.overflow.absorb(if key == "DIV" {
             a.div_int(b)
@@ -591,23 +634,12 @@ impl<'p> Interp<'p> {
 /// Nazwy zmiennych, bloków i funkcji definiowanych użyte w zdaniu (do kontroli kolejności deklaracji).
 fn stmt_names(s: &Stmt, out: &mut HashSet<String>) {
     fn expr(e: &Expr, out: &mut HashSet<String>) {
-        match e {
-            Expr::Num(_) => {}
-            Expr::Var(n) => {
-                out.insert(key4(n));
-            }
-            Expr::Index { name, args } => {
-                out.insert(key4(name));
-                args.iter().for_each(|a| expr(a, out));
-            }
-            Expr::Call { args, .. } => args.iter().for_each(|a| expr(a, out)),
-            Expr::UserCall { name, .. } => {
-                out.insert(key4(name));
-            }
-            Expr::Neg(x) | Expr::Pos(x) => expr(x, out),
-            Expr::Bin { lhs, rhs, .. } => {
-                expr(lhs, out);
-                expr(rhs, out);
+        for it in &e.items {
+            match it {
+                Item::Var(n) | Item::Index { name: n, .. } | Item::UserCall { name: n, .. } => {
+                    out.insert(key4(n));
+                }
+                _ => {}
             }
         }
     }

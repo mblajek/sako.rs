@@ -118,6 +118,98 @@ fn name_of(t: &Token) -> Name {
     }
 }
 
+/// Maksymalne zagnieżdżenie nawiasów i wywołań funkcji w jednym wyrażeniu. Przekroczenie to
+/// błąd translacji 20 (błędna składnia, 10 §„błędy translacji”). Wartość własna: źródła
+/// nie podają limitu; stos translatora ZAM-41 był skończony, a program o głębszym
+/// zagnieżdżeniu nie mieści się w 120-znakowych wierszach zdania w żadnym realnym przypadku.
+pub const MAX_NESTING: usize = 256;
+
+fn nesting_error(t: &Token) -> ParseError {
+    ParseError::Translator {
+        code: 20,
+        line: t.line,
+        col: t.col,
+        message: format!("zagnieżdżenie nawiasów głębsze niż {MAX_NESTING}"),
+    }
+}
+
+/// Element stosu operatorów shunting-yard.
+enum Op {
+    Bin {
+        op: BinOp,
+        line: u32,
+        col: u32,
+    },
+    /// Znak jednoargumentowy: ma najniższy priorytet, więc zdejmuje się go dopiero na końcu grupy.
+    Sign {
+        neg: bool,
+        line: u32,
+        col: u32,
+    },
+    /// Znacznik `(`.
+    Paren,
+    /// Znacznik `NAZWA(` z dotychczasowymi argumentami.
+    Call {
+        name: Name,
+        args: Vec<ArgSpec>,
+    },
+}
+
+impl Op {
+    fn into_item(self) -> Item {
+        match self {
+            Op::Bin { op, line, col } => Item::Bin { op, line, col },
+            Op::Sign {
+                neg: true,
+                line,
+                col,
+            } => Item::Neg { line, col },
+            Op::Sign {
+                neg: false,
+                line,
+                col,
+            } => Item::Pos { line, col },
+            Op::Paren | Op::Call { .. } => unreachable!("znacznik grupy nie trafia do RPN"),
+        }
+    }
+}
+
+/// Najbliższy znacznik grupy na stosie operatorów.
+fn innermost_group(ops: &[Op]) -> Option<&Op> {
+    ops.iter()
+        .rev()
+        .find(|o| matches!(o, Op::Paren | Op::Call { .. }))
+}
+
+/// Przenosi działania i znaki do wyniku aż do znacznika grupy (znacznik zostaje).
+fn flush_to_group(ops: &mut Vec<Op>, out: &mut Vec<Item>) {
+    while let Some(op) = ops.pop() {
+        if matches!(op, Op::Paren | Op::Call { .. }) {
+            ops.push(op);
+            return;
+        }
+        out.push(op.into_item());
+    }
+}
+
+/// `NAZWA ( … )`: funkcja standardowa po nazwie, inaczej element bloku (04 §9.1);
+/// argumenty specjalne lub brak argumentów to wywołanie funkcji definiowanej.
+fn call_item(name: Name, args: Vec<ArgSpec>) -> Item {
+    if args.is_empty() || args.iter().any(|a| !matches!(a, ArgSpec::Expr)) {
+        Item::UserCall { name, args }
+    } else if is_standard_function(&name.text) {
+        Item::Call {
+            argc: args.len(),
+            func: name,
+        }
+    } else {
+        Item::Index {
+            argc: args.len(),
+            name,
+        }
+    }
+}
+
 /// Kursor po tokenach zdania.
 struct Cur<'a> {
     toks: &'a [Token],
@@ -189,163 +281,220 @@ impl<'a> Cur<'a> {
 
     // ---- wyrażenia ------------------------------------------------------
 
-    /// `wyr := [±] suma` (04 §9.1).
+    /// `wyr := [±] suma` (04 §9.1) algorytmem shunting-yard; wynik w RPN, bez rekurencji.
+    ///
+    /// Stos operatorów trzyma działania, znaki jednoargumentowe oraz znaczniki otwartych
+    /// grup: `(` i `NAZWA(`. Przecinek na poziomie nawiasu wywołania zamyka kolejny argument
+    /// (zliczanie argumentów, `argc`). Wyrażenie kończy się na pierwszym tokenie, który nie
+    /// pasuje (np. `)` lub `,` poza nawiasem), o czym decyduje wołający.
     fn expr(&mut self) -> R<Expr> {
-        let sign = match self.kind() {
-            Some(Tok::Plus) => Some(false),
-            Some(Tok::Minus) => Some(true),
-            _ => None,
-        };
-        if sign.is_some() {
-            self.pos += 1;
+        let mut out: Vec<Item> = Vec::new();
+        let mut ops: Vec<Op> = Vec::new();
+        // Liczba otwartych grup (nawiasów i wywołań) — limit MAX_NESTING.
+        let mut depth = 0usize;
+        // Czekamy na operand (inaczej na działanie lub zamknięcie).
+        let mut operand = true;
+        // Początek (pod)wyrażenia: tu wolno postawić znak [G 57, 04 §1.3].
+        let mut start = true;
+        // Pierwszy token argumentu wywołania: dopuszczalne `*A`, `F()`, `.` [G 180].
+        let mut arg_start = false;
+        // Ostatni argument był specjalny: dalej tylko `,` lub `)`.
+        let mut special = false;
+        loop {
+            if operand {
+                let Some(t) = self.peek() else {
+                    return self.err("oczekiwano wyrażenia");
+                };
+                let at_arg = std::mem::take(&mut arg_start);
+                if at_arg {
+                    if let Some(Op::Call { args, .. }) = ops.last_mut() {
+                        let spec = match t.tok {
+                            Tok::Star => {
+                                self.pos += 1;
+                                Some(ArgSpec::Block(self.expect_name("nazwa bloku po „*”")?))
+                            }
+                            Tok::Dot => {
+                                self.pos += 1;
+                                Some(ArgSpec::Empty)
+                            }
+                            Tok::Name
+                                if self.kind_at(1) == Some(Tok::LParen)
+                                    && self.kind_at(2) == Some(Tok::RParen) =>
+                            {
+                                let n = name_of(t);
+                                self.pos += 3;
+                                Some(ArgSpec::Func(n))
+                            }
+                            _ => None,
+                        };
+                        if let Some(spec) = spec {
+                            args.push(spec);
+                            special = true;
+                            operand = false;
+                            continue;
+                        }
+                    }
+                }
+                match t.tok {
+                    Tok::Plus | Tok::Minus if start => {
+                        self.pos += 1;
+                        ops.push(Op::Sign {
+                            neg: t.tok == Tok::Minus,
+                            line: t.line,
+                            col: t.col,
+                        });
+                        start = false;
+                    }
+                    Tok::Number(NumKind::Dotted) => {
+                        return syntax(
+                            t.line,
+                            t.col,
+                            format!(
+                                "stała oktalna „{}” w wyrażeniu arytmetycznym [G 47]",
+                                t.text
+                            ),
+                        )
+                    }
+                    // Stała całkowita poza ±8 388 607: błąd translacji 4 [03 §11.1 T3, G 23, 378].
+                    Tok::Number(NumKind::Int) if !int_literal_fits(&t.text) => {
+                        return Err(ParseError::Translator {
+                            code: 4,
+                            line: t.line,
+                            col: t.col,
+                            message: format!("stała całkowita „{}” poza zakresem ±8388607", t.text),
+                        })
+                    }
+                    Tok::Number(kind) => {
+                        self.pos += 1;
+                        out.push(Item::Num(Number {
+                            text: t.text.clone(),
+                            kind,
+                            line: t.line,
+                            col: t.col,
+                        }));
+                        operand = false;
+                    }
+                    Tok::Label => {
+                        return syntax(
+                            t.line,
+                            t.col,
+                            format!("etykieta „{}” zamiast wyrażenia [G 47]", t.text),
+                        )
+                    }
+                    Tok::Name if self.kind_at(1) != Some(Tok::LParen) => {
+                        self.pos += 1;
+                        out.push(Item::Var(name_of(t)));
+                        operand = false;
+                    }
+                    Tok::Name | Tok::LParen => {
+                        if depth >= MAX_NESTING {
+                            return Err(nesting_error(t));
+                        }
+                        depth += 1;
+                        if t.tok == Tok::LParen {
+                            self.pos += 1;
+                            ops.push(Op::Paren);
+                        } else {
+                            self.pos += 2;
+                            if self.eat(Tok::RParen) {
+                                // `F()`: wywołanie bez argumentów.
+                                depth -= 1;
+                                out.push(Item::UserCall {
+                                    name: name_of(t),
+                                    args: Vec::new(),
+                                });
+                                operand = false;
+                                continue;
+                            }
+                            ops.push(Op::Call {
+                                name: name_of(t),
+                                args: Vec::new(),
+                            });
+                            arg_start = true;
+                        }
+                        start = true;
+                    }
+                    _ => return self.err("oczekiwano wyrażenia"),
+                }
+                continue;
+            }
+            // Mamy lewy operand: działanie, przecinek, zamknięcie albo koniec.
+            let Some(t) = self.peek() else { break };
+            let bin = if special {
+                None
+            } else {
+                match t.tok {
+                    Tok::Plus => Some(BinOp::Add),
+                    Tok::Minus => Some(BinOp::Sub),
+                    Tok::Slash => Some(BinOp::Div),
+                    Tok::Mul => Some(BinOp::Mul),
+                    Tok::Star => Some(BinOp::Pow),
+                    _ => None,
+                }
+            };
+            if let Some(op) = bin {
+                self.pos += 1;
+                // Wszystkie działania są lewostronne: zdejmujemy równe i mocniejsze.
+                while let Some(Op::Bin { op: top, line, col }) = ops.last() {
+                    if top.precedence() < op.precedence() {
+                        break;
+                    }
+                    out.push(Item::Bin {
+                        op: *top,
+                        line: *line,
+                        col: *col,
+                    });
+                    ops.pop();
+                }
+                ops.push(Op::Bin {
+                    op,
+                    line: t.line,
+                    col: t.col,
+                });
+                operand = true;
+                start = false;
+                continue;
+            }
+            let in_call = matches!(innermost_group(&ops), Some(Op::Call { .. }));
+            match t.tok {
+                Tok::Comma if in_call => {
+                    self.pos += 1;
+                    flush_to_group(&mut ops, &mut out);
+                    if let Some(Op::Call { args, .. }) = ops.last_mut() {
+                        if !special {
+                            args.push(ArgSpec::Expr);
+                        }
+                    }
+                    special = false;
+                    operand = true;
+                    start = true;
+                    arg_start = true;
+                }
+                Tok::RParen if depth > 0 => {
+                    self.pos += 1;
+                    flush_to_group(&mut ops, &mut out);
+                    depth -= 1;
+                    if let Some(Op::Call { name, mut args }) = ops.pop() {
+                        if !special {
+                            args.push(ArgSpec::Expr);
+                        }
+                        special = false;
+                        out.push(call_item(name, args));
+                    }
+                }
+                _ => break,
+            }
         }
-        let e = self.sum()?;
-        Ok(match sign {
-            None => e,
-            Some(true) => Expr::Neg(Box::new(e)),
-            Some(false) => Expr::Pos(Box::new(e)),
-        })
-    }
-
-    fn level(&mut self, ops: &[(Tok, BinOp)], next: fn(&mut Self) -> R<Expr>) -> R<Expr> {
-        let mut left = next(self)?;
-        while let Some(&(_, op)) = ops.iter().find(|(t, _)| Some(*t) == self.kind()) {
-            self.pos += 1;
-            let right = next(self)?;
-            left = Expr::Bin {
-                op,
-                lhs: Box::new(left),
-                rhs: Box::new(right),
+        if depth > 0 {
+            return match innermost_group(&ops) {
+                Some(Op::Call { .. }) => self.err("oczekiwano „,” lub „)”"),
+                _ => self.err("oczekiwano „)” (brak nawiasu zamykającego)"),
             };
         }
-        Ok(left)
-    }
-
-    // `a+b-c` = `a+(b-c)`: `-` wiąże mocniej niż `+` (ZAM-41, 04 §2.4b).
-    fn sum(&mut self) -> R<Expr> {
-        self.level(&[(Tok::Plus, BinOp::Add)], Self::difference)
-    }
-
-    fn difference(&mut self) -> R<Expr> {
-        self.level(&[(Tok::Minus, BinOp::Sub)], Self::quotient)
-    }
-
-    fn quotient(&mut self) -> R<Expr> {
-        self.level(&[(Tok::Slash, BinOp::Div)], Self::product)
-    }
-
-    fn product(&mut self) -> R<Expr> {
-        self.level(&[(Tok::Mul, BinOp::Mul)], Self::power)
-    }
-
-    // Potęga lewostronna: `A*B*2` = `(A*B)*2` [G 50].
-    fn power(&mut self) -> R<Expr> {
-        self.level(&[(Tok::Star, BinOp::Pow)], Self::primary)
-    }
-
-    fn primary(&mut self) -> R<Expr> {
-        let Some(t) = self.peek() else {
-            return self.err("oczekiwano wyrażenia");
-        };
-        match t.tok {
-            Tok::Number(NumKind::Dotted) => syntax(
-                t.line,
-                t.col,
-                format!(
-                    "stała oktalna „{}” w wyrażeniu arytmetycznym [G 47]",
-                    t.text
-                ),
-            ),
-            // Stała całkowita poza ±8 388 607: błąd translacji 4 [03 §11.1 T3, G 23, 378].
-            Tok::Number(NumKind::Int) if !int_literal_fits(&t.text) => {
-                Err(ParseError::Translator {
-                    code: 4,
-                    line: t.line,
-                    col: t.col,
-                    message: format!("stała całkowita „{}” poza zakresem ±8388607", t.text),
-                })
-            }
-            Tok::Number(kind) => {
-                self.pos += 1;
-                Ok(Expr::Num(Number {
-                    text: t.text.clone(),
-                    kind,
-                    line: t.line,
-                    col: t.col,
-                }))
-            }
-            Tok::Label => syntax(
-                t.line,
-                t.col,
-                format!("etykieta „{}” zamiast wyrażenia [G 47]", t.text),
-            ),
-            Tok::Name => {
-                self.pos += 1;
-                let name = name_of(t);
-                if self.kind() == Some(Tok::LParen) {
-                    self.call_args(name)
-                } else {
-                    Ok(Expr::Var(name))
-                }
-            }
-            Tok::LParen => {
-                self.pos += 1;
-                let e = self.expr()?;
-                self.expect(Tok::RParen, "„)” (brak nawiasu zamykającego)")?;
-                Ok(e)
-            }
-            _ => self.err("oczekiwano wyrażenia"),
+        while let Some(op) = ops.pop() {
+            out.push(op.into_item());
         }
-    }
-
-    /// `NAZWA ( … )`: funkcja standardowa po nazwie, inaczej element bloku (04 §9.1).
-    fn call_args(&mut self, name: Name) -> R<Expr> {
-        self.expect(Tok::LParen, "„(”")?;
-        let mut args: Vec<Arg> = Vec::new();
-        if !self.eat(Tok::RParen) {
-            loop {
-                let arg = match self.kind() {
-                    Some(Tok::Star) => {
-                        self.pos += 1;
-                        Arg::Block(self.expect_name("nazwa bloku po „*”")?)
-                    }
-                    Some(Tok::Dot) => {
-                        self.pos += 1;
-                        Arg::Empty
-                    }
-                    Some(Tok::Name)
-                        if self.kind_at(1) == Some(Tok::LParen)
-                            && self.kind_at(2) == Some(Tok::RParen) =>
-                    {
-                        let n = name_of(self.bump().unwrap());
-                        self.pos += 2;
-                        Arg::Func(n)
-                    }
-                    _ => Arg::Expr(self.expr()?),
-                };
-                args.push(arg);
-                if self.eat(Tok::Comma) {
-                    continue;
-                }
-                self.expect(Tok::RParen, "„,” lub „)”")?;
-                break;
-            }
-        }
-        if args.is_empty() || args.iter().any(|a| !matches!(a, Arg::Expr(_))) {
-            return Ok(Expr::UserCall { name, args });
-        }
-        let args: Vec<Expr> = args
-            .into_iter()
-            .map(|a| match a {
-                Arg::Expr(e) => e,
-                _ => unreachable!(),
-            })
-            .collect();
-        Ok(if is_standard_function(&name.text) {
-            Expr::Call { func: name, args }
-        } else {
-            Expr::Index { name, args }
-        })
+        Ok(Expr { items: out })
     }
 
     /// Lista wyrażeń rozdzielonych przecinkami (co najmniej jedno).
@@ -601,33 +750,28 @@ fn parse_powtorz(rest: &[Token], with_od: bool, eof: (u32, u32)) -> R<Stmt> {
     let var = c.expect_name("zmienna kontrolująca")?;
     c.expect(Tok::Eq, "„=”")?;
     // j: zmienna prosta albo liczba ze znakiem — bez indeksu, bo po niej stoi „(” kroku.
-    let neg = match c.kind() {
-        Some(Tok::Minus) => {
+    let neg = match c.peek() {
+        Some(t) if matches!(t.tok, Tok::Minus | Tok::Plus) => {
             c.pos += 1;
-            Some(true)
-        }
-        Some(Tok::Plus) => {
-            c.pos += 1;
-            Some(false)
+            Some((t.tok == Tok::Minus, t.line, t.col))
         }
         _ => None,
     };
     let start = match c.kind() {
-        Some(Tok::Name) => Expr::Var(name_of(c.bump().unwrap())),
+        Some(Tok::Name) => Expr::single(Item::Var(name_of(c.bump().unwrap()))),
         Some(Tok::Number(k)) if k != NumKind::Dotted => {
             let t = c.bump().unwrap();
-            Expr::Num(Number {
+            Expr::single(Item::Num(Number {
                 text: t.text.clone(),
                 kind: k,
                 line: t.line,
                 col: t.col,
-            })
+            }))
         }
         _ => return c.err("oczekiwano wartości początkowej POWTORZ"),
     };
     let start = match neg {
-        Some(true) => Expr::Neg(Box::new(start)),
-        Some(false) => Expr::Pos(Box::new(start)),
+        Some((neg, line, col)) => start.with_sign(neg, line, col),
         None => start,
     };
     c.expect(Tok::LParen, "„(” kroku POWTORZ")?;
@@ -1084,6 +1228,74 @@ mod tests {
         assert_eq!(ex("B(-1,+2)"), "B[(-1),(+2)]");
     }
 
+    // Wielokrotne argumenty: przecinki na poziomie nawiasu (04 §9.1).
+    #[test]
+    fn multiple_arguments() {
+        assert_eq!(ex("MAX(A,B,C)"), "MAX(A,B,C)");
+        assert_eq!(ex("MAX(A+1,B(I,J),C)◊2"), "(MAX((A+1),B[I,J],C)◊2)");
+        assert_eq!(ex("A(I,J)+A(1,2)"), "(A[I,J]+A[1,2])");
+        assert_eq!(ex("DIV(MAX(1,2),-3)"), "DIV(MAX(1,2),(-3))");
+        let e = parse_expression("MAX(A,B,C)").unwrap();
+        assert!(matches!(e.root(), Some(Item::Call { argc: 3, .. })));
+        assert!(parse_expression("MAX(A,)").is_err());
+        assert!(parse_expression("MAX(,A)").is_err());
+        assert!(parse_expression("(A,B)").is_err());
+        assert!(parse_expression("F(*A+1)").is_err());
+        assert!(parse_expression("F(.,*A,G())").is_ok());
+    }
+
+    // RPN: kolejność elementów i pozycje działań.
+    #[test]
+    fn rpn_shape_and_positions() {
+        let e = parse_expression("A+B-C").unwrap();
+        let k: Vec<String> = e
+            .items
+            .iter()
+            .map(|i| match i {
+                Item::Var(n) => n.text.clone(),
+                Item::Bin { op, line, col } => format!("{}@{line}:{col}", op.symbol()),
+                _ => "?".into(),
+            })
+            .collect();
+        assert_eq!(k, ["A", "B", "C", "-@1:4", "+@1:2"]);
+    }
+
+    // Limit zagnieżdżenia: błąd translacji, bez przepełnienia stosu.
+    #[test]
+    fn nesting_limit() {
+        let ok = format!("{}1{}", "(".repeat(MAX_NESTING), ")".repeat(MAX_NESTING));
+        assert_eq!(ex(&ok).len(), 1);
+        let bad = format!(
+            "{}1{}",
+            "(".repeat(MAX_NESTING + 1),
+            ")".repeat(MAX_NESTING + 1)
+        );
+        assert_eq!(ex_err(&bad).translator_code(), Some(20));
+        let calls = format!(
+            "{}1{}",
+            "A(".repeat(MAX_NESTING + 1),
+            ")".repeat(MAX_NESTING + 1)
+        );
+        assert_eq!(ex_err(&calls).translator_code(), Some(20));
+        // głębokie, ale legalne: Display i Drop iteracyjne
+        let deep = format!("{}1{}", "ABS(".repeat(MAX_NESTING), ")".repeat(MAX_NESTING));
+        let e = parse_expression(&deep).unwrap();
+        assert_eq!(e.to_string().len(), 5 * MAX_NESTING + 1);
+        // długi łańcuch działań
+        let long = vec!["1"; 50_000].join("*");
+        drop(parse_expression(&long).unwrap().to_string());
+    }
+
+    // 04 §8.1: znak tylko na początku (pod)wyrażenia
+    #[test]
+    fn sign_positions() {
+        assert_eq!(ex("SIN(-X-1)"), "SIN((-(X-1)))");
+        assert_eq!(ex("(-A-B)◊2"), "((-(A-B))◊2)");
+        assert_eq!(ex("B(-1,-2)"), "B[(-1),(-2)]");
+        assert!(parse_expression("--3").is_err());
+        assert!(parse_expression("A◊(+-3)").is_err());
+    }
+
     // 04 §1.1, §8.1, §9.1: pierwotne
     #[test]
     fn primaries() {
@@ -1100,26 +1312,30 @@ mod tests {
         assert_eq!(ex("SIN(SIN(X))"), "SIN(SIN(X))");
         // funkcja po kluczu 3 znaków: SINUS = SIN [G 40]
         assert!(matches!(
-            parse_expression("SINUS(1.7)").unwrap(),
-            Expr::Call { .. }
+            parse_expression("SINUS(1.7)").unwrap().root(),
+            Some(Item::Call { .. })
         ));
         assert!(matches!(
-            parse_expression("TG(X)").unwrap(),
-            Expr::Call { .. }
+            parse_expression("TG(X)").unwrap().root(),
+            Some(Item::Call { .. })
         ));
         assert!(matches!(
-            parse_expression("SIA(1)").unwrap(),
-            Expr::Index { .. }
+            parse_expression("SIA(1)").unwrap().root(),
+            Some(Item::Index { argc: 1, .. })
         ));
         // klucze
-        let Expr::Var(n) = parse_expression("ALFABET").unwrap() else {
+        let e = parse_expression("ALFABET").unwrap();
+        let Some(Item::Var(n)) = e.root() else {
             panic!()
         };
         assert_eq!((n.key4(), n.key3()), ("ALFA", "ALF"));
         // `ALF A` = `ALFA`
         assert_eq!(ex("ALF A + 1"), "(ALFA+1)");
         // PI to zwykła zmienna
-        assert!(matches!(parse_expression("PI").unwrap(), Expr::Var(_)));
+        assert!(matches!(
+            parse_expression("PI").unwrap().root(),
+            Some(Item::Var(_))
+        ));
     }
 
     #[test]
@@ -1127,8 +1343,8 @@ mod tests {
         assert_eq!(ex("F(*A, G(), .)"), "F(*A,G(),.)");
         assert_eq!(ex("F()"), "F()");
         assert!(matches!(
-            parse_expression("F(*A)").unwrap(),
-            Expr::UserCall { .. }
+            parse_expression("F(*A)").unwrap().root(),
+            Some(Item::UserCall { .. })
         ));
     }
 

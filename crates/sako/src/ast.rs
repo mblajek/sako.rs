@@ -1,6 +1,6 @@
 //! Drzewo składniowe SAKO (docs/interpreter.md §2.4; 04 §9.1; 11 §3.5).
 //!
-//! Wyrażenia są drzewami [`Expr`]; program to płaska lista zdań [`Labeled<Stmt>`]
+//! Wyrażenia są płaskimi listami RPN [`Expr`]; program to płaska lista zdań [`Labeled<Stmt>`]
 //! (rozdziały i podprogramy na razie jako [`Stmt::Unsupported`]).
 //! Zdania rozpoznane, lecz nieobsługiwane w M1, trafiają do [`Stmt::Unsupported`],
 //! żeby dało się liczyć pokrycie.
@@ -80,6 +80,17 @@ pub enum BinOp {
 }
 
 impl BinOp {
+    /// Priorytet (większy wiąże mocniej); wszystkie działania są lewostronne [G 48–57].
+    pub fn precedence(self) -> u8 {
+        match self {
+            BinOp::Add => 1,
+            BinOp::Sub => 2,
+            BinOp::Div => 3,
+            BinOp::Mul => 4,
+            BinOp::Pow => 5,
+        }
+    }
+
     pub fn symbol(self) -> char {
         match self {
             BinOp::Add => '+',
@@ -91,95 +102,133 @@ impl BinOp {
     }
 }
 
-/// Argument wywołania podprogramu/funkcji definiowanej (11 §3.3: `arg`).
+/// Rodzaj argumentu wywołania funkcji definiowanej (11 §3.3: `arg`).
+/// Argument zwykły to wartość wyrażenia zdjęta ze stosu; pozostałe nie mają wartości.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Arg {
-    Expr(Expr),
-    /// `*A` — blok przez nazwę.
+pub enum ArgSpec {
+    /// Wyrażenie: jedna wartość na stosie RPN.
+    Expr,
+    /// `*A`: blok przez nazwę.
     Block(Name),
-    /// `F()` — funkcja przez nazwę.
+    /// `F()`: funkcja przez nazwę.
     Func(Name),
-    /// `.` — pusty argument [G 180].
+    /// `.`: pusty argument [G 180].
     Empty,
 }
 
-/// Wyrażenie arytmetyczne.
+/// Element odwrotnej notacji polskiej (RPN). Operandy odkładają wartość na stos,
+/// operatory zdejmują argumenty (docs/interpreter.md §2.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Expr {
+pub enum Item {
     Num(Number),
     /// Zmienna prosta (lub zerowy element bloku, 04 §3).
     Var(Name),
-    /// `NAZWA(i1, …)` niebędące funkcją standardową: element bloku — albo wywołanie
-    /// funkcji definiowanej, co rozstrzyga dopiero analiza (docs/interpreter.md §2.2).
+    /// `NAZWA(i1, …)` niebędące funkcją standardową: element bloku (albo wywołanie funkcji
+    /// definiowanej, co rozstrzyga dopiero analiza). Zdejmuje `argc` indeksów.
     Index {
         name: Name,
-        args: Vec<Expr>,
+        argc: usize,
     },
-    /// Funkcja standardowa po nazwie (klucz 3 znaków, [`is_standard_function`]).
+    /// Funkcja standardowa po nazwie (klucz 3 znaków, [`is_standard_function`]); zdejmuje `argc`.
     Call {
         func: Name,
-        args: Vec<Expr>,
+        argc: usize,
     },
-    /// Wywołanie funkcji definiowanej z argumentami specjalnymi (`*A`, `F()`, `.`) lub bez argumentów.
+    /// Wywołanie funkcji definiowanej z argumentami specjalnymi (`*A`, `F()`, `.`) lub bez
+    /// argumentów. Zdejmuje tyle wartości, ile jest [`ArgSpec::Expr`] na liście.
     UserCall {
         name: Name,
-        args: Vec<Arg>,
+        args: Vec<ArgSpec>,
     },
-    /// Znak jednoargumentowy obejmujący całe wyrażenie (ZAM-41, 04 §2.4a).
-    Neg(Box<Expr>),
-    Pos(Box<Expr>),
+    /// Znak jednoargumentowy obejmujący całe wyrażenie (ZAM-41, 04 §2.4a); pozycja znaku.
+    Neg {
+        line: u32,
+        col: u32,
+    },
+    Pos {
+        line: u32,
+        col: u32,
+    },
+    /// Działanie dwuargumentowe; pozycja znaku działania.
     Bin {
         op: BinOp,
-        lhs: Box<Expr>,
-        rhs: Box<Expr>,
+        line: u32,
+        col: u32,
     },
 }
 
-/// Pełne nawiasowanie, np. `((G◊H)/F)` — do testów i diagnostyki.
-impl fmt::Display for Expr {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fn list<T: fmt::Display>(f: &mut fmt::Formatter<'_>, v: &[T]) -> fmt::Result {
-            for (i, a) in v.iter().enumerate() {
-                if i > 0 {
-                    f.write_str(",")?;
-                }
-                write!(f, "{a}")?;
-            }
-            Ok(())
-        }
-        match self {
-            Expr::Num(n) => f.write_str(&n.text),
-            Expr::Var(n) => write!(f, "{n}"),
-            Expr::Index { name, args } => {
-                write!(f, "{name}[")?;
-                list(f, args)?;
-                f.write_str("]")
-            }
-            Expr::Call { func, args } => {
-                write!(f, "{func}(")?;
-                list(f, args)?;
-                f.write_str(")")
-            }
-            Expr::UserCall { name, args } => {
-                write!(f, "{name}(")?;
-                list(f, args)?;
-                f.write_str(")")
-            }
-            Expr::Neg(e) => write!(f, "(-{e})"),
-            Expr::Pos(e) => write!(f, "(+{e})"),
-            Expr::Bin { op, lhs, rhs } => write!(f, "({lhs}{}{rhs})", op.symbol()),
-        }
+/// Wyrażenie arytmetyczne: płaska lista [`Item`] w RPN (wynik shunting-yard, parser.rs).
+/// Nie ma tu rekurencji zależnej od głębokości zagnieżdżenia (ani w `Drop`, ani w `Display`).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Expr {
+    pub items: Vec<Item>,
+}
+
+impl Expr {
+    /// Ostatni element RPN, czyli korzeń drzewa wyrażenia.
+    pub fn root(&self) -> Option<&Item> {
+        self.items.last()
+    }
+
+    /// Wyrażenie z jednego operandu (np. `start` w `POWTORZ`).
+    pub fn single(item: Item) -> Self {
+        Expr { items: vec![item] }
+    }
+
+    /// Dopisuje znak jednoargumentowy na końcu (obejmuje całe wyrażenie).
+    pub fn with_sign(mut self, neg: bool, line: u32, col: u32) -> Self {
+        self.items.push(if neg {
+            Item::Neg { line, col }
+        } else {
+            Item::Pos { line, col }
+        });
+        self
     }
 }
 
-impl fmt::Display for Arg {
+/// Pełne nawiasowanie, np. `((G◊H)/F)` — do testów i diagnostyki. Iteracyjnie, stosem napisów.
+impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Arg::Expr(e) => write!(f, "{e}"),
-            Arg::Block(n) => write!(f, "*{n}"),
-            Arg::Func(n) => write!(f, "{n}()"),
-            Arg::Empty => f.write_str("."),
+        fn take(st: &mut Vec<String>, n: usize) -> Vec<String> {
+            let at = st.len().saturating_sub(n);
+            st.split_off(at)
         }
+        let mut st: Vec<String> = Vec::new();
+        for it in &self.items {
+            let s = match it {
+                Item::Num(n) => n.text.clone(),
+                Item::Var(n) => n.text.clone(),
+                Item::Index { name, argc } => {
+                    format!("{}[{}]", name, take(&mut st, *argc).join(","))
+                }
+                Item::Call { func, argc } => {
+                    format!("{}({})", func, take(&mut st, *argc).join(","))
+                }
+                Item::UserCall { name, args } => {
+                    let n = args.iter().filter(|a| matches!(a, ArgSpec::Expr)).count();
+                    let mut vals = take(&mut st, n).into_iter();
+                    let parts: Vec<String> = args
+                        .iter()
+                        .map(|a| match a {
+                            ArgSpec::Expr => vals.next().unwrap_or_default(),
+                            ArgSpec::Block(n) => format!("*{n}"),
+                            ArgSpec::Func(n) => format!("{n}()"),
+                            ArgSpec::Empty => ".".to_string(),
+                        })
+                        .collect();
+                    format!("{name}({})", parts.join(","))
+                }
+                Item::Neg { .. } => format!("(-{})", st.pop().unwrap_or_default()),
+                Item::Pos { .. } => format!("(+{})", st.pop().unwrap_or_default()),
+                Item::Bin { op, .. } => {
+                    let r = st.pop().unwrap_or_default();
+                    let l = st.pop().unwrap_or_default();
+                    format!("({l}{}{r})", op.symbol())
+                }
+            };
+            st.push(s);
+        }
+        f.write_str(&st.pop().unwrap_or_default())
     }
 }
 
