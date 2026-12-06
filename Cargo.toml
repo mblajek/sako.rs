@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/sako", "crates/sako-cli"]
+members = ["crates/sako", "crates/sako-cli", "crates/sako-testfile"]
 
 [workspace.package]
 version = "0.1.0"

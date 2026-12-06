@@ -9,7 +9,7 @@
 3. **Cytowanie.** `[G 61]` to źródło G, strona **PDF** 61 skanu. Identyfikatory źródeł są w `docs/sako/zrodla.md`. Każda reguła w dokumentacji ma odsyłacz i poziom pewności: `[pewne]`, `[jedno źródło]`, `[wniosek]` albo `[sprzeczność]`.
 4. **Dialekty.** Główny jest ZAM-41 (źródła G, JL, SB, KO). ZAM-2/XYZ (W2, C1) to drugi tryb. Mińsk-22 pomijamy.
 5. **Transkrypcji książek nie dodajemy do repozytorium** (prawa autorskie). Krótkie cytaty i fragmenty kodu są w porządku.
-6. **Commit i push tylko na wyraźną prośbę właściciela repozytorium.**
+6. **Push (publikacja) tylko na wyraźną prośbę właściciela repozytorium.** Commity spójnych porcji pracy są w porządku, jeśli przechodzą fmt, clippy i testy.
 
 ## Budowanie i testy
 

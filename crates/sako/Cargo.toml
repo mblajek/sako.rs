@@ -7,3 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+
+[dev-dependencies]
+# Tylko w testach: wczytanie plików tests/from-books (test dymny leksera).
+sako-testfile = { path = "../sako-testfile" }

@@ -186,7 +186,7 @@ Oryginalna biblioteka SAKO (Część III „Biblioteka”, nieznana, PO „Czego
 ### 3.6. Rozdziały i bęben [08 §6; 09]
 
 - **Rozdział** = osobna jednostka kodu + dane inicjalne (`TABLICA`), współdzielone pamięć bloków. `IDZ DO ROZDZIALU e` ładuje kod rozdziału; **nie zeruje** i **nie dotyka** pamięci danych, w której leżą bloki (przydział tym samym algorytmem od tego samego adresu, [G 216; 08 §11 pkt 10]). Po powrocie do wcześniej wykonywanego rozdziału: regeneracja `TABLICA` i brak wartości formalnych (G 215). Tablica `Vec<Chapter>`, `chapter_no ≤ 32000`.
-- **Bęben:** `Vec<u32>` słów krótkich, indeksowany od 0; ułamkowa = 2 słowa, blok = rozmiar w słowach [09 hints pkt 1]. Pojemność parametr (domyślnie 40 000, wg `BEB = 42384` w JL) [09 hints pkt 3]. Adres poza pojemnością → błąd własny (oryginał milczy). Trwa między rozdziałami; w obrębie jednego uruchomienia w pamięci, opcjonalnie plik (`--drum plik.bin`) [09 hints pkt 4].
+- **Bęben:** `Vec<u32>` słów krótkich, indeksowany od 0; ułamkowa = 2 słowa, blok = rozmiar w słowach [09 hints pkt 1]. Pojemność parametr (domyślnie 40 000, wg `BEB = 42384` w JL) [09 hints pkt 3]. Adres poza pojemnością → błąd własny (oryginał milczy). Trwa między rozdziałami; w obrębie jednego uruchomienia w pamięci, opcjonalnie plik (`-b N:plik`, §4.5) [09 hints pkt 4].
 - **Taśmy magnetyczne** [09 hints pkt 5–10]: każda stacja 0–7 = abstrakcja `trait Tape { fn open(...); fn read_block(); fn write_block(); fn rewind(); fn find(name4,section); fn chr(&self)->u8; fn btm(&self)->u32 }`; implementacje: **plik** (CLI), **bufor w pamięci/IndexedDB-like** (WASM). Format rekordów logicznych: `MEP{nazwa[4], sekcja, ważność}`, `DANE{≤1024 słów}`, `MEK`, `MKS`, `MKZ`. Rozmiar bloku 1024 (PO 7.3). Wartości `CHR`/`BTM` wg G 389–390. M6+ (poza rdzeniem).
 
 ---
@@ -208,7 +208,7 @@ Oryginalna biblioteka SAKO (Część III „Biblioteka”, nieznana, PO „Czego
 
 ### 4.3. Źródło programu a dane
 
-Program i dane na jednym wejściu (jak taśma ZAM-41: czołówka, program, dane po `DANE`/pustych wierszach, [testy w tests/from-books/programy/](../tests/from-books/programy/)) albo osobno: `sako prog.sako --input dane.txt` (dane z osobnego pliku). W trybie jednoplikowym separator: wiersz zaczynający się od `DANE` (jak JL).
+Program i dane na jednym wejściu (jak taśma ZAM-41: czołówka, program, dane po `DANE`/pustych wierszach, [testy w tests/from-books/programy/](../tests/from-books/programy/)) albo osobno: `sako -d dane.txt prog.sako` (dane z osobnego pliku, §4.5). W trybie jednoplikowym separator: wiersz zaczynający się od `DANE` (jak JL).
 
 ### 4.4. Strumienie w CLI i w WASM
 
@@ -226,12 +226,42 @@ trait Host   { fn out(&mut self, dev: u8) -> &mut dyn Output; fn inp(&mut self, 
 | Wyjście | `stdout` (lub `--out plik`), buforowane | bufor w pamięci WASM, przekazywany do JS co N kroków/na `flush` |
 | Wejście | `stdin`/plik danych | bufor przekazany z JS; `next_line` zwraca `None` = brak danych (błąd 62, bez blokowania) |
 | Pętla | blokująca | `run(max_steps)` zwraca `Yield`; JS wznawia (nie zawiesza karty), opcja `Worker` |
-| Czas/klucze | `Instant`, `--keys 0b…` | JS |
+| Czas/klucze | `Instant`, `klucze=` w pliku konfiguracji (§4.5) | JS |
 | Taśmy/bęben | pliki | pamięć + eksport/import blobów |
 
 WASM: `wasm-bindgen`, API `new Interp(source, opts)`, `step(n)`, `take_output()`, `feed_input(str)`, `snapshot()` (pamięć dla widoku zmiennych). **[propozycja]** brak wątków; brak `std::time` w rdzeniu.
 
 ---
+
+### 4.5. Wiersz poleceń (propozycja)
+
+```
+sako [opcje] kod.sako
+sako -b 2k:beben.bin -d arkusz.txt kod.sako
+sako -m zam.ini kod.sako
+```
+
+| Opcja | Znaczenie |
+|---|---|
+| `-d`, `--dane PLIK` | Arkusz danych dla `CZYTAJ`. Domyślnie stdin. Program, który ma dane w swoim pliku (po wierszu `DANE`, §4.3), czyta tylko je i nie przyjmuje danych z zewnątrz. |
+| `-b`, `--beben N` | Bęben o pojemności N słów, tylko w pamięci. Znika po zakończeniu programu. Domyślnie 40k. |
+| `-b`, `--beben N:PLIK` | Bęben trwały, który przechowuje dane między uruchomieniami. Na starcie wczytuje zawartość pliku, na końcu ją zapisuje. Plik krótszy niż N jest dopełniany zerami. Z dłuższego widać tylko pierwsze N słów, a reszta pliku zostaje nietknięta. |
+| `-t`, `--tasma S:PLIK` | Stacja taśmowa S (`A`–`H`, czyli TMA–TMH) podłączona do pliku taśmy (§3.6, później). |
+| `-m`, `--maszyna PLIK` | Plik konfiguracji maszyny (INI). Domyślnie `sako.ini` w bieżącym katalogu, jeśli istnieje. |
+
+Plik konfiguracji opisuje „maszynę i pulpit operatora”, czyli to, co w oryginale ustawiał system albo operator:
+
+```ini
+beben = 40k            ; albo 40k:beben.bin
+klucze = 1,5,7         ; klucze pulpitu dla GDY KLUCZ
+niweluj = nie          ; domyślne NIWELUJ NADMIARY
+```
+
+- **Pierwszeństwo:** zdania czołówki programu (`KLUCZE`, `NIWELUJ NADMIARY`, `BEBEN`) mają pierwszeństwo przed plikiem konfiguracji, bo to deklaracja samego programu. Opcje wiersza poleceń (`-b`, `-d`) mają pierwszeństwo przed plikiem.
+- **Dialekt:** zawsze ZAM-41. Przełącznik dialektu (§6) istnieje wewnętrznie, ale nie jest wystawiony w CLI.
+- **Liczby słów:** przyrostek `k` znaczy 1024, tak jak w źródłach (20k = 20480 słów).
+- **Format pliku bębna:** słowa 24-bitowe po 3 bajty, big-endian; słowo o adresie n zajmuje bajty 3n…3n+2.
+- **Taśma** to plik z ciągiem bloków (długość i słowa) oraz rekordami MEP/MEK/MKS/MKZ. Czasu przewijania nie symulujemy.
 
 ## 5. Czołówka i diagnostyka [10]
 
@@ -241,8 +271,8 @@ WASM: `wasm-bindgen`, API `new Interp(source, opts)`, `step(n)`, `take_output()`
 |---|---|---|
 | `PROBLEM`, `PROGRAM`, `SAKO`, `TYTUL`, `NAZWA`, `PROBLEM : SAKO, PROGRAM, ZAKO` | rozpoznać i **zignorować** (środowisko zewnętrzne); `TYTUL` opcjonalnie do nagłówka | poprawny nagłówek JL: [testy w tests/from-books/programy/](../tests/from-books/programy/) |
 | Wejścia/wyjścia `0 = PCTP (CTP1, DM2C)`, `wy:0 = pdw(…)` | rozpoznać; mapować `0–15` na strumienie `Host` | domyślnie `0 = stdin/stdout` [G 232] |
-| `NIWELUJ NADMIARY : TAK/NIE` | **obsługa pełna** — przełącznik zachowania Float48 (§3.2); domyślnie NIE [10 §6 pkt 2] | CLI `--niweluj` nadpisuje |
-| `KLUCZE : n,m,…` | **obsługa pełna** — 24-bitowy rejestr kluczy (`GDY KLUCZ`) | CLI `--keys 4,7` nadpisuje; PO 3.6 (numeracja bitów) |
+| `NIWELUJ NADMIARY : TAK/NIE` | **obsługa pełna** — przełącznik zachowania Float48 (§3.2); domyślnie NIE [10 §6 pkt 2] | domyślna wartość z pliku konfiguracji (`niweluj=`, §4.5), czołówka ma pierwszeństwo |
+| `KLUCZE : n,m,…` | **obsługa pełna** — 24-bitowy rejestr kluczy (`GDY KLUCZ`) | domyślnie z pliku konfiguracji (`klucze=`, §4.5), czołówka ma pierwszeństwo; PO 3.6 (numeracja bitów) |
 | `LIKWIDUJ STOP` | pominąć (w CLI nie ma operatora) | |
 | `POST MORTEM`, `CHOWAJ SLOWNIKI` | jeden tryb diagnostyczny (§5.2) | |
 | `OPISZ PROGRAM` | opcjonalnie: wypisać opis rozdziału (JL 4, 6, 8) | M5+ |
