@@ -89,10 +89,10 @@ impl Interp<'_> {
         };
         Ok(match it {
             ReadItem::Var(LValue::Var(name)) => {
-                if self.ctx.blocks.contains_key(key4(name)) {
+                if self.ctx.blocks.contains_key(&key4(name)) {
                     words_of(self.read_elem(name, &[], line)?)
                 } else {
-                    match self.ctx.vars.get(key4(name)) {
+                    match self.ctx.vars.get(&key4(name)) {
                         Some(v) => words_of(*v),
                         None if self.is_int_name(name) => vec![0],
                         None => {
@@ -107,7 +107,7 @@ impl Interp<'_> {
                 words_of(self.read_elem(name, &idx, line)?)
             }
             ReadItem::Block(name) => {
-                let key = key4s(name);
+                let key = key4(name);
                 let b = &self.ctx.blocks[&key];
                 let size: usize = self.dims_of(&key).iter().product();
                 let (base, n) = (b.base, size * if b.int { 1 } else { 2 });
@@ -169,15 +169,15 @@ impl Interp<'_> {
                     } else {
                         Value::Flt(Flt48::from_words(w1, w2))
                     };
-                    if self.ctx.blocks.contains_key(key4(name)) {
+                    if self.ctx.blocks.contains_key(&key4(name)) {
                         self.write_elem(name, &idx, v, line)?;
                     } else {
-                        self.ctx.vars.insert(key4s(name), v);
+                        self.ctx.vars.insert(key4(name), v);
                     }
                     a += n as i64;
                 }
                 ReadItem::Block(name) => {
-                    let key = key4s(name);
+                    let key = key4(name);
                     let b = &self.ctx.blocks[&key];
                     let size: usize = self.dims_of(&key).iter().product();
                     let (base, n) = (b.base, size * if b.int { 1 } else { 2 });

@@ -37,7 +37,7 @@ const ADDR_LIMIT: usize = 1 << 15;
 /// Miejsce zmiennej prostej wstawki w pamięci maszyny.
 #[derive(Clone)]
 pub(super) struct Slot {
-    key: String,
+    key: NameKey,
     addr: usize,
     int: bool,
 }
@@ -116,7 +116,7 @@ pub(super) enum SasEnd {
 
 /// Miejsce zmiennej prostej w ramce: stan z wejścia pozwala rozpoznać zmianę.
 struct FrameCell {
-    key: String,
+    key: NameKey,
     addr: usize,
     int: bool,
     entry: [u32; 2],
@@ -149,7 +149,8 @@ pub(super) fn plan(
         let Stmt::Sas { names, raw } = &s.node else {
             continue;
         };
-        let own: std::collections::HashSet<String> = names.iter().map(key4s).collect();
+        // Granica z `sas::parse`: zbiór kluczy jako napisy.
+        let own: std::collections::HashSet<String> = names.iter().map(|n| key4(n).text()).collect();
         cumulative.extend(own.iter().cloned());
         let list = if SAS_LIST_CUMULATIVE {
             &cumulative
@@ -180,30 +181,31 @@ pub(super) fn plan(
         });
     }
     // Miejsca zmiennych prostych: klucz (rozdział, jednostka, nazwa) [§3.7].
-    let mut slots: HashMap<(usize, usize, String), usize> = HashMap::default();
+    let mut slots: HashMap<(usize, usize, NameKey), usize> = HashMap::default();
     let mut next = code_end;
     for p in &mut items {
         let u = &spans[p.ch].units[p.unit];
-        let formal: Vec<String> = u
+        let formal: Vec<NameKey> = u
             .args
             .iter()
             .chain(&u.results)
-            .map(|f| key4s(&f.name))
+            .map(|f| key4(&f.name))
             .collect();
         let blocks = plans[p.ch].block_keys(p.unit);
         let st = &statics[p.ch][p.unit];
         for n in p.insert.var_names() {
-            if let Some(i) = formal.iter().position(|f| *f == n) {
+            let key = NameKey::from_text(&n);
+            if let Some(i) = formal.iter().position(|f| *f == key) {
                 // Ramka jest przydzielana niżej; tu tylko numer pary.
                 p.vars.push((n, VarRes::Formal(i), false));
                 continue;
             }
-            if blocks.contains(n.as_str()) {
+            if blocks.contains(&key) {
                 p.vars.push((n, VarRes::Block, true));
                 continue;
             }
-            let int = st.declared.contains(&n);
-            let addr = *slots.entry((p.ch, p.unit, n.clone())).or_insert_with(|| {
+            let int = st.declared.contains(&key);
+            let addr = *slots.entry((p.ch, p.unit, key)).or_insert_with(|| {
                 let a = next;
                 next += if int { 1 } else { 2 };
                 a
@@ -296,7 +298,7 @@ pub(super) fn assemble(
             match res {
                 VarRes::Block => {
                     // Blok lub tablica jednostki: adres elementu 0.
-                    let b = &layouts[p.ch].units[p.unit].blocks[n.as_str()];
+                    let b = &layouts[p.ch].units[p.unit].blocks[&NameKey::from_text(n)];
                     addrs.insert(n, b.base as u32);
                 }
                 VarRes::Formal(a) => {
@@ -305,7 +307,7 @@ pub(super) fn assemble(
                 VarRes::Slot(a) => {
                     addrs.insert(n, *a as u32);
                     slots.push(Slot {
-                        key: n.clone(),
+                        key: NameKey::from_text(n),
                         addr: *a,
                         int: *int,
                     });
@@ -384,13 +386,13 @@ impl Interp<'_> {
         let res = self.sas_loop(base, end, line);
         for s in &slots {
             let v = self.get_cell(s.addr, s.int);
-            self.ctx.vars.insert(s.key.clone(), v);
+            self.ctx.vars.insert(s.key, v);
         }
         for c in &cells {
             let v = self.get_cell(c.addr, c.int);
             let words = [self.mem[c.addr], self.mem[c.addr + 1]];
             if words != c.entry || self.ctx.vars.contains_key(&c.key) {
-                self.ctx.vars.insert(c.key.clone(), v);
+                self.ctx.vars.insert(c.key, v);
             }
         }
         if SAS_SHARES_OVERFLOW {
@@ -415,11 +417,7 @@ impl Interp<'_> {
         }
         let unit = &self.chapters[self.cur_ch].units[self.cur_unit];
         if unit.results.is_empty() {
-            let name = Name {
-                text: unit.name.clone().unwrap_or_default(),
-                line,
-                col: 0,
-            };
+            let name = Name::new(unit.name.clone().unwrap_or_default(), line, 0);
             self.ret = Some(if self.func_is_int(&name) {
                 Value::Int(Int24::from_word(self.cpu.a))
             } else {
@@ -462,7 +460,7 @@ impl Interp<'_> {
         let mut cells = Vec::new();
         for (i, fm) in formals.iter().enumerate() {
             let a = f + 2 + 2 * i;
-            let key = key4s(&fm.name);
+            let key = key4(&fm.name);
             self.mem[a] = 0;
             self.mem[a + 1] = 0;
             match fm.kind {
@@ -497,7 +495,7 @@ impl Interp<'_> {
                     self.mem[a] = (1 << 22) | base as u32;
                 }
                 FormalKind::Func => {
-                    let Some(fr) = self.ctx.funcs.get(fm.name.key3()) else {
+                    let Some(fr) = self.ctx.funcs.get(&fm.name.key3()) else {
                         continue;
                     };
                     let k = match fr {

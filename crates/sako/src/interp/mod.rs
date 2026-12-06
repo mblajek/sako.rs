@@ -80,11 +80,16 @@ impl std::hash::Hasher for FxHasher {
             self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
         }
     }
+    fn write_u32(&mut self, n: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(n)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
     fn write_usize(&mut self, n: usize) {
         self.0 = (self.0.rotate_left(5) ^ n as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
     }
     fn finish(&self) -> u64 {
-        self.0
+        // Jedno mnożenie daje dobre bity tylko u góry, a tablica indeksuje dolnymi; klucze nazw
+        // mają zera w młodszych bitach (krótkie nazwy), więc obracamy wynik.
+        self.0.rotate_left(26)
     }
 }
 
@@ -167,13 +172,9 @@ pub fn parse_key_list(text: &str) -> Result<Vec<u8>, String> {
 /// Domyślny limit kroków (ochrona przed pętlą nieskończoną).
 pub const DEFAULT_MAX_STEPS: u64 = 50_000_000;
 
-fn key4(n: &Name) -> &str {
+/// Klucz zmiennej lub bloku (4 znaki) jako liczba.
+fn key4(n: &Name) -> NameKey {
     n.key4()
-}
-
-/// Klucz zmiennej jako własny `String` (do wstawiania do map i zbiorów).
-fn key4s(n: &Name) -> String {
-    n.key4().to_string()
 }
 
 pub struct Interp<'p> {
@@ -313,7 +314,7 @@ impl<'p> Interp<'p> {
                         .iter()
                         .chain(&u.results)
                         .filter(|f| f.kind == FormalKind::Block)
-                        .map(|f| key4s(&f.name))
+                        .map(|f| key4(&f.name))
                         .collect(),
                 })
                 .collect();
@@ -353,17 +354,17 @@ impl<'p> Interp<'p> {
                     args,
                 } = u;
                 if let Some(n) = &name {
-                    by_name.insert(n.key3().to_string(), i);
+                    by_name.insert(n.key3(), i);
                 }
                 let formal_funcs = args
                     .iter()
                     .filter(|f| f.kind == FormalKind::Func)
-                    .map(|f| f.name.key3().to_string())
+                    .map(|f| f.name.key3())
                     .collect();
                 let sas_names = prog.sentences[start..end]
                     .iter()
                     .filter_map(|s| match &s.node {
-                        Stmt::Sas { names, .. } => Some(names.iter().map(key4s)),
+                        Stmt::Sas { names, .. } => Some(names.iter().map(key4)),
                         _ => None,
                     })
                     .flatten()
@@ -499,8 +500,8 @@ impl<'p> Interp<'p> {
 }
 
 /// Klucz zmiennej (4 znaki, wielkie litery) z nazwy podanej tekstem.
-fn var_key(name: &str) -> String {
-    name.chars().take(4).collect::<String>().to_uppercase()
+fn var_key(name: &str) -> NameKey {
+    NameKey::from_text(name)
 }
 
 /// Wygodny skrót: parsuje, analizuje i uruchamia program tekstowy z danymi w pamięci.

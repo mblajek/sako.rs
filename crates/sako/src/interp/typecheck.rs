@@ -32,7 +32,7 @@ pub(super) fn is_value_only_function(name: &str) -> bool {
 
 impl<'p> Interp<'p> {
     pub(super) fn is_int_name(&self, n: &Name) -> bool {
-        self.ctx.declared.contains(key4(n))
+        self.ctx.declared.contains(&key4(n))
     }
 
     /// Typ wyrażenia (`None` = nieznany) z kontrolą typów argumentów funkcji standardowych
@@ -48,7 +48,7 @@ impl<'p> Interp<'p> {
                     Ty::Frac
                 })),
                 Item::Var(n) => st.push(Some(self.name_ty(n))),
-                Item::Index { name, argc } if self.ctx.blocks.contains_key(key4(name)) => {
+                Item::Index { name, argc } if self.ctx.blocks.contains_key(&key4(name)) => {
                     self.check_indices(name, &mut st, *argc, line)?;
                     st.push(Some(self.name_ty(name)));
                 }
@@ -67,14 +67,14 @@ impl<'p> Interp<'p> {
                     st.push(Some(self.call_ty(name)));
                 }
                 // Nazwa zadeklarowanego bloku to element, nie funkcja [04 §9.1, review-M1 N6].
-                Item::Call { func, argc } if self.ctx.blocks.contains_key(key4(func)) => {
+                Item::Call { func, argc } if self.ctx.blocks.contains_key(&key4(func)) => {
                     self.check_indices(func, &mut st, *argc, line)?;
                     st.push(Some(self.name_ty(func)));
                 }
                 Item::Call { func, argc } => {
                     let at = st.len().saturating_sub(*argc);
                     let args: Vec<Option<Ty>> = st.split_off(at);
-                    let key = func.key3();
+                    let key = func.fname();
                     let bad = |code: u8, what: &str| {
                         translator_error(line, u32::from(code), format!("{what} (funkcja {key})"))
                     };
@@ -147,7 +147,7 @@ impl<'p> Interp<'p> {
         let k3 = name.key3();
         for s in specs {
             match s {
-                ArgSpec::Block(b) if !self.ctx.blocks.contains_key(key4(b)) => {
+                ArgSpec::Block(b) if !self.ctx.blocks.contains_key(&key4(b)) => {
                     return Err(translator_error(
                         line,
                         98,
@@ -172,11 +172,11 @@ impl<'p> Interp<'p> {
                 _ => {}
             }
         }
-        if self.ctx.formal_funcs.contains(k3) {
+        if self.ctx.formal_funcs.contains(&k3) {
             return Ok(());
         }
         let ch = &self.chapters[self.cur_ch];
-        let Some(&u) = ch.by_name.get(k3) else {
+        let Some(&u) = ch.by_name.get(&k3) else {
             return if is_standard_function(&name.text) {
                 Ok(())
             } else {
@@ -230,7 +230,7 @@ impl<'p> Interp<'p> {
                     ),
                 ));
             }
-            let fk = key4s(&formal.name);
+            let fk = key4(&formal.name);
             if let (Some(t), FormalKind::Var) = (ty, formal.kind) {
                 let want = if unit.proto.declared.contains(&fk) {
                     Ty::Int
@@ -248,7 +248,7 @@ impl<'p> Interp<'p> {
                 }
             }
             if let (ArgSpec::Block(b), FormalKind::Block) = (spec, formal.kind) {
-                let actual_int = self.ctx.blocks[key4(b)].int;
+                let actual_int = self.ctx.blocks[&key4(b)].int;
                 if unit.proto.declared.contains(&fk) != actual_int {
                     return Err(bad(
                         20,
@@ -263,8 +263,8 @@ impl<'p> Interp<'p> {
     /// Czy nazwa oznacza funkcję formalną, podprogram rozdziału albo funkcję języka.
     pub(super) fn known_func(&self, n: &Name) -> bool {
         let k3 = n.key3();
-        self.ctx.formal_funcs.contains(k3)
-            || self.chapters[self.cur_ch].by_name.contains_key(k3)
+        self.ctx.formal_funcs.contains(&k3)
+            || self.chapters[self.cur_ch].by_name.contains_key(&k3)
             || is_standard_function(&n.text)
     }
 
@@ -285,7 +285,7 @@ impl<'p> Interp<'p> {
             _ => return Ok(()),
         };
         let ch = &self.chapters[self.cur_ch];
-        let Some(&u) = ch.by_name.get(name.key3()) else {
+        let Some(&u) = ch.by_name.get(&name.key3()) else {
             return Ok(());
         };
         let formal = &ch.units[u].results;
@@ -304,7 +304,7 @@ impl<'p> Interp<'p> {
                     r.name
                 )));
             }
-            if r.kind == FormalKind::Block && !self.ctx.blocks.contains_key(key4(&r.name)) {
+            if r.kind == FormalKind::Block && !self.ctx.blocks.contains_key(&key4(&r.name)) {
                 return Err(translator_error(
                     line,
                     98,
@@ -325,7 +325,7 @@ impl<'p> Interp<'p> {
     ) -> Result<(), RunError> {
         let at = st.len().saturating_sub(argc);
         let args = st.split_off(at);
-        if self.ctx.blocks.contains_key(key4(name)) && args.contains(&Some(Ty::Frac)) {
+        if self.ctx.blocks.contains_key(&key4(name)) && args.contains(&Some(Ty::Frac)) {
             return Err(translator_error(
                 line,
                 30,
@@ -356,7 +356,7 @@ impl<'p> Interp<'p> {
 
     /// Zmienna indeksowana wymaga zadeklarowanego bloku: błąd translacji 33 [G 380].
     pub(super) fn need_block(&self, n: &Name, line: u32) -> Result<(), RunError> {
-        if self.ctx.blocks.contains_key(key4(n)) {
+        if self.ctx.blocks.contains_key(&key4(n)) {
             Ok(())
         } else {
             Err(translator_error(
@@ -369,7 +369,7 @@ impl<'p> Interp<'p> {
 
     pub(super) fn check_target(&self, t: &Target, line: u32) -> Result<(), RunError> {
         if let Target::Label(l) = t {
-            if !self.ctx.labels.contains_key(l.key()) {
+            if !self.ctx.labels.contains_key(&l.id) {
                 return Err(program_error(
                     line,
                     None,
@@ -485,7 +485,7 @@ impl<'p> Interp<'p> {
                 Stmt::CzytajWiersz(names) | Stmt::DrukujWiersz(names) => {
                     for n in names {
                         self.need_block(n, line)?;
-                        if !self.ctx.blocks[key4(n)].int {
+                        if !self.ctx.blocks[&key4(n)].int {
                             return Err(translator_error(
                                 line,
                                 30,

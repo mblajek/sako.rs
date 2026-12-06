@@ -114,11 +114,7 @@ fn int_literal_fits(text: &str) -> bool {
 }
 
 fn name_of(t: &Token) -> Name {
-    Name {
-        text: t.text.clone(),
-        line: t.line,
-        col: t.col,
-    }
+    Name::new(t.text.clone(), t.line, t.col)
 }
 
 /// Maksymalne zagnieżdżenie nawiasów i wywołań funkcji w jednym wyrażeniu. Przekroczenie to

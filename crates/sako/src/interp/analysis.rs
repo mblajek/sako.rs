@@ -48,8 +48,8 @@ pub(super) fn header_keys(prog: &Program) -> Result<Option<u32>, RunError> {
 
 /// Deklaracje i etykiety jednostki (wynik analizy statycznej).
 pub(super) struct UnitStatic {
-    pub(super) declared: HashSet<String>,
-    pub(super) labels: HashMap<String, usize>,
+    pub(super) declared: HashSet<NameKey>,
+    pub(super) labels: HashMap<NameKey, usize>,
 }
 
 /// Analiza jednostki: `CALKOWITE`, kolejność deklaracji i użyć, etykiety, parowanie `POWTORZ`
@@ -67,11 +67,11 @@ pub(super) fn analyze_unit(
             for it in items {
                 match it {
                     DeclItem::Var(n) | DeclItem::Block(n) => {
-                        declared.insert(key4s(n));
+                        declared.insert(key4(n));
                     }
                     // Funkcja: typ wartości dla wywołań w tej jednostce [G 39–40, 08 §3.1].
                     DeclItem::Func(n) => {
-                        declared.insert(key4s(n));
+                        declared.insert(key4(n));
                         declared.insert(fkey(n));
                     }
                 }
@@ -81,17 +81,17 @@ pub(super) fn analyze_unit(
     // Deklaracja musi poprzedzać użycie [G 65, 06 §2.3]. Przy `DECLARE_AFTER_USE_IS_ERROR = false`
     // użycia zmiennych prostych sprzed pierwszej deklaracji są już osobnymi nazwami (`versions`),
     // więc w `used` zostają tylko użycia niewersjonowane (bloki, funkcje, nazwy formalne).
-    let mut used: HashSet<String> = HashSet::default();
-    let mut declared_so_far: HashSet<String> = HashSet::default();
-    let mut blocks_seen: HashSet<String> = HashSet::default();
+    let mut used: HashSet<NameKey> = HashSet::default();
+    let mut declared_so_far: HashSet<NameKey> = HashSet::default();
+    let mut blocks_seen: HashSet<NameKey> = HashSet::default();
     for s in &prog.sentences[range.clone()] {
         match &s.node {
             Stmt::Calkowite(items) => {
                 for it in items {
                     let (DeclItem::Var(n) | DeclItem::Block(n) | DeclItem::Func(n)) = it;
                     // Powtórna deklaracja tej samej nazwy nic nie zmienia (typ już całkowity).
-                    let first_time = declared_so_far.insert(key4s(n));
-                    if first_time && used.contains(key4(n)) {
+                    let first_time = declared_so_far.insert(key4(n));
+                    if first_time && used.contains(&key4(n)) {
                         return Err(program_error(
                             s.line,
                             None,
@@ -103,16 +103,15 @@ pub(super) fn analyze_unit(
             // Blok deklarowany raz (78), nie po użyciu zmiennej o tej nazwie [G 68, 80].
             Stmt::Blok { names, .. } => {
                 for n in names {
-                    let k = key4s(n);
-                    if !blocks_seen.insert(k.clone()) {
+                    let k = key4(n);
+                    if !blocks_seen.insert(k) {
                         return Err(translator_error(
                             s.line,
                             78,
                             format!("blok {n} zadeklarowany powtórnie"),
                         ));
                     }
-                    let was_used =
-                        used.contains(&crate::versions::before_declaration(&k).unwrap_or_default());
+                    let was_used = k.before_declaration().is_some_and(|b| used.contains(&b));
                     if !used.insert(k) || was_used {
                         return Err(program_error(
                             s.line,
@@ -123,7 +122,7 @@ pub(super) fn analyze_unit(
                 }
             }
             Stmt::Tablica { name, .. } | Stmt::TablicaOktalna { name, .. } => {
-                if !blocks_seen.insert(key4s(name)) || !used.insert(key4s(name)) {
+                if !blocks_seen.insert(key4(name)) || !used.insert(key4(name)) {
                     return Err(translator_error(
                         s.line,
                         77,
@@ -139,7 +138,7 @@ pub(super) fn analyze_unit(
     let mut labels = HashMap::default();
     for i in range.clone() {
         for l in &prog.sentences[i].labels {
-            if labels.insert(l.key().to_string(), i).is_some() {
+            if labels.insert(l.id(), i).is_some() {
                 return Err(program_error(
                     prog.sentences[i].line,
                     None,

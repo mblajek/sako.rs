@@ -37,8 +37,8 @@ pub fn is_before_declaration(text: &str) -> bool {
     matches!(text.as_bytes().first(), Some(1..=26))
 }
 
-fn key4(n: &Name) -> String {
-    n.key4().to_string()
+fn key4(n: &Name) -> NameKey {
+    n.key4()
 }
 
 fn items_expr(e: &mut Expr, f: &mut dyn FnMut(&mut Name)) {
@@ -177,7 +177,7 @@ fn vars_mut(s: &mut Stmt, f: &mut dyn FnMut(&mut Name)) {
 pub fn resolve(prog: &mut Program) {
     let n = prog.sentences.len();
     let mut start = 0;
-    let mut formals: HashSet<String> = HashSet::new();
+    let mut formals: HashSet<NameKey> = HashSet::new();
     for i in 0..=n {
         let boundary = i == n
             || matches!(
@@ -202,9 +202,9 @@ pub fn resolve(prog: &mut Program) {
     }
 }
 
-fn resolve_unit(sentences: &mut [Labeled<Stmt>], formals: &HashSet<String>) {
+fn resolve_unit(sentences: &mut [Labeled<Stmt>], formals: &HashSet<NameKey>) {
     // Pierwsza deklaracja każdej nazwy w tekście jednostki (indeks zdania).
-    let mut first: HashMap<String, usize> = HashMap::new();
+    let mut first: HashMap<NameKey, usize> = HashMap::new();
     for (i, s) in sentences.iter().enumerate() {
         if let Stmt::Calkowite(items) = &s.node {
             for it in items {
@@ -222,7 +222,7 @@ fn resolve_unit(sentences: &mut [Labeled<Stmt>], formals: &HashSet<String>) {
         vars_mut(&mut s.node, &mut |n: &mut Name| {
             if first.get(&key4(n)).is_some_and(|&d| i < d) {
                 if let Some(t) = before_declaration(&n.text) {
-                    n.text = t;
+                    n.set_text(t);
                 }
             }
         });

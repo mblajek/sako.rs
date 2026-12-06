@@ -100,11 +100,7 @@ impl<'a> Cur<'a> {
             return self.err("oczekiwano etykiety lub NASTEPNY");
         }
         self.pos += 1;
-        Ok(Target::Label(LabelRef {
-            text: t.text.clone(),
-            line: t.line,
-            col: t.col,
-        }))
+        Ok(Target::Label(LabelRef::new(t.text.clone(), t.line, t.col)))
     }
 
     /// `INACZEJ e`: spacje są nieistotne, więc `INACZEJ 2` to jeden token nazwy `INACZEJ2`.
@@ -126,11 +122,7 @@ impl<'a> Cur<'a> {
         if rest == "NASTEPNY" {
             Ok(Target::Next)
         } else if rest.starts_with(|c: char| c.is_ascii_digit()) {
-            Ok(Target::Label(LabelRef {
-                text: rest.to_string(),
-                line: t.line,
-                col,
-            }))
+            Ok(Target::Label(LabelRef::new(rest.to_string(), t.line, col)))
         } else {
             syntax(
                 t.line,

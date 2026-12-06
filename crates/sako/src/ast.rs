@@ -10,24 +10,131 @@ use crate::lexer::{Keyword, NumKind, Token};
 use crate::source::{HeaderSentence, Label, RawLine};
 use std::fmt;
 
+/// Klucz nazwy jako liczba: do 4 znaków KW6 po 6 bitów, pierwszy znak na najstarszych bitach
+/// (bity 23..18), brakujące znaki to 0. Kody liter i cyfr są różne od 0, więc `A` ≠ `A0`.
+/// Obliczany raz przy parsowaniu; zastępuje napisy jako klucze map interpretera.
+///
+/// Dwa wyjątki od KW6: (1) znak zastępczy 1..=26 z nazw „sprzed deklaracji”
+/// ([`crate::versions::before_declaration`]) dostaje kod z nieużywanych w nazwach (1..=20 i
+/// 58..=63), więc jest odwracalny i różny dla każdej litery; (2) znak spoza KW6 (lekser go nie
+/// przepuszcza) dostaje kod 47 (nieistotny, nigdy nie występuje w nazwie): bez paniki i bez
+/// kolizji z poprawną nazwą, ale tekst z [`NameKey::text`] jest wtedy przybliżony.
+/// Bit 24 oznacza klucz funkcji (zob. [`NameKey::func`]), odróżniając `F()` od zmiennej `F`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NameKey(u32);
+
+impl NameKey {
+    const FUNC_BIT: u32 = 1 << 24;
+    const UNKNOWN: u32 = 47;
+
+    fn code_of(c: char) -> u32 {
+        match c as u32 {
+            b @ 1..=20 => b,
+            b @ 21..=26 => b + 37,
+            _ => crate::kw6::from_char(c).map_or(Self::UNKNOWN, u32::from),
+        }
+    }
+
+    fn char_of(code: u32) -> char {
+        match code {
+            1..=20 => char::from(code as u8),
+            58..=63 => char::from((code - 37) as u8),
+            _ => crate::kw6::to_char(code as u8).unwrap_or('?'),
+        }
+    }
+
+    /// Klucz z pierwszych 4 znaków tekstu (do 4 znaków znaczących, [G 32]).
+    pub fn from_text(text: &str) -> NameKey {
+        let mut chars = text.chars();
+        let mut k = 0u32;
+        for _ in 0..4 {
+            k = (k << 6) | chars.next().map_or(0, Self::code_of);
+        }
+        NameKey(k)
+    }
+
+    /// Klucz funkcji (3 znaki): czwarty znak wyzerowany, bez znacznika funkcji.
+    pub fn key3(self) -> NameKey {
+        NameKey(self.0 & !0x3f)
+    }
+
+    /// Klucz funkcji w zbiorze deklaracji (`CALKOWITE : F()`): klucz 3-znakowy ze znacznikiem,
+    /// różny od klucza zmiennej o tej samej nazwie.
+    pub fn func(self) -> NameKey {
+        NameKey((self.0 & !0x3f) | Self::FUNC_BIT)
+    }
+
+    /// Klucz nazwy „sprzed deklaracji” (`None`, gdy nazwa nie zaczyna się od litery);
+    /// zgodny z [`crate::versions::before_declaration`].
+    pub fn before_declaration(self) -> Option<NameKey> {
+        let first = (self.0 >> 18) & 0x3f;
+        let letter = (21..=46).contains(&first).then(|| first - 20)?;
+        let marker = Self::code_of(char::from(letter as u8));
+        Some(NameKey((self.0 & 0x3_ffff) | (marker << 18)))
+    }
+
+    /// Tekst klucza (do komunikatów i porządku alfabetycznego); dla klucza funkcji z `()`.
+    pub fn text(self) -> String {
+        let mut s = String::new();
+        for i in (0..4).rev() {
+            let code = (self.0 >> (6 * i)) & 0x3f;
+            if code != 0 {
+                s.push(Self::char_of(code));
+            }
+        }
+        if self.0 & Self::FUNC_BIT != 0 {
+            s.push_str("()");
+        }
+        s
+    }
+}
+
+impl fmt::Display for NameKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text())
+    }
+}
+
 /// Nazwa (zmienna, blok, funkcja) z pozycją w źródle. Tekst jest pełny i zawsze pisany wielkimi
-/// literami (lekser składa litery przez KW6), więc klucze nie wymagają `to_uppercase`;
-/// identyfikują pierwsze 4 znaki (zmienne, bloki) lub 3 (funkcje) — [G 32], 02 §10 pkt 7.
+/// literami (lekser składa litery przez KW6); klucz [`NameKey`] identyfikuje pierwsze 4 znaki
+/// (zmienne, bloki) lub 3 (funkcje, [`Name::key3`]) — [G 32], 02 §10 pkt 7.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Name {
     pub text: String,
+    pub key: NameKey,
     pub line: u32,
     pub col: u32,
 }
 
 impl Name {
+    pub fn new(text: String, line: u32, col: u32) -> Name {
+        let key = NameKey::from_text(&text);
+        Name {
+            text,
+            key,
+            line,
+            col,
+        }
+    }
+
     /// Klucz zmiennej lub bloku (4 znaki).
-    pub fn key4(&self) -> &str {
-        &self.text[..self.text.len().min(4)]
+    pub fn key4(&self) -> NameKey {
+        self.key
     }
 
     /// Klucz funkcji lub podprogramu (3 znaki).
-    pub fn key3(&self) -> &str {
+    pub fn key3(&self) -> NameKey {
+        self.key.key3()
+    }
+
+    /// Zmienia tekst nazwy i przelicza klucz.
+    pub fn set_text(&mut self, text: String) {
+        self.key = NameKey::from_text(&text);
+        self.text = text;
+    }
+
+    /// Pierwsze 3 znaki tekstu: nazwa funkcji języka do porównań z napisami (`"SIN"`).
+    pub fn fname(&self) -> &str {
         &self.text[..self.text.len().min(3)]
     }
 }
@@ -42,11 +149,22 @@ impl fmt::Display for Name {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LabelRef {
     pub text: String,
+    pub id: NameKey,
     pub line: u32,
     pub col: u32,
 }
 
 impl LabelRef {
+    pub fn new(text: String, line: u32, col: u32) -> LabelRef {
+        let id = NameKey::from_text(&text);
+        LabelRef {
+            text,
+            id,
+            line,
+            col,
+        }
+    }
+
     pub fn key(&self) -> &str {
         &self.text[..self.text.len().min(4)]
     }
@@ -582,5 +700,40 @@ pub fn int_value(text: &str, kind: NumKind) -> i64 {
         text.parse::<i64>().unwrap_or(i64::MAX)
     } else {
         0
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use crate::versions::before_declaration;
+
+    #[test]
+    fn key_distinguishes_lengths_and_matches_text_prefixes() {
+        assert_ne!(NameKey::from_text("A"), NameKey::from_text("A0"));
+        let n = Name::new("ALFABET".into(), 1, 1);
+        assert_eq!(n.key4(), NameKey::from_text("ALFA"));
+        assert_eq!(n.key3(), NameKey::from_text("ALF").key3());
+        assert_eq!(NameKey::from_text("AL").key3(), NameKey::from_text("AL"));
+        assert_eq!(n.key4().text(), "ALFA");
+        assert_eq!(n.key3().text(), "ALF");
+        assert_eq!(n.key3().func().text(), "ALF()");
+        assert_ne!(n.key3().func(), n.key3());
+    }
+
+    #[test]
+    fn before_declaration_key_matches_text() {
+        for t in ["ZETA", "A", "B2", "Q12X"] {
+            let b = before_declaration(t).unwrap();
+            let k = NameKey::from_text(t).before_declaration().unwrap();
+            assert_eq!(k, NameKey::from_text(&b), "{t}");
+            assert_eq!(k.text(), b.chars().take(4).collect::<String>());
+        }
+        assert!(NameKey::from_text("1AB").before_declaration().is_none());
+    }
+
+    #[test]
+    fn unknown_char_is_safe() {
+        assert_ne!(NameKey::from_text("A_"), NameKey::from_text("A"));
     }
 }

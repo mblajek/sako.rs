@@ -439,7 +439,7 @@ WROC
 KONIEC";
     let (it, o, r) = run_it(src, &[], 10_000);
     r.unwrap_or_else(|e| panic!("{e}; {o:?}"));
-    let t = it.ctx.blocks["T"].base;
+    let t = it.ctx.blocks[&var_key("T")].base;
     let at = |k: usize| {
         it.load(t as i64 + 2 * k as i64, false, 0)
             .unwrap()
@@ -542,7 +542,7 @@ fn insert_addresses_are_machine_addresses() {
     // `ADR` zwraca adres maszynowy: za obszarem SO i kodem wstawek [§3.7]
     let src = "CALKOWITE : R\nBLOK (3) : A\nJEZYK SAS\n  SKO KONI\nKONI)\nJEZYK SAKO\nR = ADR (A)\nKONIEC";
     let (it, _, _) = run_it(src, &[], 100);
-    let base = it.ctx.blocks["A"].base;
+    let base = it.ctx.blocks[&var_key("A")].base;
     assert!(base > SYS_WORDS);
     assert_eq!(it.int_var("R"), Some(base as i32));
 }

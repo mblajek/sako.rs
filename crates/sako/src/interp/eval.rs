@@ -121,7 +121,7 @@ impl<'p> Interp<'p> {
                     }
                 }
                 // Nazwa bloku bez indeksów to element zerowy [G 38, 06 §3.7].
-                Item::Var(n) if self.ctx.blocks.contains_key(key4(n)) => {
+                Item::Var(n) if self.ctx.blocks.contains_key(&key4(n)) => {
                     let v = self.read_elem(n, &[], line)?;
                     st.push(v);
                 }
@@ -132,10 +132,10 @@ impl<'p> Interp<'p> {
                     } else {
                         Value::Flt(Flt48::ZERO)
                     };
-                    st.push(self.ctx.vars.get(key4(n)).copied().unwrap_or(zero));
+                    st.push(self.ctx.vars.get(&key4(n)).copied().unwrap_or(zero));
                 }
                 Item::Index { name, argc } | Item::Call { func: name, argc }
-                    if self.ctx.blocks.contains_key(key4(name)) =>
+                    if self.ctx.blocks.contains_key(&key4(name)) =>
                 {
                     let at = st.len() - argc;
                     let idx = self.int_indices(&st[at..], line)?;
@@ -167,7 +167,7 @@ impl<'p> Interp<'p> {
                 Item::Pos { .. } => {}
                 Item::Call { func, argc } => {
                     // `ELM(A)`, `ADR(A)`: argumentem jest nazwa bloku, nie wartość [G 308–309].
-                    let k3 = func.key3();
+                    let k3 = func.fname();
                     if *argc == 1 && pi > 0 && (k3 == "ELM" || k3 == "ADR") {
                         if let Item::Var(n) = &items[pi - 1] {
                             if let Some(v) = self.elm_adr(k3, n) {
@@ -222,8 +222,8 @@ impl<'p> Interp<'p> {
             let Item::Call { func, argc: 3 } = it else {
                 continue;
             };
-            let k3 = func.key3();
-            if (k3 != "SUM" && k3 != "ILN") || self.ctx.blocks.contains_key(key4(func)) {
+            let k3 = func.fname();
+            if (k3 != "SUM" && k3 != "ILN") || self.ctx.blocks.contains_key(&key4(func)) {
                 continue;
             }
             let w = Self::expr_start(items, ci);
@@ -367,7 +367,7 @@ impl<'p> Interp<'p> {
         args: &[Value],
         line: u32,
     ) -> Result<Value, RunError> {
-        let key = func.key3();
+        let key = func.fname();
         let want = match key {
             "ABS" | "ENT" => Some(1),
             "SIN" | "COS" | "TG" | "ASN" | "ACS" | "ATG" | "PWK" | "PWS" | "LN" | "EXP" => Some(1),

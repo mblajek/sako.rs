@@ -47,6 +47,11 @@ impl Label {
     pub fn key(&self) -> &str {
         &self.text[..self.text.len().min(4)]
     }
+
+    /// Klucz liczbowy etykiety (do map interpretera).
+    pub fn id(&self) -> crate::ast::NameKey {
+        crate::ast::NameKey::from_text(&self.text)
+    }
 }
 
 /// Zdanie: prefiks (etykiety, gwiazdki) i treść. Treść zachowuje znaki

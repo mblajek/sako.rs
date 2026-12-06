@@ -193,7 +193,10 @@ impl Interp<'_> {
         let mut lines: Vec<(String, String)> = Vec::new();
         for (name, v) in &ctx.vars {
             if !ctx.blocks.contains_key(name) {
-                lines.push((crate::versions::display_text(name), fmt_pm_value(*v)));
+                lines.push((
+                    crate::versions::display_text(&name.text()),
+                    fmt_pm_value(*v),
+                ));
             }
         }
         for (name, b) in &ctx.blocks {
@@ -210,7 +213,7 @@ impl Interp<'_> {
                     })
                 })
                 .collect();
-            lines.push((name.clone(), vals.join(" ")));
+            lines.push((name.text(), vals.join(" ")));
         }
         lines.sort();
         let mut s = String::from("POST MORTEM.\n");

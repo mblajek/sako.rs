@@ -555,12 +555,12 @@ impl Interp<'_> {
     ) -> Result<(), RunError> {
         let v = Value::Int(Int24::try_from_i32(v).unwrap_or(Int24::ZERO));
         match z {
-            LValue::Var(name) if self.ctx.blocks.contains_key(key4(name)) => {
+            LValue::Var(name) if self.ctx.blocks.contains_key(&key4(name)) => {
                 self.write_elem(name, &[], v, line)
             }
             LValue::Var(name) => {
                 let v = self.convert(self.is_int_name(name), v);
-                self.ctx.vars.insert(key4s(name), v);
+                self.ctx.vars.insert(key4(name), v);
                 Ok(())
             }
             LValue::Elem { name, indices } => {
@@ -641,7 +641,7 @@ impl Interp<'_> {
         let mut loaded: Vec<(usize, usize, Vec<u32>)> = Vec::new();
         let mut chr = 0;
         'list: for b in st.2 {
-            let key = key4s(b);
+            let key = key4(b);
             let bl = &self.ctx.blocks[&key];
             let size: usize = self.dims_of(&key).iter().product();
             let (base, want) = (bl.base, size * if bl.int { 1 } else { 2 });

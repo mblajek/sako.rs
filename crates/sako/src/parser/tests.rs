@@ -170,7 +170,10 @@ fn primaries() {
     let Some(Item::Var(n)) = e.root() else {
         panic!()
     };
-    assert_eq!((n.key4(), n.key3()), ("ALFA", "ALF"));
+    assert_eq!(
+        (n.key4().text(), n.key3().text()),
+        ("ALFA".into(), "ALF".into())
+    );
     // `ALF A` = `ALFA`
     assert_eq!(ex("ALF A + 1"), "(ALFA+1)");
     // PI to zwykła zmienna

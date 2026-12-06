@@ -48,20 +48,20 @@ pub(super) enum FuncRef {
 #[derive(Clone, Default)]
 pub(super) struct Ctx {
     /// Klucze (4 znaki) nazw zadeklarowanych `CALKOWITE`; dla funkcji także klucz `XYZ()` (3 znaki).
-    pub declared: HashSet<String>,
+    pub declared: HashSet<NameKey>,
     /// Klucz etykiety → indeks zdania.
-    pub labels: HashMap<String, usize>,
-    pub vars: HashMap<String, Value>,
+    pub labels: HashMap<NameKey, usize>,
+    pub vars: HashMap<NameKey, Value>,
     /// Bloki i tablice po kluczu (4 znaki); formalne bloki mają adres z ostatniego podstawienia.
-    pub blocks: HashMap<String, BlockDecl>,
+    pub blocks: HashMap<NameKey, BlockDecl>,
     /// Klucz bloku → indeksy zdań `STRUKTURA` w tekście [06 §5.4].
-    pub struct_stmts: HashMap<String, Vec<usize>>,
+    pub struct_stmts: HashMap<NameKey, Vec<usize>>,
     /// Indeks zdania `STRUKTURA` → klucz bloku → wymiary z ostatniego wykonania.
-    pub struct_dims: HashMap<usize, HashMap<String, Vec<usize>>>,
+    pub struct_dims: HashMap<usize, HashMap<NameKey, Vec<usize>>>,
     /// Klucze (3 znaki) formalnych funkcji `F()` tej jednostki.
-    pub formal_funcs: HashSet<String>,
+    pub formal_funcs: HashSet<NameKey>,
     /// Podstawienia formalnych funkcji; trwają między wywołaniami [G 195].
-    pub funcs: HashMap<String, FuncRef>,
+    pub funcs: HashMap<NameKey, FuncRef>,
 }
 
 /// Jednostka: program główny (indeks 0 w rozdziale) albo podprogram.
@@ -76,7 +76,7 @@ pub(super) struct Unit {
     /// Klucze nazw z list `JEZYK SAS` w ciele: typu tych bloków formalnych nie sprawdzamy, bo
     /// wstawka go nie uwzględnia [G 349] (przykład G 356 podstawia blok całkowity za formalny
     /// ułamkowy).
-    pub sas_names: HashSet<String>,
+    pub sas_names: HashSet<NameKey>,
     /// Stan początkowy kontekstu (po wejściu do rozdziału lub jego regeneracji) [G 215].
     pub proto: Ctx,
 }
@@ -86,7 +86,7 @@ pub(super) struct Chapter {
     pub number: u32,
     pub units: Vec<Unit>,
     /// Klucz podprogramu (3 znaki) → indeks jednostki.
-    pub by_name: HashMap<String, usize>,
+    pub by_name: HashMap<NameKey, usize>,
     /// Dane tablic wpisywane przy każdym wejściu [G 215].
     pub tables: Vec<(usize, Vec<u32>)>,
     pub zero_flt: Vec<(usize, usize)>,
@@ -129,8 +129,8 @@ pub(super) struct ChapterSpan {
 }
 
 /// Klucz funkcji definiowanej w `declared` (`CALKOWITE : F()`), 3 znaki [G 39–40].
-pub(super) fn fkey(n: &Name) -> String {
-    format!("{}()", n.key3())
+pub(super) fn fkey(n: &Name) -> NameKey {
+    n.key.func()
 }
 
 fn tr_err(line: u32, code: u32, msg: impl fmt::Display) -> RunError {
@@ -211,7 +211,7 @@ pub(super) fn split(prog: &Program) -> Result<(Vec<ChapterSpan>, Option<u32>), R
                         format!("podprogram {name} zdefiniowany powtórnie"),
                     ));
                 }
-                let ids: Vec<String> = results.iter().chain(args).map(key4_of).collect();
+                let ids: Vec<NameKey> = results.iter().chain(args).map(key4_of).collect();
                 for (k, id) in ids.iter().enumerate() {
                     if ids[..k].contains(id) {
                         return Err(tr_err(
@@ -258,20 +258,20 @@ pub(super) fn split(prog: &Program) -> Result<(Vec<ChapterSpan>, Option<u32>), R
     Ok((chapters, start_number))
 }
 
-fn key4_of(f: &Formal) -> String {
-    key4s(&f.name)
+fn key4_of(f: &Formal) -> NameKey {
+    key4(&f.name)
 }
 
 impl<'p> Interp<'p> {
     /// Czy nazwa funkcji jest całkowita według deklaracji bieżącej jednostki [G 39–40, PO 6.3].
     pub(super) fn func_is_int(&self, n: &Name) -> bool {
-        self.ctx.declared.contains(&fkey(n)) || self.ctx.declared.contains(key4(n))
+        self.ctx.declared.contains(&fkey(n)) || self.ctx.declared.contains(&key4(n))
     }
 
     /// Typ wartości wywołania funkcji w wyrażeniu.
     pub(super) fn call_ty(&self, n: &Name) -> Ty {
         // `CZD` jest funkcją całkowitą (kod powrotu) [G 315].
-        if n.key3().eq_ignore_ascii_case("CZD") || self.func_is_int(n) {
+        if n.fname().eq_ignore_ascii_case("CZD") || self.func_is_int(n) {
             Ty::Int
         } else {
             Ty::Frac
@@ -282,21 +282,21 @@ impl<'p> Interp<'p> {
     /// podprogram rozdziału, funkcja języka [G 193, 195]. Błąd 98, gdy nic nie pasuje [G 381].
     pub(super) fn resolve_func(&self, name: &Name, line: u32) -> Result<FuncRef, RunError> {
         let k3 = name.key3();
-        if let Some(f) = self.ctx.funcs.get(k3) {
+        if let Some(f) = self.ctx.funcs.get(&k3) {
             return Ok(f.clone());
         }
-        if self.ctx.formal_funcs.contains(k3) {
+        if self.ctx.formal_funcs.contains(&k3) {
             return Err(program_error(
                 line,
                 None,
                 format!("funkcja formalna {name} nie ma podstawienia (G 195)"),
             ));
         }
-        if let Some(&u) = self.chapters[self.cur_ch].by_name.get(k3) {
+        if let Some(&u) = self.chapters[self.cur_ch].by_name.get(&k3) {
             return Ok(FuncRef::Unit(u));
         }
         if is_standard_function(&name.text) {
-            return Ok(FuncRef::Std(k3.to_string()));
+            return Ok(FuncRef::Std(name.fname().to_string()));
         }
         Err(tr_err(
             line,
@@ -307,7 +307,7 @@ impl<'p> Interp<'p> {
 
     /// Wskazanie `*B` w bieżącej jednostce: adres początku pola i bieżące wymiary [G 182].
     fn block_arg(&self, name: &Name, line: u32) -> Result<Arg, RunError> {
-        let key = key4s(name);
+        let key = key4(name);
         match self.ctx.blocks.get(&key) {
             Some(b) => Ok(Arg::Block {
                 base: b.base,
@@ -398,7 +398,7 @@ impl<'p> Interp<'p> {
                 ),
             )
         };
-        let key = key4s(&formal.name);
+        let key = key4(&formal.name);
         match arg {
             Arg::Skip => unreachable!("pominięto wyżej"),
             Arg::Val(v) => {
@@ -435,7 +435,7 @@ impl<'p> Interp<'p> {
                 if formal.kind != FormalKind::Func || in_results {
                     return Err(kind_err("funkcja"));
                 }
-                self.ctxs[u].funcs.insert(formal.name.key3().to_string(), f);
+                self.ctxs[u].funcs.insert(formal.name.key3(), f);
             }
         }
         Ok(())
@@ -481,7 +481,7 @@ impl<'p> Interp<'p> {
         // (rozłączne pola `chapters` i `ctxs`: bez klonowania listy wyników przy każdym wywołaniu)
         let results = &self.chapters[self.cur_ch].units[u].results;
         for f in results.iter().filter(|f| f.kind == FormalKind::Var) {
-            self.ctxs[u].vars.remove(key4(&f.name));
+            self.ctxs[u].vars.remove(&key4(&f.name));
         }
         let start = self.chapters[self.cur_ch].units[u].start;
         let (saved_cur, saved_unit) = (self.cur, self.cur_unit);
@@ -526,11 +526,7 @@ impl<'p> Interp<'p> {
             }
             // Funkcja języka podstawiona przez nazwę, wołana jako formalna: `F(X)` ≡ `SIN(X)`.
             FuncRef::Std(k) => {
-                let f = Name {
-                    text: k,
-                    line: name.line,
-                    col: name.col,
-                };
+                let f = Name::new(k, name.line, name.col);
                 return self.eval_call(&f, &vals, line);
             }
         };
@@ -650,7 +646,7 @@ impl<'p> Interp<'p> {
             if r.kind != FormalKind::Var {
                 continue;
             }
-            let Some(v) = self.ctxs[u].vars.get(key4(&f.name)).copied() else {
+            let Some(v) = self.ctxs[u].vars.get(&key4(&f.name)).copied() else {
                 if UNSET_VALUE_IS_ERROR {
                     return Err(program_error(
                         line,
@@ -663,15 +659,15 @@ impl<'p> Interp<'p> {
                 }
                 continue;
             };
-            let int = match self.ctx.blocks.get(key4(&r.name)) {
+            let int = match self.ctx.blocks.get(&key4(&r.name)) {
                 Some(b) => b.int,
                 None => self.is_int_name(&r.name),
             };
             self.check_type(v, int, &r.name, line)?;
-            if self.ctx.blocks.contains_key(key4(&r.name)) {
+            if self.ctx.blocks.contains_key(&key4(&r.name)) {
                 self.write_elem(&r.name, &[], v, line)?;
             } else {
-                self.ctx.vars.insert(key4s(&r.name), v);
+                self.ctx.vars.insert(key4(&r.name), v);
             }
         }
         Ok(())
