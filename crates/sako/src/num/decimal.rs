@@ -264,7 +264,7 @@ pub enum LiteralError {
 
 /// Zaokrąglanie stałej do 38 bitów mantysy. // PO 1.1 — 03 §3.1.4: źródła nie
 /// rozstrzygają obcięcia i zaokrąglenia; przyjmujemy tę samą politykę co dla wyników
-/// działań (`flt48::ROUNDING`). Do zmiany tą stałą.
+/// działań (`flt48::ROUNDING`). Inną politykę dla stałych ustawia się w tej stałej.
 const LITERAL_ROUNDING: Rounding = ROUNDING;
 
 /// Wartość `±(cyfry) · 10^exp10` → (mantysa `bits`-bitowa znormalizowana, wykładnik `c`),
