@@ -133,8 +133,8 @@ fn negative_power_is_soft_error() {
 
 #[test]
 fn unsupported_is_not_program_error() {
-    // funkcja definiowana, formuła operacyjna: M4
-    for src in ["F( ) = 1.", "(*A,B) = F(X)"] {
+    // bęben i taśmy: następna porcja M4
+    for src in ["BLOK (1) : A\nPISZ NA BEBEN OD 0 : *A", "OTWORZ : 1,2"] {
         assert_eq!(err(src).kind, ErrorKind::Unsupported, "{src}");
     }
 }
@@ -683,7 +683,7 @@ fn block_sizes_and_layout() {
     // 06 §9.1 p. 1–4, §6.3 (rys. 6, G 69–70): L, K, J, I, N, M od najniższego adresu; 39 słów
     with_it(FIELD, "", |it| {
         assert_eq!(it.mem.len(), 39);
-        let base = |n: &str| it.blocks[n].base;
+        let base = |n: &str| it.ctx.blocks[n].base;
         assert_eq!(
             [
                 base("L"),
@@ -695,7 +695,7 @@ fn block_sizes_and_layout() {
             ],
             [0, 12, 20, 24, 27, 33]
         );
-        assert_eq!(it.blocks["L"].dims, vec![2, 3]);
+        assert_eq!(it.ctx.blocks["L"].dims, vec![2, 3]);
     });
     // 06 §9.1 p. 6, p. 7 (ELM), p. 8
     assert_eq!(
@@ -729,7 +729,7 @@ fn row_major_and_partial_indices() {
     // 06 §3.6, §9.1 p. 3: B(2,4), 3×5; B(1,0) na pozycji 5; mniej indeksów: B(1) = B(0,1) [P1]
     let src = "CALKOWITE : B\nBLOK (2,4) : B\nB (1,0) = 5\nB (2,4) = 14\nB (0,4) = 4\nB (1) = 77";
     with_it(src, "", |it| {
-        let b = it.blocks["B"].base;
+        let b = it.ctx.blocks["B"].base;
         assert_eq!(it.mem[b + 5], 5);
         assert_eq!(it.mem[b + 14], 14);
         assert_eq!(it.mem[b + 4], 4);
@@ -738,7 +738,7 @@ fn row_major_and_partial_indices() {
     });
     // wzór (1), 06 §9.1 p. 4: blok 2×3×4, C(1,2,3) na pozycji 23
     with_it("CALKOWITE : C\nBLOK (1,2,3) : C\nC (1,2,3) = 8", "", |it| {
-        assert_eq!(it.mem[it.blocks["C"].base + 23], 8);
+        assert_eq!(it.mem[it.ctx.blocks["C"].base + 23], 8);
     });
 }
 
@@ -852,7 +852,7 @@ fn struktura_changes_dims() {
     // p. 2: STRUKTURA (I-1,J) z I=3, J=4: wymiary 3×5, A(1,2) na pozycji 7
     let src = "CALKOWITE : I,J\nBLOK (49) : A\nI = 3\nJ = 4\nSTRUKTURA (I-1,J) : A\nA (I-2,2) = 1.7\nX = ELM (A)";
     with_it(src, "", |it| {
-        let b = it.blocks["A"].base;
+        let b = it.ctx.blocks["A"].base;
         assert_eq!(it.mem[b + 14..b + 16], {
             let (x, y) = lit("1.7").to_words();
             [x, y]
@@ -1072,7 +1072,7 @@ fn czytaj_oktalnie_07_7_6_o1() {
 
 /// Surowe słowo 24-bitowe zmiennej `I` (słowo logiczne, nie liczba ze znakiem).
 fn int_after(src: &str) -> i32 {
-    match run_it(src, "").0.vars["I"] {
+    match run_it(src, "").0.ctx.vars["I"] {
         Value::Int(i) => i.to_word() as i32,
         v => panic!("nie całkowita: {v:?}"),
     }

@@ -6,23 +6,28 @@
 //! bloki i płaska pamięć, funkcje elementarne [04 §4.2], `TABLICA OKTALNA`, `CZYTAJ`/`DRUKUJ
 //! OKTALNIE`, `CZYTAJ`/`DRUKUJ WIERSZ`, zdania logiczne `a [ b` [04 §5, 07 §3.6, §4.4–4.6].
 //!
+//! M4 (część pierwsza, moduł `units`): podprogramy, funkcje definiowane, formuły operacyjne,
+//! `PODSTAW`, `WROC`, rozdziały i `IDZ DO ROZDZIALU` [08].
+//!
 //! Rdzeń nie używa `std::io`: wejście i wyjście to traity [`Input`] i [`Output`].
-//! Wszystko, czego nie umie jeszcze (funkcje elementarne = M3, bloki, `POWTORZ`,
-//! podprogramy…), kończy wykonanie błędem [`ErrorKind::Unsupported`], odróżnialnym od
+//! Wszystko, czego nie umie jeszcze (bęben, taśmy, translacja warunkowa…), kończy wykonanie błędem [`ErrorKind::Unsupported`], odróżnialnym od
 //! błędu programu.
 
 mod format;
 mod io;
 mod memory;
+mod units;
 
 pub use format::fmt_int;
 pub use io::{Input, Output, StringInput};
-use memory::{layout, parse_octal_value, BlockDecl};
+use memory::{parse_octal_value, plan_chapter, BlockDecl, UnitIn};
 pub use memory::{IL_IS_FATAL, MAX_POOL_WORDS, OUT_OF_POOL_IS_ERROR};
+use units::{fkey, split, Chapter, Ctx, Flow, Io, Unit, UnitSpan};
+pub use units::{MAX_CHAPTERS, RECURSION_IS_ERROR, STRICT_TYPES, UNSET_VALUE_IS_ERROR};
 
 use crate::ast::*;
 use crate::kw6;
-use crate::lexer::{Keyword, NumKind};
+use crate::lexer::NumKind;
 use crate::num::decimal::{
     format_fixed, format_float, parse_data_number, parse_flt_literal, DataNumber, PrintError,
 };
@@ -147,6 +152,28 @@ enum Ty {
     Frac,
 }
 
+/// Funkcje języka podstawiane do podprogramów tylko przez wartość, nie przez nazwę [G 302–312].
+fn is_value_only_function(name: &str) -> bool {
+    let k: String = name.chars().take(3).collect::<String>().to_uppercase();
+    matches!(
+        k.as_str(),
+        "MAX"
+            | "MIN"
+            | "MOD"
+            | "DIV"
+            | "SGN"
+            | "ABS"
+            | "ENT"
+            | "SUM"
+            | "ILN"
+            | "CHR"
+            | "BTM"
+            | "ADR"
+            | "ELM"
+            | "ODL"
+    )
+}
+
 fn key4(n: &Name) -> String {
     n.key4().to_uppercase()
 }
@@ -227,6 +254,132 @@ fn header_keys(prog: &Program) -> Result<Option<u32>, RunError> {
     Ok(found)
 }
 
+/// Deklaracje i etykiety jednostki (wynik analizy statycznej).
+struct UnitStatic {
+    declared: HashSet<String>,
+    labels: HashMap<String, usize>,
+}
+
+/// Analiza jednostki: `CALKOWITE`, kolejność deklaracji i użyć, etykiety, parowanie `POWTORZ`
+/// ze wskaźnikami zasięgu [G 65, 68, 80; 05 §1.3, §6.2; 06 §2.3]. Zakres to ciało jednostki.
+fn analyze_unit(
+    prog: &Program,
+    u: &UnitSpan,
+    inits: &mut HashMap<usize, Vec<(usize, bool)>>,
+    loop_start: &mut HashMap<usize, usize>,
+) -> Result<UnitStatic, RunError> {
+    let range = u.start..u.end;
+    let mut declared = HashSet::new();
+    for s in &prog.sentences[range.clone()] {
+        if let Stmt::Calkowite(items) = &s.node {
+            for it in items {
+                match it {
+                    DeclItem::Var(n) | DeclItem::Block(n) => {
+                        declared.insert(key4(n));
+                    }
+                    // Funkcja: typ wartości dla wywołań w tej jednostce [G 39–40, 08 §3.1].
+                    DeclItem::Func(n) => {
+                        declared.insert(key4(n));
+                        declared.insert(fkey(n));
+                    }
+                }
+            }
+        }
+    }
+    // Deklaracja musi poprzedzać użycie [G 65, 06 §2.3].
+    let mut used: HashSet<String> = HashSet::new();
+    let mut blocks_seen: HashSet<String> = HashSet::new();
+    for s in &prog.sentences[range.clone()] {
+        match &s.node {
+            Stmt::Calkowite(items) => {
+                for it in items {
+                    let (DeclItem::Var(n) | DeclItem::Block(n) | DeclItem::Func(n)) = it;
+                    if used.contains(&key4(n)) {
+                        return Err(program_error(
+                            s.line,
+                            None,
+                            format!("CALKOWITE : {n} po użyciu tej nazwy (deklaracja musi poprzedzać użycie)"),
+                        ));
+                    }
+                }
+            }
+            // Blok deklarowany raz (78), nie po użyciu zmiennej o tej nazwie [G 68, 80].
+            Stmt::Blok { names, .. } => {
+                for n in names {
+                    let k = key4(n);
+                    if !blocks_seen.insert(k.clone()) {
+                        return Err(program_error(
+                            s.line,
+                            None,
+                            format!("błąd translacji 78: blok {n} zadeklarowany powtórnie"),
+                        ));
+                    }
+                    if !used.insert(k) {
+                        return Err(program_error(
+                            s.line,
+                            None,
+                            format!("BLOK {n} po użyciu zmiennej o tej nazwie (G 68)"),
+                        ));
+                    }
+                }
+            }
+            Stmt::Tablica { name, .. } | Stmt::TablicaOktalna { name, .. } => {
+                if !blocks_seen.insert(key4(name)) || !used.insert(key4(name)) {
+                    return Err(program_error(
+                        s.line,
+                        None,
+                        format!("błąd translacji 77: nazwa tablicy {name} już użyta"),
+                    ));
+                }
+            }
+            other => stmt_names(other, &mut used),
+        }
+    }
+    // Etykiety: klucz 4 znaki [G 42], unikalne w jednostce [05 §1.3, PO 3.4: etykiety
+    // w podprogramach i programie głównym mogą się powtarzać, G 193].
+    let mut labels = HashMap::new();
+    for i in range.clone() {
+        for l in &prog.sentences[i].labels {
+            if labels.insert(l.key().to_uppercase(), i).is_some() {
+                return Err(program_error(
+                    prog.sentences[i].line,
+                    None,
+                    format!("etykieta „{}” zdefiniowana więcej niż raz", l.key()),
+                ));
+            }
+        }
+    }
+    // Parowanie `POWTORZ` ze wskaźnikami zasięgu: stos, najbliższy niesparowany [05 §6.2 p. 3].
+    let mut stack: Vec<(usize, bool)> = Vec::new();
+    for i in range {
+        let s = &prog.sentences[i];
+        for k in 0..s.stars {
+            stack.push((i, k >= s.stars - s.stars_after));
+        }
+        if matches!(s.node, Stmt::Powtorz { .. }) {
+            let Some((start, post)) = stack.pop() else {
+                // Błąd translacji 10 [G 378].
+                return Err(program_error(
+                    s.line,
+                    None,
+                    "błąd translacji 10: POWTORZ bez wskaźnika zasięgu (gwiazdki)",
+                ));
+            };
+            loop_start.insert(i, start);
+            inits.entry(start).or_default().push((i, post));
+        }
+    }
+    if let Some(&(i, _)) = stack.last() {
+        // Błąd translacji 26 [G 379].
+        return Err(program_error(
+            prog.sentences[i].line,
+            None,
+            "błąd translacji 26: więcej gwiazdek niż zdań POWTORZ",
+        ));
+    }
+    Ok(UnitStatic { declared, labels })
+}
+
 /// Jak sterowanie wchodzi na zdanie: decyduje, które inicjalizacje zasięgów `POWTORZ` się wykonują.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Entry {
@@ -242,11 +395,23 @@ enum Entry {
 /// Interpreter jednego programu.
 pub struct Interp<'p> {
     prog: &'p Program,
-    /// Klucze (4 znaki) nazw zadeklarowanych `CALKOWITE` [06 §2].
-    declared: HashSet<String>,
-    /// Klucz etykiety → indeks zdania.
-    labels: HashMap<String, usize>,
-    vars: HashMap<String, Value>,
+    /// Aktywny kontekst: jednostka (program główny lub podprogram) właśnie wykonywana.
+    ctx: Ctx,
+    /// Konteksty pozostałych jednostek bieżącego rozdziału (wpis aktywnej jest pusty).
+    ctxs: Vec<Ctx>,
+    chapters: Vec<Chapter>,
+    /// Indeks bieżącego rozdziału i jednostki w nim (0 = program główny).
+    cur_ch: usize,
+    cur_unit: usize,
+    /// Podprogramy w trakcie wykonania: wywołanie aktywnego to rekurencja [PO 6.1].
+    active: Vec<bool>,
+    /// Wartość funkcji ustawiona zdaniem `n ( ) = a` [G 207].
+    ret: Option<Value>,
+    /// Powód przerwania wywołania zagnieżdżonego (`STOP` w podprogramie).
+    halt: Option<Flow>,
+    /// Numer rozdziału startowego z `KONIEC : n` [G 219].
+    start_number: Option<u32>,
+    steps: u64,
     /// Literały ułamkowe programu (tekst → wartość), sprawdzone przy analizie [03 §3.1.1].
     literals: HashMap<String, Flt48>,
     /// `NIWELUJ NADMIARY` z czołówki [03 §7.2, G 253]; brak zdania = `NIE`.
@@ -264,141 +429,30 @@ pub struct Interp<'p> {
     inits: HashMap<usize, Vec<(usize, bool)>>,
     /// Indeks zdania `POWTORZ` → indeks zdania z początkiem zasięgu (etykieta `e1`).
     loop_start: HashMap<usize, usize>,
-    /// Bloki i tablice po kluczu (4 znaki) [06 §3, §4].
-    blocks: HashMap<String, BlockDecl>,
     /// Płaska pamięć bloków w słowach 24-bitowych [06 §10.1].
     mem: Vec<u32>,
-    /// Klucz bloku → indeksy zdań `STRUKTURA` w tekście [06 §5.4].
-    struct_stmts: HashMap<String, Vec<usize>>,
-    /// Indeks zdania `STRUKTURA` → klucz bloku → wymiary z ostatniego wykonania.
-    struct_dims: HashMap<usize, HashMap<String, Vec<usize>>>,
     /// Indeks wykonywanego zdania (wymiary `STRUKTURA` zależą od położenia w tekście).
     cur: usize,
 }
 
 impl<'p> Interp<'p> {
-    /// Analiza statyczna (deklaracje, etykiety, typy) i przygotowanie do uruchomienia.
+    /// Analiza statyczna (rozdziały, podprogramy, deklaracje, etykiety, typy) i przygotowanie do
+    /// uruchomienia. Każda jednostka jest analizowana osobno [G 193, 08 §4.6].
     pub fn new(prog: &'p Program) -> Result<Self, RunError> {
-        // Zasięg etykiet i typów zależy od rozdziałów i podprogramów (M4) [PO 3.4].
-        for s in &prog.sentences {
-            if let Stmt::Unsupported {
-                kind:
-                    UnsupportedKind::Keyword(
-                        Keyword::Rozdzial | Keyword::Podprogram | Keyword::KoniecRozdzialu,
-                    ),
-                ..
-            } = &s.node
-            {
-                return Err(unsupported(
-                    s.line,
-                    "rozdziały i podprogramy: nieobsługiwane (M4)",
-                ));
-            }
-        }
-        let mut declared = HashSet::new();
-        for s in &prog.sentences {
-            if let Stmt::Calkowite(items) = &s.node {
-                for it in items {
-                    match it {
-                        DeclItem::Var(n) | DeclItem::Block(n) | DeclItem::Func(n) => {
-                            declared.insert(key4(n));
-                        }
-                    }
-                }
-            }
-        }
-        // Deklaracja musi poprzedzać użycie [G 65, 06 §2.3].
-        let mut used: HashSet<String> = HashSet::new();
-        let mut blocks_seen: HashSet<String> = HashSet::new();
-        for s in &prog.sentences {
-            match &s.node {
-                Stmt::Calkowite(items) => {
-                    for it in items {
-                        let (DeclItem::Var(n) | DeclItem::Block(n) | DeclItem::Func(n)) = it;
-                        if used.contains(&key4(n)) {
-                            return Err(program_error(
-                                s.line,
-                                None,
-                                format!("CALKOWITE : {n} po użyciu tej nazwy (deklaracja musi poprzedzać użycie)"),
-                            ));
-                        }
-                    }
-                }
-                // Blok deklarowany raz (78), nie po użyciu zmiennej o tej nazwie [G 68, 80].
-                Stmt::Blok { names, .. } => {
-                    for n in names {
-                        let k = key4(n);
-                        if !blocks_seen.insert(k.clone()) {
-                            return Err(program_error(
-                                s.line,
-                                None,
-                                format!("błąd translacji 78: blok {n} zadeklarowany powtórnie"),
-                            ));
-                        }
-                        if !used.insert(k) {
-                            return Err(program_error(
-                                s.line,
-                                None,
-                                format!("BLOK {n} po użyciu zmiennej o tej nazwie (G 68)"),
-                            ));
-                        }
-                    }
-                }
-                Stmt::Tablica { name, .. } | Stmt::TablicaOktalna { name, .. } => {
-                    if !blocks_seen.insert(key4(name)) || !used.insert(key4(name)) {
-                        return Err(program_error(
-                            s.line,
-                            None,
-                            format!("błąd translacji 77: nazwa tablicy {name} już użyta"),
-                        ));
-                    }
-                }
-                other => stmt_names(other, &mut used),
-            }
-        }
-        // Etykiety: klucz 4 znaki [G 42], unikalne [05 §1.3].
-        let mut labels = HashMap::new();
-        for (i, s) in prog.sentences.iter().enumerate() {
-            for l in &s.labels {
-                if labels.insert(l.key().to_uppercase(), i).is_some() {
-                    return Err(program_error(
-                        s.line,
-                        None,
-                        format!("etykieta „{}” zdefiniowana więcej niż raz", l.key()),
-                    ));
-                }
-            }
-        }
+        let (spans, start_number) = split(prog)?;
+        // Translacja warunkowa jest nieobsługiwana (wykrywa ją wykonanie).
         let mode = overflow_mode(prog)?;
         let header_keys = header_keys(prog)?;
-        // Parowanie `POWTORZ` ze wskaźnikami zasięgu: stos, najbliższy niesparowany [05 §6.2 p. 3].
+        // Analiza jednostek: deklaracje, etykiety, parowanie `POWTORZ`.
         let mut inits: HashMap<usize, Vec<(usize, bool)>> = HashMap::new();
         let mut loop_start = HashMap::new();
-        let mut stack: Vec<(usize, bool)> = Vec::new();
-        for (i, s) in prog.sentences.iter().enumerate() {
-            for k in 0..s.stars {
-                stack.push((i, k >= s.stars - s.stars_after));
+        let mut statics: Vec<Vec<UnitStatic>> = Vec::new();
+        for ch in &spans {
+            let mut v = Vec::new();
+            for u in &ch.units {
+                v.push(analyze_unit(prog, u, &mut inits, &mut loop_start)?);
             }
-            if matches!(s.node, Stmt::Powtorz { .. }) {
-                let Some((start, post)) = stack.pop() else {
-                    // Błąd translacji 10 [G 378].
-                    return Err(program_error(
-                        s.line,
-                        None,
-                        "błąd translacji 10: POWTORZ bez wskaźnika zasięgu (gwiazdki)",
-                    ));
-                };
-                loop_start.insert(i, start);
-                inits.entry(start).or_default().push((i, post));
-            }
-        }
-        if let Some(&(i, _)) = stack.last() {
-            // Błąd translacji 26 [G 379].
-            return Err(program_error(
-                prog.sentences[i].line,
-                None,
-                "błąd translacji 26: więcej gwiazdek niż zdań POWTORZ",
-            ));
+            statics.push(v);
         }
         // Najpierw zewnętrzny (późniejszy POWTORZ), potem wewnętrzny; kolejność PO 6 [05 §6.6].
         for v in inits.values_mut() {
@@ -423,12 +477,93 @@ impl<'p> Interp<'p> {
                 }
             }
         }
-        let lay = layout(prog, &declared)?;
-        let it = Interp {
+        // Przydział pamięci: wspólny wierzchołek pola bloków programów głównych wszystkich
+        // rozdziałów, więc te same deklaracje `BLOK` dają te same adresy [G 216, 08 §6.6].
+        let mut plans = Vec::new();
+        for (ch, sts) in spans.iter().zip(&statics) {
+            let ins: Vec<UnitIn<'_>> = ch
+                .units
+                .iter()
+                .zip(sts)
+                .map(|(u, st)| UnitIn {
+                    start: u.start,
+                    end: u.end,
+                    declared: &st.declared,
+                    formal_blocks: u
+                        .args
+                        .iter()
+                        .chain(&u.results)
+                        .filter(|f| f.kind == FormalKind::Block)
+                        .map(|f| key4(&f.name))
+                        .collect(),
+                })
+                .collect();
+            plans.push(plan_chapter(prog, &ins)?);
+        }
+        let pool_top = plans
+            .iter()
+            .map(|p| p.main_block_words())
+            .max()
+            .unwrap_or(0);
+        let mut chapters = Vec::new();
+        let mut mem_len = pool_top;
+        for ((ch, sts), plan) in spans.into_iter().zip(statics).zip(plans) {
+            let lay = plan.place(pool_top)?;
+            mem_len = mem_len.max(lay.mem_len);
+            let mut by_name = HashMap::new();
+            let mut units = Vec::new();
+            for (i, ((u, st), ul)) in ch.units.into_iter().zip(sts).zip(lay.units).enumerate() {
+                let UnitSpan {
+                    start,
+                    end,
+                    name,
+                    results,
+                    args,
+                } = u;
+                if let Some(n) = &name {
+                    by_name.insert(n.key3().to_uppercase(), i);
+                }
+                let formal_funcs = args
+                    .iter()
+                    .filter(|f| f.kind == FormalKind::Func)
+                    .map(|f| f.name.key3().to_uppercase())
+                    .collect();
+                units.push(Unit {
+                    name: name.map(|n| n.text),
+                    start,
+                    end,
+                    results,
+                    args,
+                    proto: Ctx {
+                        declared: st.declared,
+                        labels: st.labels,
+                        blocks: ul.blocks,
+                        struct_stmts: ul.struct_stmts,
+                        formal_funcs,
+                        ..Ctx::default()
+                    },
+                });
+            }
+            chapters.push(Chapter {
+                number: ch.number,
+                units,
+                by_name,
+                tables: lay.tables,
+                zero_flt: lay.zero_flt,
+            });
+        }
+        let mut it = Interp {
             prog,
-            declared,
-            labels,
-            vars: HashMap::new(),
+            ctx: Ctx::default(),
+            ctxs: Vec::new(),
+            chapters,
+            cur_ch: 0,
+            cur_unit: 0,
+            active: Vec::new(),
+            ret: None,
+            halt: None,
+            start_number,
+            steps: 0,
             literals,
             mode,
             overflow: OverflowFlag::new(),
@@ -438,13 +573,10 @@ impl<'p> Interp<'p> {
             keys_from_header: header_keys.is_some(),
             inits,
             loop_start,
-            blocks: lay.blocks,
-            mem: lay.mem,
-            struct_stmts: lay.struct_stmts,
-            struct_dims: HashMap::new(),
+            mem: vec![0; mem_len],
             cur: 0,
         };
-        it.check()?;
+        it.check_all()?;
         Ok(it)
     }
 
@@ -481,7 +613,7 @@ impl<'p> Interp<'p> {
 
     /// Wartość zmiennej całkowitej po wykonaniu (do testów).
     pub fn int_var(&self, name: &str) -> Option<i32> {
-        match self.vars.get(&var_key(name)) {
+        match self.ctx.vars.get(&var_key(name)) {
             Some(Value::Int(v)) => Some(v.to_i32()),
             _ => None,
         }
@@ -489,7 +621,7 @@ impl<'p> Interp<'p> {
 
     /// Wartość zmiennej ułamkowej po wykonaniu (do testów).
     pub fn flt_var(&self, name: &str) -> Option<Flt48> {
-        match self.vars.get(&var_key(name)) {
+        match self.ctx.vars.get(&var_key(name)) {
             Some(Value::Flt(v)) => Some(*v),
             _ => None,
         }
@@ -498,7 +630,7 @@ impl<'p> Interp<'p> {
     // ---------------------------------------------------------------- analiza statyczna
 
     fn is_int_name(&self, n: &Name) -> bool {
-        self.declared.contains(&key4(n))
+        self.ctx.declared.contains(&key4(n))
     }
 
     /// Typ wyrażenia (`None` = nieznany) z kontrolą typów argumentów funkcji standardowych
@@ -514,17 +646,26 @@ impl<'p> Interp<'p> {
                     Ty::Frac
                 })),
                 Item::Var(n) => st.push(Some(self.name_ty(n))),
-                Item::Index { name, argc } => {
+                Item::Index { name, argc } if self.ctx.blocks.contains_key(&key4(name)) => {
                     self.check_indices(name, &mut st, *argc, line)?;
                     st.push(Some(self.name_ty(name)));
                 }
+                // Wywołanie funkcji definiowanej: rodzaje i typy argumentów [G 181, 186–188].
+                Item::Index { name, argc } => {
+                    let at = st.len().saturating_sub(*argc);
+                    let tys = st.split_off(at);
+                    self.check_call(name, &vec![ArgSpec::Expr; *argc], &tys, line)?;
+                    st.push(Some(self.call_ty(name)));
+                }
                 Item::UserCall { name, args } => {
                     let n = args.iter().filter(|a| matches!(a, ArgSpec::Expr)).count();
-                    st.truncate(st.len().saturating_sub(n));
-                    st.push(Some(self.name_ty(name)));
+                    let at = st.len().saturating_sub(n);
+                    let tys = st.split_off(at);
+                    self.check_call(name, args, &tys, line)?;
+                    st.push(Some(self.call_ty(name)));
                 }
                 // Nazwa zadeklarowanego bloku to element, nie funkcja [04 §9.1, review-M1 N6].
-                Item::Call { func, argc } if self.blocks.contains_key(&key4(func)) => {
+                Item::Call { func, argc } if self.ctx.blocks.contains_key(&key4(func)) => {
                     self.check_indices(func, &mut st, *argc, line)?;
                     st.push(Some(self.name_ty(func)));
                 }
@@ -593,6 +734,187 @@ impl<'p> Interp<'p> {
         Ok(st.pop().flatten())
     }
 
+    /// Kontrola statyczna wywołania `n (a1,…)`: nazwa musi być podprogramem rozdziału, funkcją
+    /// formalną lub funkcją języka (błąd 98), a rodzaje i typy argumentów zgodne z nagłówkiem
+    /// [G 181–188]. Brak numeru w G dla niezgodności: używamy 20 (błędna składnia), a dla typów
+    /// 30 i 23 jak przy funkcjach języka.
+    fn check_call(
+        &self,
+        name: &Name,
+        specs: &[ArgSpec],
+        tys: &[Option<Ty>],
+        line: u32,
+    ) -> Result<(), RunError> {
+        let k3 = name.key3().to_uppercase();
+        for s in specs {
+            match s {
+                ArgSpec::Block(b) if !self.ctx.blocks.contains_key(&key4(b)) => {
+                    return Err(program_error(
+                        line,
+                        None,
+                        format!("błąd translacji 98: brak deklaracji BLOK {b}"),
+                    ));
+                }
+                // Funkcje języka podstawiane tylko przez wartość [G 188, 302–312].
+                ArgSpec::Func(f) if is_value_only_function(&f.text) => {
+                    return Err(program_error(
+                        line,
+                        None,
+                        format!(
+                            "błąd translacji 20: funkcji języka {f} nie wolno podstawiać przez nazwę [G 188]"
+                        ),
+                    ));
+                }
+                ArgSpec::Func(f) if !self.known_func(f) => {
+                    return Err(program_error(
+                        line,
+                        None,
+                        format!("błąd translacji 98: brak deklaracji PODPROGRAM {f}"),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if self.ctx.formal_funcs.contains(&k3) {
+            return Ok(());
+        }
+        let ch = &self.chapters[self.cur_ch];
+        let Some(&u) = ch.by_name.get(&k3) else {
+            return if is_standard_function(&name.text) {
+                Ok(())
+            } else {
+                Err(program_error(
+                    line,
+                    None,
+                    format!("błąd translacji 98: brak deklaracji BLOK lub PODPROGRAM {name}"),
+                ))
+            };
+        };
+        let unit = &ch.units[u];
+        let nargs = unit.args.len();
+        let bad = |code: u32, msg: String| {
+            program_error(line, None, format!("błąd translacji {code}: {msg}"))
+        };
+        // Kropki na końcu nie podstawiają niczego (`F(.)` dla funkcji bez argumentów) [G 183, 187].
+        let used = specs
+            .iter()
+            .rposition(|s| !matches!(s, ArgSpec::Empty))
+            .map_or(0, |p| p + 1);
+        if used > nargs + unit.results.len() {
+            return Err(bad(
+                20,
+                format!("zbyt dużo argumentów wywołania {name} [G 186]"),
+            ));
+        }
+        let mut tys = tys.iter();
+        for (pos, spec) in specs.iter().enumerate().take(used) {
+            let formal = if pos < nargs {
+                &unit.args[pos]
+            } else {
+                &unit.results[pos - nargs]
+            };
+            let ty = if matches!(spec, ArgSpec::Expr) {
+                tys.next().copied().flatten()
+            } else {
+                None
+            };
+            let ok = match (spec, formal.kind) {
+                (ArgSpec::Empty, _) => true,
+                (ArgSpec::Expr, FormalKind::Var) | (ArgSpec::Func(_), FormalKind::Func) => {
+                    pos < nargs
+                }
+                (ArgSpec::Block(_), FormalKind::Block) => true,
+                _ => false,
+            };
+            if !ok {
+                return Err(bad(
+                    20,
+                    format!(
+                        "niezgodność rodzajów argumentów w wywołaniu {name}, pozycja {} [G 181, 186]",
+                        pos + 1
+                    ),
+                ));
+            }
+            let fk = key4(&formal.name);
+            if let (Some(t), FormalKind::Var) = (ty, formal.kind) {
+                let want = if unit.proto.declared.contains(&fk) {
+                    Ty::Int
+                } else {
+                    Ty::Frac
+                };
+                if t != want {
+                    return Err(bad(
+                        if want == Ty::Int { 30 } else { 23 },
+                        format!(
+                            "niezgodność typów argumentu {} wywołania {name} [G 181, PO 6.2]",
+                            formal.name
+                        ),
+                    ));
+                }
+            }
+            if let (ArgSpec::Block(b), FormalKind::Block) = (spec, formal.kind) {
+                let actual_int = self.ctx.blocks[&key4(b)].int;
+                if unit.proto.declared.contains(&fk) != actual_int {
+                    return Err(bad(
+                        20,
+                        format!("niezgodność typów bloków {b} i {} [G 181]", formal.name),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Czy nazwa oznacza funkcję formalną, podprogram rozdziału albo funkcję języka.
+    fn known_func(&self, n: &Name) -> bool {
+        let k3 = n.key3().to_uppercase();
+        self.ctx.formal_funcs.contains(&k3)
+            || self.chapters[self.cur_ch].by_name.contains_key(&k3)
+            || is_standard_function(&n.text)
+    }
+
+    /// Formuła operacyjna: lista wyników zgodna z nagłówkiem [G 183, 186].
+    fn check_formula(&self, results: &[Formal], call: &Expr, line: u32) -> Result<(), RunError> {
+        let name = match call.items.last() {
+            Some(
+                Item::UserCall { name, .. }
+                | Item::Index { name, .. }
+                | Item::Call { func: name, .. }
+                | Item::Var(name),
+            ) => name,
+            _ => return Ok(()),
+        };
+        let ch = &self.chapters[self.cur_ch];
+        let Some(&u) = ch.by_name.get(&name.key3().to_uppercase()) else {
+            return Ok(());
+        };
+        let formal = &ch.units[u].results;
+        let bad = |msg: String| program_error(line, None, format!("błąd translacji 20: {msg}"));
+        if !results.is_empty() && results.len() != formal.len() {
+            return Err(bad(format!(
+                "lista wyników formuły ({}) różna od listy wyników podprogramu {name} ({}) [G 183]",
+                results.len(),
+                formal.len()
+            )));
+        }
+        for (r, f) in results.iter().zip(formal) {
+            if r.kind != f.kind {
+                return Err(bad(format!(
+                    "niezgodność rodzajów wyniku {} [G 183, 186]",
+                    r.name
+                )));
+            }
+            if r.kind == FormalKind::Block && !self.ctx.blocks.contains_key(&key4(&r.name)) {
+                return Err(program_error(
+                    line,
+                    None,
+                    format!("błąd translacji 98: brak deklaracji BLOK {}", r.name),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Zdejmuje typy indeksów elementu bloku; ułamkowy indeks to błąd translacji 30 [G 38, 379].
     fn check_indices(
         &self,
@@ -603,7 +925,7 @@ impl<'p> Interp<'p> {
     ) -> Result<(), RunError> {
         let at = st.len().saturating_sub(argc);
         let args = st.split_off(at);
-        if self.blocks.contains_key(&key4(name)) && args.contains(&Some(Ty::Frac)) {
+        if self.ctx.blocks.contains_key(&key4(name)) && args.contains(&Some(Ty::Frac)) {
             return Err(program_error(
                 line,
                 None,
@@ -634,7 +956,7 @@ impl<'p> Interp<'p> {
 
     /// Zmienna indeksowana wymaga zadeklarowanego bloku: błąd translacji 33 [G 380].
     fn need_block(&self, n: &Name, line: u32) -> Result<(), RunError> {
-        if self.blocks.contains_key(&key4(n)) {
+        if self.ctx.blocks.contains_key(&key4(n)) {
             Ok(())
         } else {
             Err(program_error(
@@ -647,7 +969,7 @@ impl<'p> Interp<'p> {
 
     fn check_target(&self, t: &Target, line: u32) -> Result<(), RunError> {
         if let Target::Label(l) = t {
-            if !self.labels.contains_key(&l.key().to_uppercase()) {
+            if !self.ctx.labels.contains_key(&l.key().to_uppercase()) {
                 return Err(program_error(
                     line,
                     None,
@@ -658,9 +980,27 @@ impl<'p> Interp<'p> {
         Ok(())
     }
 
+    /// Błędy wykrywane przed uruchomieniem, osobno dla każdej jednostki każdego rozdziału.
+    fn check_all(&mut self) -> Result<(), RunError> {
+        for ch in 0..self.chapters.len() {
+            for u in 0..self.chapters[ch].units.len() {
+                let unit = &self.chapters[ch].units[u];
+                let (start, end) = (unit.start, unit.end);
+                self.ctx = unit.proto.clone();
+                self.cur_ch = ch;
+                self.cur_unit = u;
+                self.check_range(start, end)?;
+            }
+        }
+        self.ctx = Ctx::default();
+        self.cur_ch = 0;
+        self.cur_unit = 0;
+        Ok(())
+    }
+
     /// Błędy wykrywane przed uruchomieniem: etykiety i typy parametrów [G 111–112, 118–121].
-    fn check(&self) -> Result<(), RunError> {
-        for s in &self.prog.sentences {
+    fn check_range(&self, start: usize, end: usize) -> Result<(), RunError> {
+        for s in &self.prog.sentences[start..end] {
             let line = s.line;
             for e in stmt_exprs(&s.node) {
                 self.typecheck(e, line)?;
@@ -741,7 +1081,7 @@ impl<'p> Interp<'p> {
                 Stmt::CzytajWiersz(names) | Stmt::DrukujWiersz(names) => {
                     for n in names {
                         self.need_block(n, line)?;
-                        if !self.blocks[&key4(n)].int {
+                        if !self.ctx.blocks[&key4(n)].int {
                             return Err(program_error(
                                 line,
                                 None,
@@ -809,6 +1149,36 @@ impl<'p> Interp<'p> {
                 }
                 Stmt::Linia(Some(e)) => self.need_int(e, line, "argument LINIA")?,
                 Stmt::Spacja(Some(e)) => self.need_int(e, line, "argument SPACJA")?,
+                // Numer rozdziału: całkowity, stała ≤ 32000 (błąd 35) [G 212, 378–380].
+                Stmt::IdzDoRozdzialu(e) => {
+                    self.need_int(e, line, "numer rozdziału")?;
+                    if let [Item::Num(n)] = &e.items[..] {
+                        if n.text.parse::<u64>().is_ok_and(|v| v > 32000) {
+                            return Err(program_error(
+                                line,
+                                None,
+                                "błąd translacji 35: za duży parametr IDZ DO ROZDZIALU",
+                            ));
+                        }
+                    }
+                }
+                // Lista wyników zgodna z nagłówkiem podprogramu [G 183, 186].
+                Stmt::Operacyjna { results, call } => self.check_formula(results, call, line)?,
+                Stmt::FuncValueLogic { value, .. } => {
+                    for it in &value.items {
+                        if let LogItem::ShiftVar { name, .. } = it {
+                            if !self.is_int_name(name) {
+                                return Err(program_error(
+                                    line,
+                                    None,
+                                    format!(
+                                        "błąd translacji 38: ułamkowa liczba przesunięć ({name})"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -869,10 +1239,23 @@ impl<'p> Interp<'p> {
         self.flt(r, line)
     }
 
-    /// Wartość wyrażenia: pętla po RPN ze stosem wartości (bez rekurencji).
-    fn eval(&mut self, e: &Expr, line: u32) -> Result<Value, RunError> {
+    /// Wartość wyrażenia: pętla po RPN ze stosem wartości (bez rekurencji wyrażeń).
+    fn eval(&mut self, io: &mut Io<'_>, e: &Expr, line: u32) -> Result<Value, RunError> {
         let mut st: Vec<Value> = Vec::with_capacity(8);
-        for (pi, it) in e.items.iter().enumerate() {
+        self.eval_items(io, &e.items, &mut st, line)?;
+        Ok(st.pop().expect("RPN: puste wyrażenie"))
+    }
+
+    /// Wykonuje elementy RPN na podanym stosie. Wywołanie funkcji definiowanej uruchamia jej
+    /// podprogram w miejscu, a po powrocie wyrażenie liczy się dalej [G 202].
+    fn eval_items(
+        &mut self,
+        io: &mut Io<'_>,
+        items: &[Item],
+        st: &mut Vec<Value>,
+        line: u32,
+    ) -> Result<(), RunError> {
+        for (pi, it) in items.iter().enumerate() {
             match it {
                 Item::Num(n) => {
                     if n.kind == NumKind::Int {
@@ -885,7 +1268,7 @@ impl<'p> Interp<'p> {
                     }
                 }
                 // Nazwa bloku bez indeksów to element zerowy [G 38, 06 §3.7].
-                Item::Var(n) if self.blocks.contains_key(&key4(n)) => {
+                Item::Var(n) if self.ctx.blocks.contains_key(&key4(n)) => {
                     let v = self.read_elem(n, &[], line)?;
                     st.push(v);
                 }
@@ -896,10 +1279,10 @@ impl<'p> Interp<'p> {
                     } else {
                         Value::Flt(Flt48::ZERO)
                     };
-                    st.push(self.vars.get(&key4(n)).copied().unwrap_or(zero));
+                    st.push(self.ctx.vars.get(&key4(n)).copied().unwrap_or(zero));
                 }
                 Item::Index { name, argc } | Item::Call { func: name, argc }
-                    if self.blocks.contains_key(&key4(name)) =>
+                    if self.ctx.blocks.contains_key(&key4(name)) =>
                 {
                     let at = st.len() - argc;
                     let idx = self.int_indices(&st[at..], line)?;
@@ -907,17 +1290,19 @@ impl<'p> Interp<'p> {
                     let v = self.read_elem(name, &idx, line)?;
                     st.push(v);
                 }
-                Item::Index { .. } => {
-                    return Err(unsupported(
-                        line,
-                        "funkcja definiowana lub niezadeklarowany blok (M4)",
-                    ))
+                Item::Index { name, argc } => {
+                    let at = st.len() - argc;
+                    let vals = st.split_off(at);
+                    let specs = vec![ArgSpec::Expr; *argc];
+                    let v = self.call_function(io, name, &specs, vals, line)?;
+                    st.push(v);
                 }
-                Item::UserCall { .. } => {
-                    return Err(unsupported(
-                        line,
-                        "funkcje definiowane: nieobsługiwane (M4)",
-                    ))
+                Item::UserCall { name, args } => {
+                    let n = args.iter().filter(|a| matches!(a, ArgSpec::Expr)).count();
+                    let at = st.len() - n;
+                    let vals = st.split_off(at);
+                    let v = self.call_function(io, name, args, vals, line)?;
+                    st.push(v);
                 }
                 Item::Neg { .. } => {
                     let v = st.pop().expect("RPN: brak operandu");
@@ -931,7 +1316,7 @@ impl<'p> Interp<'p> {
                     // `ELM(A)`, `ADR(A)`: argumentem jest nazwa bloku, nie wartość [G 308–309].
                     let k3 = func.key3().to_uppercase();
                     if *argc == 1 && pi > 0 && (k3 == "ELM" || k3 == "ADR") {
-                        if let Item::Var(n) = &e.items[pi - 1] {
+                        if let Item::Var(n) = &items[pi - 1] {
                             if let Some(v) = self.elm_adr(&k3, n) {
                                 st.pop();
                                 st.push(v);
@@ -952,12 +1337,18 @@ impl<'p> Interp<'p> {
                 }
             }
         }
-        Ok(st.pop().expect("RPN: puste wyrażenie"))
+        Ok(())
     }
 
     /// Wartość wyrażenia wymaganego jako całkowite (parametr wydruku, indeks…).
-    fn eval_int(&mut self, e: &Expr, line: u32, what: &str) -> Result<Int24, RunError> {
-        match self.eval(e, line)? {
+    fn eval_int(
+        &mut self,
+        io: &mut Io<'_>,
+        e: &Expr,
+        line: u32,
+        what: &str,
+    ) -> Result<Int24, RunError> {
+        match self.eval(io, e, line)? {
             Value::Int(i) => Ok(i),
             Value::Flt(_) => Err(program_error(
                 line,
@@ -1139,20 +1530,88 @@ impl<'p> Interp<'p> {
 
     // ---------------------------------------------------------------- wykonanie
 
-    /// Wykonuje program od początku.
+    /// Wykonuje program: od rozdziału wskazanego `KONIEC : n`, inaczej od pierwszego w tekście
+    /// [G 219]. `IDZ DO ROZDZIALU` wczytuje rozdział na nowo [G 215].
     pub fn run(
         &mut self,
         input: &mut dyn Input,
         out: &mut dyn Output,
     ) -> Result<Termination, RunError> {
+        let mut io = Io { input, out };
+        let rn = |n: i64, line: u32| {
+            // Błąd RN: nie istnieje rozdział o tym numerze; stop, przyczyna 2 [G 389, 10 §3.2].
+            program_error(
+                line,
+                Some("RN"),
+                format!("nie istnieje rozdział o numerze {n} (przyczyna 2)"),
+            )
+        };
+        let mut ch = match self.start_number {
+            None => 0,
+            Some(n) => self
+                .find_chapter(i64::from(n))
+                .ok_or_else(|| rn(i64::from(n), 0))?,
+        };
+        self.steps = 0;
+        loop {
+            self.enter_chapter(ch);
+            let start = self.chapters[ch].units[0].start;
+            match self.exec(&mut io, start)? {
+                Flow::Term(t) => return Ok(t),
+                Flow::Chapter(n, line) => ch = self.find_chapter(n).ok_or_else(|| rn(n, line))?,
+                Flow::Return => {
+                    return Err(program_error(0, None, "WROC poza podprogramem"));
+                }
+            }
+        }
+    }
+
+    /// Wykonuje zdania bieżącej jednostki od `pc` do `WROC`, `STOP`, `KONIEC` lub
+    /// `IDZ DO ROZDZIALU`. Przerwanie z zagnieżdżonego wywołania (`halt`) wraca jako wynik.
+    fn exec(&mut self, io: &mut Io<'_>, pc: usize) -> Result<Flow, RunError> {
+        match self.exec_stmts(io, pc) {
+            Err(_) if self.halt.is_some() => Ok(self.halt.take().expect("halt")),
+            r => r,
+        }
+    }
+
+    fn exec_stmts(&mut self, io: &mut Io<'_>, start: usize) -> Result<Flow, RunError> {
         let prog = self.prog;
-        let n = prog.sentences.len();
-        let mut pc = 0usize;
-        let mut steps = 0u64;
+        let unit_end = self.chapters[self.cur_ch].units[self.cur_unit].end;
+        let mut pc = start;
         let mut entry = Entry::Fall;
-        while pc < n {
-            steps += 1;
-            if steps > self.max_steps {
+        loop {
+            // Koniec jednostki: program główny kończy się na `KONIEC`/końcu tekstu, a spadanie
+            // do podprogramu lub z podprogramu bez `WROC` jest błędem programisty [G 197–198, 08 §2.2].
+            if pc >= unit_end {
+                let last_line = prog
+                    .sentences
+                    .get(pc)
+                    .or(prog.sentences.last())
+                    .map_or(0, |s| s.line);
+                let next = prog.sentences.get(pc).map(|s| &s.node);
+                // Pusty program główny (same definicje podprogramów, np. fragmenty z podręczników)
+                // kończy się od razu: nie ma zdania, z którego można „spaść” (polityka własna).
+                let empty_main = self.cur_unit == 0 && start >= unit_end;
+                if !empty_main
+                    && (self.cur_unit != 0 || matches!(next, Some(Stmt::Podprogram { .. })))
+                {
+                    return Err(program_error(
+                        last_line,
+                        None,
+                        "wykonanie spadło poza koniec jednostki: brak WROC lub STOP przed następnym podprogramem (G 197–198)",
+                    ));
+                }
+                if matches!(next, Some(Stmt::Koniec(_))) {
+                    if KONIEC_WITHOUT_STOP_IS_ERROR {
+                        return Err(program_error(last_line, None, "KONIEC bez STOP (PO 3.1)"));
+                    }
+                    return Ok(Flow::Term(Termination::Koniec));
+                }
+                return Ok(Flow::Term(Termination::EndOfText));
+            }
+            self.steps += 1;
+            if self.steps > self.max_steps {
                 return Err(RunError {
                     kind: ErrorKind::StepLimit,
                     code: None,
@@ -1180,7 +1639,7 @@ impl<'p> Interp<'p> {
                     }
                 };
                 for p in todo {
-                    self.init_loop(p)?;
+                    self.init_loop(io, p)?;
                 }
                 self.cur = pc;
             }
@@ -1188,21 +1647,21 @@ impl<'p> Interp<'p> {
             let mut next = pc + 1;
             match &s.node {
                 Stmt::Assign { target, value } => match target {
-                    LValue::Var(name) if self.blocks.contains_key(&key4(name)) => {
-                        let v = self.eval(value, line)?;
+                    LValue::Var(name) if self.ctx.blocks.contains_key(&key4(name)) => {
+                        let v = self.eval(io, value, line)?;
                         self.write_elem(name, &[], v, line)?;
                     }
                     LValue::Var(name) => {
-                        let v = self.eval(value, line)?;
+                        let v = self.eval(io, value, line)?;
                         let v = self.convert(self.is_int_name(name), v);
-                        self.vars.insert(key4(name), v);
+                        self.ctx.vars.insert(key4(name), v);
                     }
                     LValue::Elem { name, indices } => {
-                        if !self.blocks.contains_key(&key4(name)) {
+                        if !self.ctx.blocks.contains_key(&key4(name)) {
                             return Err(unsupported(line, "zmienna indeksowana nieznanego bloku"));
                         }
-                        let idx = self.eval_indices(indices, line)?;
-                        let v = self.eval(value, line)?;
+                        let idx = self.eval_indices(io, indices, line)?;
+                        let v = self.eval(io, value, line)?;
                         self.write_elem(name, &idx, v, line)?;
                     }
                 },
@@ -1210,13 +1669,17 @@ impl<'p> Interp<'p> {
                     name,
                     indices,
                     value,
-                } => self.assign_multi(name, indices, value, line)?,
-                Stmt::Struktura { dims, names } => self.exec_struktura(pc, dims, names, line)?,
+                } => self.assign_multi(io, name, indices, value, line)?,
+                Stmt::Struktura { dims, names } => {
+                    self.exec_struktura(io, pc, dims, names, line)?
+                }
                 // Deklaracje działają statycznie; dane `TABLICA` omijane przy wykonaniu [G 73–74].
                 Stmt::Blok { .. } | Stmt::Tablica { .. } | Stmt::TablicaOktalna { .. } => {}
                 Stmt::SkoczDo(t) => next = self.resolve(t, pc, &mut entry),
                 Stmt::SkoczWedlug { index, targets } => {
-                    let i = self.eval_int(index, line, "numer w SKOCZ WEDLUG")?.to_i32();
+                    let i = self
+                        .eval_int(io, index, line, "numer w SKOCZ WEDLUG")?
+                        .to_i32();
                     // Numeracja od 0; poza zakresem błąd [05 §5, PO 3.3: 0..n, błąd poza].
                     let t = usize::try_from(i).ok().and_then(|i| targets.get(i));
                     match t {
@@ -1241,8 +1704,8 @@ impl<'p> Interp<'p> {
                     else_,
                 } => {
                     // Najpierw a, potem b [G 85]; dwa zera: `>` fałsz, `=` prawda [G 85, 87].
-                    let a = self.eval(left, line)?;
-                    let b = self.eval(right, line)?;
+                    let a = self.eval(io, left, line)?;
+                    let b = self.eval(io, right, line)?;
                     let (gt, eq) = match (a, b) {
                         (Value::Int(x), Value::Int(y)) => (x > y, x == y),
                         // Mieszane typy: całkowita sprowadzana do ułamkowej [04 §6].
@@ -1264,7 +1727,7 @@ impl<'p> Interp<'p> {
                 }
                 // Stan klucza w rejestrze kluczy; numer 0..23 [G 105, 05 §8].
                 Stmt::GdyKlucz { key, then_, else_ } => {
-                    let k = self.eval_int(key, line, "numer klucza")?.to_i32();
+                    let k = self.eval_int(io, key, line, "numer klucza")?.to_i32();
                     let Some(k) = u8::try_from(k).ok().filter(|&k| k < KEY_COUNT) else {
                         return Err(program_error(
                             line,
@@ -1276,7 +1739,7 @@ impl<'p> Interp<'p> {
                     next = self.resolve(if yes { then_ } else { else_ }, pc, &mut entry);
                 }
                 Stmt::Powtorz { .. } => {
-                    if let Some(start) = self.step_loop(pc)? {
+                    if let Some(start) = self.step_loop(io, pc)? {
                         next = start;
                         entry = Entry::After(pc);
                     }
@@ -1287,13 +1750,13 @@ impl<'p> Interp<'p> {
                         Some(Target::Next) => Some("NASTEPNY".to_string()),
                         None => None,
                     };
-                    return Ok(Termination::Stop(label));
+                    return Ok(Flow::Term(Termination::Stop(label)));
                 }
                 Stmt::Koniec(_) => {
                     if KONIEC_WITHOUT_STOP_IS_ERROR {
                         return Err(program_error(line, None, "KONIEC bez STOP (PO 3.1)"));
                     }
-                    return Ok(Termination::Koniec);
+                    return Ok(Flow::Term(Termination::Koniec));
                 }
                 Stmt::Calkowite(_) => {}
                 Stmt::Drukuj { params, items } => {
@@ -1301,59 +1764,88 @@ impl<'p> Interp<'p> {
                     for it in items {
                         let mut a = [0i32; 3];
                         for (k, p) in params.iter().enumerate() {
-                            a[k] = self.eval_int(p, line, "parametr DRUKUJ")?.to_i32();
+                            a[k] = self.eval_int(io, p, line, "parametr DRUKUJ")?.to_i32();
                         }
-                        let x = self.eval(it, line)?;
-                        out.put_str(&self.print_value(x, &a[..params.len()], line)?);
+                        let x = self.eval(io, it, line)?;
+                        io.out
+                            .put_str(&self.print_value(x, &a[..params.len()], line)?);
                     }
                 }
                 Stmt::Tekst { lines } => {
                     for l in lines {
-                        out.put_str(trim_insignificant(&l.text));
+                        io.out.put_str(trim_insignificant(&l.text));
                     }
                 }
-                Stmt::TekstWierszy { lines, .. } => put_lines_verbatim(out, lines),
+                Stmt::TekstWierszy { lines, .. } => put_lines_verbatim(&mut *io.out, lines),
                 Stmt::Linia(arg) => {
-                    let n = self.count_arg(arg.as_ref(), line)?;
+                    let n = self.count_arg(io, arg.as_ref(), line)?;
                     if n == 0 {
-                        out.put_str("\r"); // LINIA 0 = CR bez NL [G 120]
+                        io.out.put_str("\r"); // LINIA 0 = CR bez NL [G 120]
                     } else {
-                        out.put_str(&"\n".repeat(n));
+                        io.out.put_str(&"\n".repeat(n));
                     }
                 }
                 Stmt::Spacja(arg) => {
-                    let n = self.count_arg(arg.as_ref(), line)?;
-                    out.put_str(&" ".repeat(n));
+                    let n = self.count_arg(io, arg.as_ref(), line)?;
+                    io.out.put_str(&" ".repeat(n));
                 }
-                Stmt::Strona => out.put_str("\x0c"),
-                Stmt::Czytaj(items) => self.exec_czytaj(items, input, line, false)?,
-                Stmt::CzytajOktalnie(items) => self.exec_czytaj(items, input, line, true)?,
+                Stmt::Strona => io.out.put_str("\x0c"),
+                Stmt::Czytaj(items) => self.exec_czytaj(io, items, line, false)?,
+                Stmt::CzytajOktalnie(items) => self.exec_czytaj(io, items, line, true)?,
                 Stmt::DrukujOktalnie(items) => {
                     for it in items {
-                        let text = match self.eval(it, line)? {
+                        let text = match self.eval(io, it, line)? {
                             Value::Int(i) => octal::fmt_octal_short(i.to_word()),
                             Value::Flt(f) => {
                                 let (a, b) = f.to_words();
                                 octal::fmt_octal_long(a, b)
                             }
                         };
-                        out.put_str(&text);
+                        io.out.put_str(&text);
                     }
                 }
                 Stmt::CzytajWiersz(names) => {
                     for n in names {
-                        self.read_line_block(input, n, line)?;
+                        self.read_line_block(&mut *io.input, n, line)?;
                     }
                 }
                 Stmt::DrukujWiersz(names) => {
                     for n in names {
                         let text = self.print_line_block(n, line)?;
-                        out.put_str(&text);
+                        io.out.put_str(&text);
                     }
                 }
                 Stmt::LogicAssign { target, value } => {
                     let w = self.eval_logic(value, line)?;
                     self.assign_logic(target, w, line)?;
+                }
+                Stmt::Wroc => return Ok(Flow::Return),
+                Stmt::KoniecRozdzialu => {}
+                Stmt::IdzDoRozdzialu(e) => {
+                    let n = self.eval_int(io, e, line, "numer rozdziału")?.to_i32();
+                    return Ok(Flow::Chapter(i64::from(n), line));
+                }
+                Stmt::Operacyjna { results, call } => self.exec_formula(io, results, call, line)?,
+                Stmt::Podstaw { call } => self.exec_podstaw(io, call, line)?,
+                // Wartość funkcji bez zamiany typów [G 207].
+                Stmt::FuncValue { value, .. } => {
+                    let v = self.eval(io, value, line)?;
+                    self.ret = Some(v);
+                }
+                Stmt::FuncValueLogic { value, .. } => {
+                    let v = match self.eval_logic(value, line)? {
+                        octal::OctWord::Short(a) => Value::Int(Int24::from_word(a)),
+                        octal::OctWord::Long(a, b) => Value::Flt(Flt48::from_words(a, b)),
+                    };
+                    self.ret = Some(v);
+                }
+                // Granice jednostek wyznacza `split`; te zdania nie trafiają do ciała.
+                Stmt::Podprogram { .. } | Stmt::Rozdzial(_) => {
+                    return Err(program_error(
+                        line,
+                        None,
+                        "wewnętrzny błąd: zdanie granicy jednostki w ciele",
+                    ));
                 }
                 Stmt::Unsupported { .. } => {
                     return Err(unsupported(
@@ -1364,7 +1856,6 @@ impl<'p> Interp<'p> {
             }
             pc = next;
         }
-        Ok(Termination::EndOfText)
     }
 
     fn resolve(&self, t: &Target, pc: usize, entry: &mut Entry) -> usize {
@@ -1373,14 +1864,15 @@ impl<'p> Interp<'p> {
             // Istnienie etykiet sprawdza `check`.
             Target::Label(l) => {
                 *entry = Entry::Jump;
-                self.labels[&l.key().to_uppercase()]
+                self.ctx.labels[&l.key().to_uppercase()]
             }
         }
     }
 
     /// Wartość zmiennej sterującej (bez wartości: 0 [G 58]).
     fn var_value(&self, n: &Name) -> Value {
-        self.vars
+        self.ctx
+            .vars
             .get(&key4(n))
             .copied()
             .unwrap_or(if self.is_int_name(n) {
@@ -1390,22 +1882,40 @@ impl<'p> Interp<'p> {
             })
     }
 
+    /// Zmienna sterująca `POWTORZ`; nazwa bloku `BLOK (0)` to jego element zerowy [G 38].
+    fn loop_var(&self, n: &Name, line: u32) -> Result<Value, RunError> {
+        if self.ctx.blocks.contains_key(&key4(n)) {
+            self.read_elem(n, &[], line)
+        } else {
+            Ok(self.var_value(n))
+        }
+    }
+
+    /// Zapis zmiennej prostej; nazwa bloku `BLOK (0)` oznacza jego element zerowy [G 38].
+    fn set_simple(&mut self, n: &Name, v: Value, line: u32) -> Result<(), RunError> {
+        if self.ctx.blocks.contains_key(&key4(n)) {
+            self.write_elem(n, &[], v, line)
+        } else {
+            self.ctx.vars.insert(key4(n), v);
+            Ok(())
+        }
+    }
+
     /// `i = j` wskaźnika zasięgu dla zdania `POWTORZ` o indeksie `p` [G 93, 96].
-    fn init_loop(&mut self, p: usize) -> Result<(), RunError> {
+    fn init_loop(&mut self, io: &mut Io<'_>, p: usize) -> Result<(), RunError> {
         let s = &self.prog.sentences[p];
         let Stmt::Powtorz { var, start, .. } = &s.node else {
             unreachable!("parowanie wskazuje tylko POWTORZ")
         };
         self.cur = p;
-        let v = self.eval(start, s.line)?;
+        let v = self.eval(io, start, s.line)?;
         let v = self.convert(self.is_int_name(var), v);
-        self.vars.insert(key4(var), v);
-        Ok(())
+        self.set_simple(var, v, s.line)
     }
 
     /// Zdanie `POWTORZ` o indeksie `p`: test po ciele, krok, powrót [05 §6.3–6.4, G 93, 96].
     /// Zwraca indeks zdania, na które wraca pętla, albo `None` przy wyjściu.
-    fn step_loop(&mut self, p: usize) -> Result<Option<usize>, RunError> {
+    fn step_loop(&mut self, io: &mut Io<'_>, p: usize) -> Result<Option<usize>, RunError> {
         let s = &self.prog.sentences[p];
         let line = s.line;
         let Stmt::Powtorz {
@@ -1414,14 +1924,14 @@ impl<'p> Interp<'p> {
         else {
             unreachable!()
         };
-        let i = self.var_value(var);
-        let l = self.eval(limit, line)?;
+        let i = self.loop_var(var, line)?;
+        let l = self.eval(io, limit, line)?;
         let done = match (i, l) {
             // Całkowite: `GDY i = l` [G 93].
             (Value::Int(a), Value::Int(b)) => a == b,
             // Ułamkowe: `GDY ABS(k/2) > ABS(i-l)` [G 96–97]; k liczone przy każdym teście.
             _ => {
-                let k = self.eval(step, line)?;
+                let k = self.eval(io, step, line)?;
                 let half = self.binary(BinOp::Div, k, Value::Int(Int24::from_i64(2).0), line)?;
                 let diff = self.binary(BinOp::Sub, i, l, line)?;
                 half.to_flt().abs().gt(diff.to_flt().abs())
@@ -1430,10 +1940,10 @@ impl<'p> Interp<'p> {
         if done {
             return Ok(None);
         }
-        let k = self.eval(step, line)?;
+        let k = self.eval(io, step, line)?;
         let v = self.binary(BinOp::Add, i, k, line)?;
         let v = self.convert(self.is_int_name(var), v);
-        self.vars.insert(key4(var), v);
+        self.set_simple(var, v, line)?;
         Ok(Some(self.loop_start[&p]))
     }
 
@@ -1465,10 +1975,18 @@ impl<'p> Interp<'p> {
     }
 
     /// Liczba powtórzeń dla `SPACJA`/`LINIA`: wartość bezwzględna argumentu, domyślnie 1 [G 118, 120].
-    fn count_arg(&mut self, arg: Option<&Expr>, line: u32) -> Result<usize, RunError> {
+    fn count_arg(
+        &mut self,
+        io: &mut Io<'_>,
+        arg: Option<&Expr>,
+        line: u32,
+    ) -> Result<usize, RunError> {
         Ok(match arg {
             None => 1,
-            Some(e) => self.eval_int(e, line, "argument")?.to_i32().unsigned_abs() as usize,
+            Some(e) => self
+                .eval_int(io, e, line, "argument")?
+                .to_i32()
+                .unsigned_abs() as usize,
         })
     }
 }
@@ -1535,6 +2053,8 @@ fn stmt_names(s: &Stmt, out: &mut HashSet<String>) {
         Stmt::Drukuj { params, items } => params.iter().chain(items).for_each(|e| expr(e, out)),
         Stmt::Linia(Some(e)) | Stmt::Spacja(Some(e)) => expr(e, out),
         Stmt::DrukujOktalnie(items) => items.iter().for_each(|e| expr(e, out)),
+        Stmt::Podstaw { call } | Stmt::Operacyjna { call, .. } => expr(call, out),
+        Stmt::FuncValue { value, .. } | Stmt::IdzDoRozdzialu(value) => expr(value, out),
         Stmt::CzytajWiersz(names) | Stmt::DrukujWiersz(names) => names.iter().for_each(|n| {
             out.insert(key4(n));
         }),
@@ -1692,6 +2212,8 @@ fn stmt_exprs(s: &Stmt) -> Vec<&Expr> {
         Stmt::Drukuj { params, items } => v.extend(params.iter().chain(items)),
         Stmt::Linia(Some(e)) | Stmt::Spacja(Some(e)) => v.push(e),
         Stmt::DrukujOktalnie(items) => v.extend(items),
+        Stmt::Podstaw { call } | Stmt::Operacyjna { call, .. } => v.push(call),
+        Stmt::FuncValue { value, .. } | Stmt::IdzDoRozdzialu(value) => v.push(value),
         Stmt::Czytaj(items) | Stmt::CzytajOktalnie(items) => {
             for it in items {
                 if let ReadItem::Var(l) = it {
@@ -1725,3 +2247,6 @@ pub fn run_source(source: &str, data: &str) -> (String, Result<Termination, RunE
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_units;

@@ -27,20 +27,13 @@ pub const MAX_POOL_WORDS: usize = 1 << 22;
 pub const IL_IS_FATAL: bool = false;
 
 /// Zadeklarowany blok lub tablica.
+#[derive(Clone)]
 pub(super) struct BlockDecl {
     pub int: bool,
     /// Wymiary z `BLOK`/`TABLICA` (zakres + 1) [06 §3.2].
     pub dims: Vec<usize>,
     /// Adres pierwszego słowa elementu zerowego.
     pub base: usize,
-}
-
-/// Wynik przydziału pamięci.
-pub(super) struct Layout {
-    pub blocks: HashMap<String, BlockDecl>,
-    pub mem: Vec<u32>,
-    /// Klucz bloku → indeksy zdań `STRUKTURA` w kolejności tekstu [06 §5.4].
-    pub struct_stmts: HashMap<String, Vec<usize>>,
 }
 
 fn err_tr(line: u32, code: u32, msg: &str) -> RunError {
@@ -305,128 +298,224 @@ struct Entry {
     data: Option<Vec<u32>>,
 }
 
-/// Przydział pamięci w kolejności tekstu [06 §6.3, G 68–70]: stos malejący, pierwszy
-/// zadeklarowany blok leży najwyżej. Tablice (`TABLICA`) mają osobny obszar ponad blokami:
-/// „nie zajmują spójnego obszaru” z polem bloków [G 73, 06 §4.2]. Sprawdza też `STRUKTURA`
-/// przed deklaracją bloku [G 82].
-pub(super) fn layout(prog: &Program, declared: &HashSet<String>) -> Result<Layout, RunError> {
-    let mut blocks_e: Vec<Entry> = Vec::new();
-    let mut tables_e: Vec<Entry> = Vec::new();
-    let mut known: HashSet<String> = HashSet::new();
-    let mut struct_stmts: HashMap<String, Vec<usize>> = HashMap::new();
-    let make = |name: &Name, dims: &[Expr], line: u32| -> Result<Entry, RunError> {
-        let d: Vec<usize> = dims
-            .iter()
-            .map(|e| const_range(e, line).map(|r| r + 1))
-            .collect::<Result<_, _>>()?;
-        let key = key4(name);
-        let int = declared.contains(&key);
-        let elems = d.iter().try_fold(1usize, |a, &x| a.checked_mul(x));
-        let words = elems
-            .and_then(|e| e.checked_mul(if int { 1 } else { 2 }))
-            .filter(|&w| w <= MAX_POOL_WORDS)
-            .ok_or_else(|| err_tr(line, 21, "zbyt dużo miejsc zajmuje zdanie BLOK lub TABLICA"))?;
-        Ok(Entry {
-            key,
-            int,
-            dims: d,
-            words,
-            data: None,
-        })
-    };
-    for (i, s) in prog.sentences.iter().enumerate() {
-        match &s.node {
-            Stmt::Blok { dims, names } => {
-                for n in names {
-                    let e = make(n, dims, s.line)?;
+/// Wejście przydziału pamięci dla jednej jednostki (program główny albo podprogram).
+pub(super) struct UnitIn<'a> {
+    /// Zakres zdań ciała jednostki `[start, end)`.
+    pub start: usize,
+    pub end: usize,
+    pub declared: &'a HashSet<String>,
+    /// Klucze (4 znaki) formalnych bloków: ich `STRUKTURA` nie wymaga `BLOK` [G 79, 08 §4.3].
+    pub formal_blocks: Vec<String>,
+}
+
+/// Plan przydziału jednej jednostki: wpisy w kolejności tekstu.
+struct UnitPlan {
+    blocks_e: Vec<Entry>,
+    tables_e: Vec<Entry>,
+    formal: Vec<(String, bool)>,
+    struct_stmts: HashMap<String, Vec<usize>>,
+}
+
+/// Plan przydziału rozdziału: pola bloków i tablic wszystkich jednostek rozdziału.
+pub(super) struct ChapterPlan {
+    units: Vec<UnitPlan>,
+}
+
+/// Zadeklarowane bloki jednostki i jej zdania `STRUKTURA`.
+pub(super) struct UnitLayout {
+    pub blocks: HashMap<String, BlockDecl>,
+    pub struct_stmts: HashMap<String, Vec<usize>>,
+}
+
+/// Wynik przydziału pamięci rozdziału.
+pub(super) struct ChapterLayout {
+    pub units: Vec<UnitLayout>,
+    /// Dane tablic do wpisania przy każdym wejściu do rozdziału: (adres, słowa) [G 215, 06 §10.3].
+    pub tables: Vec<(usize, Vec<u32>)>,
+    /// Bloki ułamkowe bez danych: (adres, liczba słów); niezapisane pary dostają zero kanoniczne.
+    pub zero_flt: Vec<(usize, usize)>,
+    /// Potrzebna długość pamięci.
+    pub mem_len: usize,
+}
+
+/// Plan przydziału w kolejności tekstu [06 §6.3, G 68–70]. Sprawdza też `STRUKTURA` przed
+/// deklaracją bloku [G 82]; w podprogramie formalne bloki są „znane” z nagłówka.
+pub(super) fn plan_chapter(prog: &Program, units: &[UnitIn<'_>]) -> Result<ChapterPlan, RunError> {
+    let mut plans = Vec::new();
+    for u in units {
+        let mut blocks_e: Vec<Entry> = Vec::new();
+        let mut tables_e: Vec<Entry> = Vec::new();
+        let mut known: HashSet<String> = u.formal_blocks.iter().cloned().collect();
+        let mut struct_stmts: HashMap<String, Vec<usize>> = HashMap::new();
+        let make = |name: &Name, dims: &[Expr], line: u32| -> Result<Entry, RunError> {
+            let d: Vec<usize> = dims
+                .iter()
+                .map(|e| const_range(e, line).map(|r| r + 1))
+                .collect::<Result<_, _>>()?;
+            let key = key4(name);
+            let int = u.declared.contains(&key);
+            let elems = d.iter().try_fold(1usize, |a, &x| a.checked_mul(x));
+            let words = elems
+                .and_then(|e| e.checked_mul(if int { 1 } else { 2 }))
+                .filter(|&w| w <= MAX_POOL_WORDS)
+                .ok_or_else(|| {
+                    err_tr(line, 21, "zbyt dużo miejsc zajmuje zdanie BLOK lub TABLICA")
+                })?;
+            Ok(Entry {
+                key,
+                int,
+                dims: d,
+                words,
+                data: None,
+            })
+        };
+        for (i, s) in prog.sentences.iter().enumerate().take(u.end).skip(u.start) {
+            match &s.node {
+                Stmt::Blok { dims, names } => {
+                    for n in names {
+                        let e = make(n, dims, s.line)?;
+                        known.insert(e.key.clone());
+                        blocks_e.push(e);
+                    }
+                }
+                Stmt::Tablica { dims, name, data } | Stmt::TablicaOktalna { dims, name, data } => {
+                    let octal = matches!(s.node, Stmt::TablicaOktalna { .. });
+                    let mut e = make(name, dims, s.line)?;
+                    let size: usize = e.dims.iter().product();
+                    e.data = Some(table_words(data, e.int, size, s.line, octal)?);
                     known.insert(e.key.clone());
-                    blocks_e.push(e);
+                    tables_e.push(e);
                 }
-            }
-            Stmt::Tablica { dims, name, data } | Stmt::TablicaOktalna { dims, name, data } => {
-                let octal = matches!(s.node, Stmt::TablicaOktalna { .. });
-                let mut e = make(name, dims, s.line)?;
-                let size: usize = e.dims.iter().product();
-                e.data = Some(table_words(data, e.int, size, s.line, octal)?);
-                known.insert(e.key.clone());
-                tables_e.push(e);
-            }
-            Stmt::Struktura { names, .. } => {
-                for n in names {
-                    let k = key4(n);
-                    if !known.contains(&k) {
-                        return Err(err_tr(
-                            s.line,
-                            33,
-                            &format!("STRUKTURA {n}: blok niezadeklarowany (wcześniej)"),
-                        ));
-                    }
-                    struct_stmts.entry(k).or_default().push(i);
-                }
-            }
-            _ => {}
-        }
-    }
-    let total_b: usize = blocks_e.iter().map(|e| e.words).sum();
-    let total: usize = total_b + tables_e.iter().map(|e| e.words).sum::<usize>();
-    if total > MAX_POOL_WORDS {
-        return Err(err_tr(0, 21, "zbyt dużo miejsc zajmują bloki i tablice"));
-    }
-    let mut mem = vec![0u32; total];
-    let mut blocks = HashMap::new();
-    let (zw1, zw2) = Flt48::ZERO.to_words();
-    for (list, top) in [(blocks_e, total_b), (tables_e, total)] {
-        let mut cum = 0;
-        for e in list {
-            cum += e.words;
-            let base = top - cum;
-            match &e.data {
-                Some(w) => mem[base..base + w.len()].copy_from_slice(w),
-                // Pamięć niezainicjowana: zero kanoniczne [06 §10.1 p. 4, P1.5.1].
-                None if !e.int => {
-                    for k in 0..e.words / 2 {
-                        mem[base + 2 * k] = zw1;
-                        mem[base + 2 * k + 1] = zw2;
+                Stmt::Struktura { names, .. } => {
+                    for n in names {
+                        let k = key4(n);
+                        if !known.contains(&k) {
+                            return Err(err_tr(
+                                s.line,
+                                33,
+                                &format!("STRUKTURA {n}: blok niezadeklarowany (wcześniej)"),
+                            ));
+                        }
+                        struct_stmts.entry(k).or_default().push(i);
                     }
                 }
-                None => {}
+                _ => {}
             }
-            blocks.insert(
-                e.key,
-                BlockDecl {
-                    int: e.int,
-                    dims: e.dims,
-                    base,
-                },
-            );
         }
+        let formal = u
+            .formal_blocks
+            .iter()
+            .map(|k| (k.clone(), u.declared.contains(k)))
+            .collect();
+        plans.push(UnitPlan {
+            blocks_e,
+            tables_e,
+            formal,
+            struct_stmts,
+        });
     }
-    Ok(Layout {
-        blocks,
-        mem,
-        struct_stmts,
-    })
+    Ok(ChapterPlan { units: plans })
+}
+
+impl ChapterPlan {
+    /// Słowa bloków programu głównego: wyznaczają wspólny wierzchołek pola bloków rozdziałów
+    /// („ten sam algorytm od tego samego miejsca pamięci”) [G 216, 08 §6.6].
+    pub(super) fn main_block_words(&self) -> usize {
+        self.units[0].blocks_e.iter().map(|e| e.words).sum()
+    }
+
+    /// Przydział adresów. Bloki programu głównego: stos malejący od `pool_top` (pierwszy
+    /// zadeklarowany najwyżej, 06 §6.3); tablice programu głównego tuż ponad `pool_top`;
+    /// bloki i tablice podprogramów (własne `BLOK`, G 65 SB) dalej, rosnąco.
+    pub(super) fn place(self, pool_top: usize) -> Result<ChapterLayout, RunError> {
+        let mut units = Vec::new();
+        let mut tables = Vec::new();
+        let mut zero_flt = Vec::new();
+        let mut cursor = pool_top;
+        for (ui, p) in self.units.into_iter().enumerate() {
+            let mut blocks = HashMap::new();
+            let tables_total: usize = p.tables_e.iter().map(|e| e.words).sum();
+            let mut place_one = |e: Entry, base: usize| {
+                match &e.data {
+                    Some(w) => tables.push((base, w.clone())),
+                    None if !e.int => zero_flt.push((base, e.words)),
+                    None => {}
+                }
+                blocks.insert(
+                    e.key,
+                    BlockDecl {
+                        int: e.int,
+                        dims: e.dims,
+                        base,
+                    },
+                );
+            };
+            if ui == 0 {
+                let mut cum = 0;
+                for e in p.blocks_e {
+                    cum += e.words;
+                    place_one(e, pool_top - cum);
+                }
+                let top = pool_top + tables_total;
+                let mut cum = 0;
+                for e in p.tables_e {
+                    cum += e.words;
+                    place_one(e, top - cum);
+                }
+                cursor = top;
+            } else {
+                for e in p.blocks_e.into_iter().chain(p.tables_e) {
+                    let base = cursor;
+                    cursor += e.words;
+                    place_one(e, base);
+                }
+            }
+            for (k, int) in p.formal {
+                blocks.insert(
+                    k,
+                    BlockDecl {
+                        int,
+                        dims: vec![1],
+                        base: 0,
+                    },
+                );
+            }
+            units.push(UnitLayout {
+                blocks,
+                struct_stmts: p.struct_stmts,
+            });
+        }
+        if cursor > MAX_POOL_WORDS {
+            return Err(err_tr(0, 21, "zbyt dużo miejsc zajmują bloki i tablice"));
+        }
+        Ok(ChapterLayout {
+            units,
+            tables,
+            zero_flt,
+            mem_len: cursor,
+        })
+    }
 }
 
 impl Interp<'_> {
     /// Wymiary bloku obowiązujące w bieżącym zdaniu: ostatnie *wykonane* zdanie `STRUKTURA`
     /// tekstowo poprzedzające zdanie, inaczej wymiary z `BLOK` [G 82–83, 06 §5.4].
     pub(super) fn dims_of(&self, key: &str) -> &[usize] {
-        if let Some(list) = self.struct_stmts.get(key) {
+        if let Some(list) = self.ctx.struct_stmts.get(key) {
             if let Some(&idx) = list.iter().rev().find(|&&i| i < self.cur) {
-                if let Some(d) = self.struct_dims.get(&idx).and_then(|m| m.get(key)) {
+                if let Some(d) = self.ctx.struct_dims.get(&idx).and_then(|m| m.get(key)) {
                     return d;
                 }
             }
         }
-        &self.blocks[key].dims
+        &self.ctx.blocks[key].dims
     }
 
     /// Adres słowa elementu `name(idx…)` wg wzoru (1) [G 37, 06 §3.6]; mniej indeksów niż
     /// wymiarów liczy się dla pierwszych `m` wymiarów, bez dopełniania zerami [G 38, P1].
     pub(super) fn elem_addr(&self, name: &Name, idx: &[i64], line: u32) -> Result<i64, RunError> {
         let key = key4(name);
-        let b = &self.blocks[&key];
+        let b = &self.ctx.blocks[&key];
         let dims = self.dims_of(&key);
         if idx.len() > dims.len() {
             return Err(err_tr(
@@ -509,17 +598,22 @@ impl Interp<'_> {
             .collect()
     }
 
-    pub(super) fn eval_indices(&mut self, es: &[Expr], line: u32) -> Result<Vec<i64>, RunError> {
+    pub(super) fn eval_indices(
+        &mut self,
+        io: &mut Io<'_>,
+        es: &[Expr],
+        line: u32,
+    ) -> Result<Vec<i64>, RunError> {
         let mut v = Vec::with_capacity(es.len());
         for e in es {
-            v.push(i64::from(self.eval_int(e, line, "indeks")?.to_i32()));
+            v.push(i64::from(self.eval_int(io, e, line, "indeks")?.to_i32()));
         }
         Ok(v)
     }
 
     pub(super) fn read_elem(&self, name: &Name, idx: &[i64], line: u32) -> Result<Value, RunError> {
         let a = self.elem_addr(name, idx, line)?;
-        self.load(a, self.blocks[&key4(name)].int, line)
+        self.load(a, self.ctx.blocks[&key4(name)].int, line)
     }
 
     pub(super) fn write_elem(
@@ -530,14 +624,14 @@ impl Interp<'_> {
         line: u32,
     ) -> Result<(), RunError> {
         let a = self.elem_addr(name, idx, line)?;
-        let v = self.convert(self.blocks[&key4(name)].int, v);
+        let v = self.convert(self.ctx.blocks[&key4(name)].int, v);
         self.store(a, v, line)
     }
 
     /// `ELM(A)` i `ADR(A)` dla nazwy bloku [G 308–309, 06 §3.9]; `None` = nie ta postać.
     pub(super) fn elm_adr(&self, func: &str, n: &Name) -> Option<Value> {
         let k = key4(n);
-        let v = match (self.blocks.get(&k), func) {
+        let v = match (self.ctx.blocks.get(&k), func) {
             (Some(_), "ELM") => self.dims_of(&k).iter().product::<usize>() as i64,
             (Some(b), "ADR") => b.base as i64,
             (None, "ELM") => 1,
@@ -555,13 +649,14 @@ impl Interp<'_> {
     /// zwykłe indeksy liczone raz przed pętlami.
     pub(super) fn assign_multi(
         &mut self,
+        io: &mut Io<'_>,
         name: &Name,
         indices: &[MultiIndex],
         value: &Expr,
         line: u32,
     ) -> Result<(), RunError> {
         let key = key4(name);
-        if !self.blocks.contains_key(&key) {
+        if !self.ctx.blocks.contains_key(&key) {
             return Err(unsupported(line, "przypisanie wielokrotne: nie blok"));
         }
         let dims = self.dims_of(&key).to_vec();
@@ -577,7 +672,7 @@ impl Interp<'_> {
         for (p, m) in indices.iter().enumerate() {
             match m {
                 MultiIndex::Expr(e) => {
-                    idx.push(i64::from(self.eval_int(e, line, "indeks")?.to_i32()))
+                    idx.push(i64::from(self.eval_int(io, e, line, "indeks")?.to_i32()))
                 }
                 MultiIndex::Control(n) => {
                     idx.push(0);
@@ -589,9 +684,9 @@ impl Interp<'_> {
         loop {
             for (&(p, n), &c) in ctrl.iter().zip(&cnt) {
                 idx[p] = c;
-                self.vars.insert(key4(n), Value::Int(Int24::from_i64(c).0));
+                self.set_simple(n, Value::Int(Int24::from_i64(c).0), line)?;
             }
-            let v = self.eval(value, line)?;
+            let v = self.eval(io, value, line)?;
             self.write_elem(name, &idx, v, line)?;
             let mut k = cnt.len();
             loop {
@@ -611,6 +706,7 @@ impl Interp<'_> {
     /// `STRUKTURA (w1,…) : nazwy` w zdaniu `pc` [G 79–82, 06 §5].
     pub(super) fn exec_struktura(
         &mut self,
+        io: &mut Io<'_>,
         pc: usize,
         dims: &[Expr],
         names: &[Name],
@@ -618,7 +714,7 @@ impl Interp<'_> {
     ) -> Result<(), RunError> {
         let mut d = Vec::with_capacity(dims.len());
         for e in dims {
-            let v = self.eval_int(e, line, "zakres STRUKTURA")?.to_i32();
+            let v = self.eval_int(io, e, line, "zakres STRUKTURA")?.to_i32();
             if v < 0 {
                 return Err(program_error(
                     line,
@@ -631,7 +727,7 @@ impl Interp<'_> {
         let elems = d.iter().try_fold(1usize, |a, &x| a.checked_mul(x));
         for n in names {
             let k = key4(n);
-            let b = &self.blocks[&k];
+            let b = &self.ctx.blocks[&k];
             let words = elems.and_then(|e| e.checked_mul(if b.int { 1 } else { 2 }));
             // Nowy rozmiar nie może wyjść poza pole [G 82, 06 §5.5].
             if words.is_none_or(|w| b.base + w > self.mem.len()) {
@@ -641,7 +737,11 @@ impl Interp<'_> {
                     format!("STRUKTURA {n}: obszar przekracza pole bloków (G 82)"),
                 ));
             }
-            self.struct_dims.entry(pc).or_default().insert(k, d.clone());
+            self.ctx
+                .struct_dims
+                .entry(pc)
+                .or_default()
+                .insert(k, d.clone());
         }
         Ok(())
     }
@@ -656,7 +756,7 @@ impl Interp<'_> {
             match it {
                 LogItem::Const(w) => st.push(*w),
                 LogItem::Var(n) => {
-                    let v = if self.blocks.contains_key(&key4(n)) {
+                    let v = if self.ctx.blocks.contains_key(&key4(n)) {
                         self.read_elem(n, &[], line)?
                     } else {
                         self.var_value(n)
@@ -728,7 +828,7 @@ impl Interp<'_> {
         w: OctWord,
         line: u32,
     ) -> Result<(), RunError> {
-        let int = if let Some(b) = self.blocks.get(&key4(target)) {
+        let int = if let Some(b) = self.ctx.blocks.get(&key4(target)) {
             b.int
         } else {
             self.is_int_name(target)
@@ -742,11 +842,11 @@ impl Interp<'_> {
         } else {
             Value::Flt(Flt48::from_words(hi, lo))
         };
-        if self.blocks.contains_key(&key4(target)) {
+        if self.ctx.blocks.contains_key(&key4(target)) {
             let a = self.elem_addr(target, &[], line)?;
             self.store(a, v, line)
         } else {
-            self.vars.insert(key4(target), v);
+            self.ctx.vars.insert(key4(target), v);
             Ok(())
         }
     }
@@ -754,8 +854,8 @@ impl Interp<'_> {
     /// `CZYTAJ`/`CZYTAJ OKTALNIE`: lista zmiennych i bloków [G 129–137, 07 §4.1–4.5].
     pub(super) fn exec_czytaj(
         &mut self,
+        io: &mut Io<'_>,
         items: &[ReadItem],
-        input: &mut dyn Input,
         line: u32,
         octal: bool,
     ) -> Result<(), RunError> {
@@ -763,20 +863,26 @@ impl Interp<'_> {
             match it {
                 ReadItem::Var(LValue::Var(name)) => {
                     let int_target = self.is_int_name(name);
-                    let v = read_number(input, line, int_target, &mut self.soft_errors, octal)?;
-                    if self.blocks.contains_key(&key4(name)) {
+                    let v = read_number(
+                        &mut *io.input,
+                        line,
+                        int_target,
+                        &mut self.soft_errors,
+                        octal,
+                    )?;
+                    if self.ctx.blocks.contains_key(&key4(name)) {
                         self.write_elem(name, &[], v, line)?;
                     } else {
-                        self.vars.insert(key4(name), v);
+                        self.ctx.vars.insert(key4(name), v);
                     }
                 }
                 ReadItem::Var(LValue::Elem { name, indices }) => {
-                    if !self.blocks.contains_key(&key4(name)) {
+                    if !self.ctx.blocks.contains_key(&key4(name)) {
                         return Err(unsupported(line, "CZYTAJ: nieznany blok"));
                     }
-                    let idx = self.eval_indices(indices, line)?;
+                    let idx = self.eval_indices(io, indices, line)?;
                     let v = read_number(
-                        input,
+                        &mut *io.input,
                         line,
                         self.is_int_name(name),
                         &mut self.soft_errors,
@@ -785,10 +891,10 @@ impl Interp<'_> {
                     self.write_elem(name, &idx, v, line)?;
                 }
                 ReadItem::Block(name) => {
-                    if !self.blocks.contains_key(&key4(name)) {
+                    if !self.ctx.blocks.contains_key(&key4(name)) {
                         return Err(unsupported(line, "CZYTAJ: nieznany blok"));
                     }
-                    self.read_block(input, name, line, octal)?;
+                    self.read_block(&mut *io.input, name, line, octal)?;
                 }
             }
         }
@@ -811,7 +917,7 @@ impl Interp<'_> {
                 "koniec danych w CZYTAJ WIERSZ (przyczyna 62)",
             ));
         };
-        let base = self.blocks[&key4(name)].base as i64;
+        let base = self.ctx.blocks[&key4(name)].base as i64;
         let codes = text
             .chars()
             .map(|c| i32::from(kw6::from_char(c).unwrap_or(kw6::SP)))
@@ -828,7 +934,7 @@ impl Interp<'_> {
     /// brak NL do końca pamięci programu: błąd (przyczyna 511).
     // Znak = 6 młodszych bitów słowa [W2 148]; w G wartość spoza 0–63 nie jest opisana.
     pub(super) fn print_line_block(&self, name: &Name, line: u32) -> Result<String, RunError> {
-        let base = self.blocks[&key4(name)].base;
+        let base = self.ctx.blocks[&key4(name)].base;
         let mut s = String::new();
         for &w in &self.mem[base.min(self.mem.len())..] {
             let code = (w & 0o77) as u8;
@@ -856,7 +962,7 @@ impl Interp<'_> {
         octal: bool,
     ) -> Result<(), RunError> {
         let key = key4(name);
-        let int = self.blocks[&key].int;
+        let int = self.ctx.blocks[&key].int;
         let size: usize = self.dims_of(&key).iter().product();
         let mut nums: Vec<String> = Vec::new();
         'read: loop {
@@ -888,7 +994,7 @@ impl Interp<'_> {
             self.soft_errors.push(SoftError { code: "IL", line });
             return Ok(());
         }
-        let b = &self.blocks[&key];
+        let b = &self.ctx.blocks[&key];
         let base = b.base as i64;
         for (k, t) in nums.iter().enumerate() {
             let parsed = if octal {

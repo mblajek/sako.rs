@@ -1,7 +1,7 @@
 //! Harness książkowy (docs/interpreter.md §7.2): każdy przypadek z `tests/from-books/**/*.sako.md`
 //! jest parsowany, uruchamiany z sekcją Dane i porównywany z Wynik albo Błąd.
 //!
-//! Klasy: PASS, FAIL, UNSUPPORTED (interpreter nie umie: funkcje elementarne, bloki, `POWTORZ`, podprogramy…), PARSE-ERROR
+//! Klasy: PASS, FAIL, UNSUPPORTED (interpreter nie umie: bęben, taśmy, translacja warunkowa…), PARSE-ERROR
 //! (parser odrzuca program, a test nie oczekiwał błędu), SKIP (`pomiń:` lub dialekt ZAM-2).
 //! Test przechodzi, gdy zbiór FAIL jest równy [`KNOWN_FAIL`] (wpis, który już przechodzi, trzeba
 //! usunąć), zbiór PARSE-ERROR równy [`KNOWN_PARSE_ERROR`], a liczności klas równe
@@ -63,6 +63,76 @@ const KNOWN_FAIL: &[(&str, u32, &str)] = &[
         3,
         "oczekiwany „błąd” to nadmiar stałoprzecinkowy 10^8 (03 §11.3 T29), nie błąd translacji ani wykonania; jak g-calkowite #8",
     ),
+    (
+        "programy/jl-106-przyklad01.sako.md",
+        1,
+        "oczekiwany wydruk maszynowy zawiera wydruk systemu (nagłówek ZAM 41, OPIS ROZDZIALU, PRZYCZYNA ZAKONCZENIA, SLOWNIK ETYKIET, POST MORTEM) i litery drukarki KW6 (tylko wielkie), a interpreter drukuje sam program; liczby z wydruku programu zgodne (sprawdzone ręcznie); POST MORTEM i czołówka to następna porcja M4 (10 §3–6)",
+    ),
+    (
+        "programy/jl-110-przyklad02.sako.md",
+        1,
+        "oczekiwany wydruk maszynowy zawiera wydruk systemu (nagłówek ZAM 41, OPIS ROZDZIALU, PRZYCZYNA ZAKONCZENIA, SLOWNIK ETYKIET, POST MORTEM) i litery drukarki KW6 (tylko wielkie), a interpreter drukuje sam program; liczby z wydruku programu zgodne (sprawdzone ręcznie); POST MORTEM i czołówka to następna porcja M4 (10 §3–6)",
+    ),
+    (
+        "programy/jl-115-przyklad03.sako.md",
+        1,
+        "oczekiwany wydruk maszynowy zawiera wydruk systemu (nagłówek ZAM 41, OPIS ROZDZIALU, PRZYCZYNA ZAKONCZENIA, SLOWNIK ETYKIET, POST MORTEM) i litery drukarki KW6 (tylko wielkie), a interpreter drukuje sam program; liczby z wydruku programu zgodne (sprawdzone ręcznie); POST MORTEM i czołówka to następna porcja M4 (10 §3–6)",
+    ),
+    (
+        "programy/jl-123-przyklad05.sako.md",
+        1,
+        "oczekiwany wydruk maszynowy zawiera wydruk systemu (nagłówek ZAM 41, OPIS ROZDZIALU, PRZYCZYNA ZAKONCZENIA, SLOWNIK ETYKIET, POST MORTEM) i litery drukarki KW6 (tylko wielkie), a interpreter drukuje sam program; liczby z wydruku programu zgodne (sprawdzone ręcznie); POST MORTEM i czołówka to następna porcja M4 (10 §3–6)",
+    ),
+    (
+        "programy/jl-127-przyklad06.sako.md",
+        1,
+        "oczekiwany wydruk maszynowy zawiera wydruk systemu (nagłówek ZAM 41, OPIS ROZDZIALU, PRZYCZYNA ZAKONCZENIA, SLOWNIK ETYKIET, POST MORTEM) i litery drukarki KW6 (tylko wielkie), a interpreter drukuje sam program; liczby z wydruku programu zgodne (sprawdzone ręcznie); POST MORTEM i czołówka to następna porcja M4 (10 §3–6)",
+    ),
+    (
+        "programy/jl-131-przyklad07.sako.md",
+        1,
+        "oczekiwany wydruk maszynowy zawiera wydruk systemu (nagłówek ZAM 41, OPIS ROZDZIALU, PRZYCZYNA ZAKONCZENIA, SLOWNIK ETYKIET, POST MORTEM) i litery drukarki KW6 (tylko wielkie), a interpreter drukuje sam program; liczby z wydruku programu zgodne (sprawdzone ręcznie); POST MORTEM i czołówka to następna porcja M4 (10 §3–6)",
+    ),
+    (
+        "programy/jl-135-przyklad08.sako.md",
+        1,
+        "oczekiwany wydruk maszynowy zawiera wydruk systemu (nagłówek ZAM 41, OPIS ROZDZIALU, PRZYCZYNA ZAKONCZENIA, SLOWNIK ETYKIET, POST MORTEM) i litery drukarki KW6 (tylko wielkie), a interpreter drukuje sam program; liczby z wydruku programu zgodne (sprawdzone ręcznie); POST MORTEM i czołówka to następna porcja M4 (10 §3–6)",
+    ),
+    (
+        "programy/jl-139-przyklad09.sako.md",
+        1,
+        "oczekiwany wydruk maszynowy zawiera wydruk systemu (nagłówek ZAM 41, OPIS ROZDZIALU, PRZYCZYNA ZAKONCZENIA, SLOWNIK ETYKIET, POST MORTEM) i litery drukarki KW6 (tylko wielkie), a interpreter drukuje sam program; liczby z wydruku programu zgodne (sprawdzone ręcznie); POST MORTEM i czołówka to następna porcja M4 (10 §3–6)",
+    ),
+    (
+        "programy/jl-143-przyklad10.sako.md",
+        1,
+        "oczekiwany wydruk maszynowy zawiera wydruk systemu (nagłówek ZAM 41, OPIS ROZDZIALU, PRZYCZYNA ZAKONCZENIA, SLOWNIK ETYKIET, POST MORTEM) i litery drukarki KW6 (tylko wielkie), a interpreter drukuje sam program; liczby z wydruku programu zgodne (sprawdzone ręcznie); POST MORTEM i czołówka to następna porcja M4 (10 §3–6)",
+    ),
+    (
+        "programy/jl-147-przyklad11.sako.md",
+        1,
+        "oczekiwany wydruk maszynowy zawiera wydruk systemu (nagłówek ZAM 41, OPIS ROZDZIALU, PRZYCZYNA ZAKONCZENIA, SLOWNIK ETYKIET, POST MORTEM) i litery drukarki KW6 (tylko wielkie), a interpreter drukuje sam program; liczby z wydruku programu zgodne (sprawdzone ręcznie); POST MORTEM i czołówka to następna porcja M4 (10 §3–6)",
+    ),
+    (
+        "programy/jl-151-przyklad12.sako.md",
+        1,
+        "oczekiwany wydruk maszynowy zawiera wydruk systemu (nagłówek ZAM 41, OPIS ROZDZIALU, PRZYCZYNA ZAKONCZENIA, SLOWNIK ETYKIET, POST MORTEM) i litery drukarki KW6 (tylko wielkie), a interpreter drukuje sam program; liczby z wydruku programu zgodne (sprawdzone ręcznie); POST MORTEM i czołówka to następna porcja M4 (10 §3–6)",
+    ),
+    (
+        "programy/jl-155-przyklad13.sako.md",
+        1,
+        "program używa `PISZ NA BEBEN` (UNSUPPORTED, następna porcja M4), a wydruk do tego miejsca nie jest prefiksem oczekiwanego z powodu wydruku systemowego i wielkich liter KW6 (jak pozostałe JL)",
+    ),
+    (
+        "podprogramy/g-rozdzialy.sako.md",
+        4,
+        "plik testu: fragment G 218 bez zdań z etykietami 1A, 1C, 1D (`SKOCZ WEDLUG I : 1A, 1C, 1D`), więc translacja odrzuca brak etykiet; mechanizm przekazania `I` przez `BLOK (0)` sprawdza test jednostkowy t13_simple_variable_through_block_zero",
+    ),
+    (
+        "podprogramy/sb-rozdzialy-beben.sako.md",
+        1,
+        "plik testu: fragment SB 82 `KONIEC:1` bez rozdziału 1; start w nieistniejącym rozdziale to błąd RN (G 219, 389); poprawny przypadek: test jednostkowy t14_first_executed_chapter",
+    ),
 ];
 
 /// Znane PARSE-ERROR (program z książki, którego parser nie przyjmuje, choć test nie oczekuje błędu).
@@ -72,6 +142,9 @@ const KNOWN_PARSE_ERROR: &[&str] = &[
     "programy/jl-119-przyklad04.sako.md#1",
     "programy/sb-015-wyrazenie-arytmetyczne.sako.md#1",
     "programy/sb-024-sinus-hiperboliczny.sako.md#1",
+    // druk SB 29: w `DLUGOSC () = PWK ((X-U)*2 + (Y-V)* 2` brak nawiasu zamykającego (uwaga w pliku testu);
+    // wcześniej UNSUPPORTED, bo `F( ) = …` nie było jeszcze parsowane (błąd 39 przy parsowaniu)
+    "programy/sb-029-obwod-trojkata.sako.md#1",
     "programy/sb-070-silnia.sako.md#1",
     "programy/sb-079-calka.sako.md#1",
     "sterowanie/jl-skocz-wedlug.sako.md#1",
@@ -79,7 +152,7 @@ const KNOWN_PARSE_ERROR: &[&str] = &[
 ];
 
 /// Oczekiwane liczności klas: (PASS, FAIL, UNSUPPORTED, PARSE-ERROR, SKIP).
-const EXPECTED_COUNTS: [usize; 5] = [105, 8, 30, 9, 0];
+const EXPECTED_COUNTS: [usize; 5] = [111, 22, 9, 10, 0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Class {

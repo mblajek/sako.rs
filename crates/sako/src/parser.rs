@@ -497,6 +497,71 @@ impl<'a> Cur<'a> {
         Ok(Expr { items: out })
     }
 
+    /// Wywołanie podprogramu: wyrażenie, którego ostatni element to wywołanie
+    /// (`n(…)`, `n()`, `n` bez nawiasów) [G 180, 184, 189].
+    fn call_expr(&mut self) -> R<Expr> {
+        let at = self.peek().map(|t| (t.line, t.col));
+        let e = self.expr()?;
+        match e.items.last() {
+            Some(Item::UserCall { .. } | Item::Index { .. } | Item::Call { .. } | Item::Var(_)) => {
+                Ok(e)
+            }
+            _ => {
+                let (l, c) = at.unwrap_or(self.eof);
+                syntax(l, c, "oczekiwano wywołania podprogramu „n (argumenty)”")
+            }
+        }
+    }
+
+    /// Lista formalna w nawiasach: `( [*]nazwa | nazwa( ) , … )`; `(` już zjedzony, zjada `)`.
+    /// `allow_func`: nazwy podprogramów `F()` (tylko argumenty, nie wyniki) [G 192].
+    fn formal_list(&mut self, allow_func: bool) -> R<Vec<Formal>> {
+        let mut v = Vec::new();
+        if self.eat(Tok::RParen) {
+            return Ok(v);
+        }
+        loop {
+            let f = if self.eat(Tok::Star) {
+                Formal {
+                    kind: FormalKind::Block,
+                    name: self.expect_name("nazwa bloku po „*”")?,
+                }
+            } else {
+                let name = self.expect_name("nazwa parametru formalnego")?;
+                if allow_func
+                    && self.kind() == Some(Tok::LParen)
+                    && self.kind_at(1) == Some(Tok::RParen)
+                {
+                    self.pos += 2;
+                    Formal {
+                        kind: FormalKind::Func,
+                        name,
+                    }
+                } else {
+                    Formal {
+                        kind: FormalKind::Var,
+                        name,
+                    }
+                }
+            };
+            v.push(f);
+            if self.eat(Tok::Comma) {
+                continue;
+            }
+            self.expect(Tok::RParen, "„,” lub „)” na liście parametrów formalnych")?;
+            return Ok(v);
+        }
+    }
+
+    /// Lista wyników formuły operacyjnej: `( [*]nazwa , … )`; `(` już zjedzony.
+    /// Kropka na liście wyników jest błędem [G 186].
+    fn result_list(&mut self) -> R<Vec<Formal>> {
+        if self.kind() == Some(Tok::Dot) {
+            return self.err("na liście wyników nie może wystąpić kropka [G 186]");
+        }
+        self.formal_list(false)
+    }
+
     /// Lista wyrażeń rozdzielonych przecinkami (co najmniej jedno).
     fn expr_list(&mut self) -> R<Vec<Expr>> {
         let mut v = vec![self.expr()?];
@@ -1220,6 +1285,59 @@ fn parse_keyword(kw: Keyword, len: usize, rest: &[Token], eof: (u32, u32)) -> R<
                 names: c.name_list()?,
             }
         }
+        // `PODPROGRAM : [([w,…]) =] n [([a,…])]` [G 192, 08 §2.1]; dwukropek opcjonalny,
+        // pusta lista wyników także bez nawiasów (`= F (…)`, G 203).
+        Keyword::Podprogram => {
+            c.opt_colon();
+            let mut results = Vec::new();
+            let mut formula = false;
+            if c.eat(Tok::LParen) {
+                results = c.formal_list(false)?;
+                c.expect(Tok::Eq, "„=” po liście wyników PODPROGRAM")?;
+                formula = true;
+            } else if c.eat(Tok::Eq) {
+                formula = true;
+            }
+            let name = c.expect_name("nazwa podprogramu")?;
+            let mut args = Vec::new();
+            if c.eat(Tok::LParen) {
+                args = c.formal_list(true)?;
+            }
+            Stmt::Podprogram {
+                results,
+                name,
+                args,
+                formula,
+            }
+        }
+        Keyword::Wroc => Stmt::Wroc,
+        Keyword::Podstaw => {
+            c.opt_colon();
+            Stmt::Podstaw {
+                call: c.call_expr()?,
+            }
+        }
+        Keyword::Rozdzial => {
+            c.opt_colon();
+            let t = c.expect(Tok::Number(NumKind::Int), "numer rozdziału")?;
+            match t.text.parse::<u32>() {
+                Ok(n) if n <= 32000 => Stmt::Rozdzial(n),
+                // Błąd 8: ROZDZIAL z niepoprawnym parametrem [G 212, 378].
+                _ => {
+                    return Err(ParseError::Translator {
+                        code: 8,
+                        line: t.line,
+                        col: t.col,
+                        message: "numer rozdziału poza 0..32000".into(),
+                    })
+                }
+            }
+        }
+        Keyword::IdzDoRozdzialu => {
+            c.opt_colon();
+            Stmt::IdzDoRozdzialu(c.expr()?)
+        }
+        Keyword::KoniecRozdzialu => Stmt::KoniecRozdzialu,
         _ => {
             return Ok(Stmt::Unsupported {
                 kind: UnsupportedKind::Keyword(kw),
@@ -1233,15 +1351,8 @@ fn parse_keyword(kw: Keyword, len: usize, rest: &[Token], eof: (u32, u32)) -> R<
 }
 
 /// Przypisanie (bez zwrotu): `A = w`, `A(i,…) = w`, wielokrotne `A(l,=i) = w`;
-/// pozostałe postacie (`[`, `( … ) =`, `F( ) =`) jako [`Stmt::Unsupported`] (11 §3.5).
+/// formuła operacyjna `( … ) = F (…)`, wartość funkcji `F( ) = a` i `F( ) [ a` (11 §3.5).
 fn parse_assignment(tokens: &[Token], eof: (u32, u32)) -> R<Stmt> {
-    let unsupported = |kind| {
-        Ok(Stmt::Unsupported {
-            kind,
-            tokens: tokens.to_vec(),
-            raw: Vec::new(),
-        })
-    };
     let mut c = Cur::new(tokens, eof);
     match c.kind() {
         Some(Tok::Name) => {
@@ -1257,8 +1368,12 @@ fn parse_assignment(tokens: &[Token], eof: (u32, u32)) -> R<Stmt> {
                 }
             }
             match c.kind() {
+                // `n ( ) [ a`: wartość oktalna funkcji [G 210].
                 Some(Tok::LBracket) if empty_parens => {
-                    unsupported(UnsupportedKind::FunctionValueAssign)
+                    c.pos += 1;
+                    let value = c.log_expr()?;
+                    c.finish()?;
+                    Ok(Stmt::FuncValueLogic { name, value })
                 }
                 // `a [ b`: po lewej tylko zmienna prosta [G 141, 04 §5.2].
                 Some(Tok::LBracket) if indices.is_some() => {
@@ -1273,7 +1388,13 @@ fn parse_assignment(tokens: &[Token], eof: (u32, u32)) -> R<Stmt> {
                         value,
                     })
                 }
-                Some(Tok::Eq) if empty_parens => unsupported(UnsupportedKind::FunctionValueAssign),
+                // `n ( ) = a`: wartość funkcji definiowanej [G 207].
+                Some(Tok::Eq) if empty_parens => {
+                    c.pos += 1;
+                    let value = c.expr()?;
+                    c.finish()?;
+                    Ok(Stmt::FuncValue { name, value })
+                }
                 Some(Tok::Eq) => {
                     c.pos += 1;
                     let value = c.expr()?;
@@ -1308,15 +1429,14 @@ fn parse_assignment(tokens: &[Token], eof: (u32, u32)) -> R<Stmt> {
                 _ => c.err("oczekiwano „=” lub „[” w przypisaniu"),
             }
         }
+        // Formuła operacyjna `([w,…]) = n [(a,…)]` [G 180].
         Some(Tok::LParen) => {
-            let ok = matching_paren(tokens, 0)
-                .and_then(|m| tokens.get(m + 1))
-                .is_some_and(|t| t.tok == Tok::Eq);
-            if ok {
-                unsupported(UnsupportedKind::OperationalAssign)
-            } else {
-                c.err("oczekiwano „( … ) =” (formuła operacyjna)")
-            }
+            c.pos += 1;
+            let results = c.result_list()?;
+            c.expect(Tok::Eq, "„=” w formule operacyjnej")?;
+            let call = c.call_expr()?;
+            c.finish()?;
+            Ok(Stmt::Operacyjna { results, call })
         }
         _ => c.err("zdanie nie zaczyna się zwrotem ani nazwą zmiennej"),
     }
@@ -2046,14 +2166,92 @@ mod tests {
             stmt("GDY KLUCZ 7 : 1A, INACZEJ 2"),
             Stmt::GdyKlucz { .. }
         ));
-        assert_eq!(kind("F( ) [ B"), UnsupportedKind::FunctionValueAssign);
-        assert_eq!(kind("(*A,B) = F(X)"), UnsupportedKind::OperationalAssign);
-        assert_eq!(kind("F( ) = A + 1"), UnsupportedKind::FunctionValueAssign);
-        assert_eq!(kind("WROC"), UnsupportedKind::Keyword(Keyword::Wroc));
-        let Stmt::Unsupported { tokens, .. } = stmt("PODSTAW : F(X)") else {
+        assert_eq!(
+            kind("PISZ NA BEBEN OD 1 : A"),
+            UnsupportedKind::Keyword(Keyword::PiszNaBeben)
+        );
+        let Stmt::Unsupported { tokens, .. } = stmt("OTWORZ : 1,2") else {
             panic!()
         };
         assert!(!tokens.is_empty());
+    }
+
+    /// Zdania podprogramów i rozdziałów [08 §2–3, §5–6; G 180–215].
+    #[test]
+    fn subprogram_statements() {
+        let formals = |v: &[Formal]| -> String {
+            v.iter()
+                .map(|f| match f.kind {
+                    FormalKind::Var => f.name.text.clone(),
+                    FormalKind::Block => format!("*{}", f.name),
+                    FormalKind::Func => format!("{}()", f.name),
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let head = |s: &str| match stmt(s) {
+            Stmt::Podprogram {
+                results,
+                name,
+                args,
+                formula,
+            } => format!(
+                "{}|{}|{}|{formula}",
+                formals(&results),
+                name,
+                formals(&args)
+            ),
+            o => panic!("{s}: {o:?}"),
+        };
+        // Przykłady poprawne [G 198]: dwukropek i nawiasy opcjonalne.
+        assert_eq!(head("PODPROGRAM : ALARM"), "|ALARM||false");
+        assert_eq!(head("PODPROGRAM AL1 (A, * B,F())"), "|AL1|A,*B,F()|false");
+        assert_eq!(head("PODPROGRAM : ( )= ALARM( )"), "|ALARM||true");
+        assert_eq!(
+            head("PODPROGRAM : (A,* B) = F (C, * D,F1())"),
+            "A,*B|F|C,*D,F1()|true"
+        );
+        assert_eq!(
+            head("PODPROGRAM: = F (A1, * C1, * B1)"),
+            "|F|A1,*C1,*B1|true"
+        );
+        // Błędne [G 199]: wyrażenie jako parametr formalny.
+        stmt_err("PODPROGRAM : ALA (A (3)* 2)");
+        assert!(matches!(stmt("WROC"), Stmt::Wroc));
+        assert!(matches!(stmt("ROZDZIAL : 12"), Stmt::Rozdzial(12)));
+        assert!(matches!(stmt("ROZDZIAL 0"), Stmt::Rozdzial(0)));
+        assert_eq!(stmt_err("ROZDZIAL : 32001").translator_code(), Some(8));
+        assert!(matches!(
+            stmt("IDZ DO ROZDZIALU : 2"),
+            Stmt::IdzDoRozdzialu(_)
+        ));
+        assert!(matches!(stmt("KONIEC ROZDZIALU"), Stmt::KoniecRozdzialu));
+        // Formuła operacyjna [G 184–185]: pusta lista wyników, argumenty specjalne.
+        let Stmt::Operacyjna { results, call } = stmt("(*C) = FORM (K, *B, ., F())") else {
+            panic!()
+        };
+        assert_eq!(formals(&results), "*C");
+        assert_eq!(call.to_string(), "FORM(K,*B,.,F())");
+        assert!(matches!(
+            stmt("( )= F"),
+            Stmt::Operacyjna { results, .. } if results.is_empty()
+        ));
+        assert!(matches!(
+            stmt("( ) = F (. , K, ., * C)"),
+            Stmt::Operacyjna { .. }
+        ));
+        // Kropka na liście wyników: błąd [G 186].
+        stmt_err("(.) = F1 (., ., *C)");
+        let Stmt::Podstaw { call } = stmt("PODSTAW : F (A, ., *B)") else {
+            panic!()
+        };
+        assert_eq!(call.to_string(), "F(A,.,*B)");
+        // Wartość funkcji [G 207, 210].
+        assert!(matches!(stmt("F( ) = A + 1"), Stmt::FuncValue { .. }));
+        assert!(matches!(
+            stmt("A1B ( )[ 7.77.3 ◊ A"),
+            Stmt::FuncValueLogic { .. }
+        ));
     }
 
     #[test]

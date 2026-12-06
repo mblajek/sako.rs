@@ -30,6 +30,8 @@ const KNOWN_PRINT_TYPOS: &[(&str, &str)] = &[
     ("jl-016-przyklad-b.sako.md", "znak spoza KW6 „Ł”"),
     ("sb-070-silnia.sako.md", "znak niedozwolony „;”"),
     ("sb-079-calka.sako.md", "znak niedozwolony „;”"),
+    // `DLUGOSC () = PWK ((X-U)*2 + (Y-V)* 2` — brak nawiasu zamykającego [SB 29, błąd 39]
+    ("sb-029-obwod-trojkata.sako.md", "oczekiwano „,” lub „)”"),
 ];
 
 #[test]

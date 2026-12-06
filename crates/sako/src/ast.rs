@@ -1,7 +1,8 @@
 //! Drzewo składniowe SAKO (docs/interpreter.md §2.4; 04 §9.1; 11 §3.5).
 //!
 //! Wyrażenia są płaskimi listami RPN [`Expr`]; program to płaska lista zdań [`Labeled<Stmt>`]
-//! (rozdziały i podprogramy na razie jako [`Stmt::Unsupported`]).
+//! (rozdziały i podprogramy jako zdania [`Stmt::Rozdzial`], [`Stmt::Podprogram`]; strukturę
+//! jednostek buduje interpreter).
 //! Zdania rozpoznane, lecz nieobsługiwane w M1, trafiają do [`Stmt::Unsupported`],
 //! żeby dało się liczyć pokrycie.
 
@@ -291,10 +292,24 @@ pub enum UnsupportedKind {
     Keyword(Keyword),
     /// `A [ wyr_log` (przypisanie logiczne).
     LogicAssign,
-    /// `( … ) = F(…)` (formuła operacyjna).
-    OperationalAssign,
-    /// `F( ) = a` lub `F( ) [ …` (wartość funkcji).
-    FunctionValueAssign,
+}
+
+/// Rodzaj parametru formalnego w nagłówku `PODPROGRAM` [G 192, 08 §2.1].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormalKind {
+    /// Zmienna prosta (przez wartość).
+    Var,
+    /// `*B`: blok (przez nazwę).
+    Block,
+    /// `F()`: funkcja lub podprogram (przez nazwę).
+    Func,
+}
+
+/// Parametr formalny (argument lub wynik) albo element listy wyników formuły operacyjnej.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Formal {
+    pub kind: FormalKind,
+    pub name: Name,
 }
 
 /// Element wyrażenia logicznego w RPN [G 140–151, 04 §5.2].
@@ -424,6 +439,42 @@ pub enum Stmt {
         dims: Vec<Expr>,
         names: Vec<Name>,
     },
+    /// `PODPROGRAM : [([w1,…]) =] n [([a1,…])]` [G 192, 08 §2.1]. `formula`: nagłówek ma `=`
+    /// (podprogram definiujący formułę operacyjną, nie funkcję) [G 195].
+    Podprogram {
+        results: Vec<Formal>,
+        name: Name,
+        args: Vec<Formal>,
+        formula: bool,
+    },
+    /// `WROC` [G 191].
+    Wroc,
+    /// `PODSTAW : n (a1,…)`: `call` to RPN z wyrażeniami-argumentami i wywołaniem na końcu
+    /// ([`Item::UserCall`], [`Item::Index`], [`Item::Call`] albo [`Item::Var`] bez nawiasów) [G 189].
+    Podstaw {
+        call: Expr,
+    },
+    /// Formuła operacyjna `([w1,…]) = n [(a1,…)]` [G 180]; `call` jak w [`Stmt::Podstaw`].
+    Operacyjna {
+        results: Vec<Formal>,
+        call: Expr,
+    },
+    /// `n ( ) = a`: wartość funkcji definiowanej [G 207].
+    FuncValue {
+        name: Name,
+        value: Expr,
+    },
+    /// `n ( ) [ a`: wartość oktalna (logiczna) funkcji [G 210].
+    FuncValueLogic {
+        name: Name,
+        value: LogExpr,
+    },
+    /// `ROZDZIAL [:] n` [G 212].
+    Rozdzial(u32),
+    /// `IDZ DO ROZDZIALU [:] e`; od edycji BCS(A) parametrem jest wyrażenie [G 215, 278, PO 6.5].
+    IdzDoRozdzialu(Expr),
+    /// `KONIEC ROZDZIALU`: w ZAM-41 zbędne i pomijane [G 327].
+    KoniecRozdzialu,
     /// Rozpoznany zwrot lub postać przypisania nieobsługiwana w M1.
     /// `tokens` to tokeny po zwrocie (lub całe zdanie dla przypisań), `raw` — wiersze dosłowne.
     Unsupported {
