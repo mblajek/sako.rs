@@ -1,10 +1,11 @@
-//! Interpreter SAKO, kamień M1 (docs/interpreter.md §2.5, §8.2): zdania sterujące,
-//! arytmetyka całkowita na [`Int24`], `DRUKUJ (a1)`, `TEKST`, `LINIA`, `SPACJA`, `STRONA`,
-//! `CZYTAJ` zmiennych całkowitych.
+//! Interpreter SAKO, kamienie M1–M2 (docs/interpreter.md §2.5, §8.2): zdania sterujące,
+//! arytmetyka całkowita ([`Int24`]) i ułamkowa ([`Flt48`]), `DRUKUJ (a1[,a2[,a3]])`, `TEKST`,
+//! `LINIA`, `SPACJA`, `STRONA`, `CZYTAJ` zmiennych prostych, `NIWELUJ NADMIARY`.
 //!
 //! Rdzeń nie używa `std::io`: wejście i wyjście to traity [`Input`] i [`Output`].
-//! Wszystko, czego M1 nie umie (arytmetyka ułamkowa, bloki, `POWTORZ`, podprogramy…),
-//! kończy wykonanie błędem [`ErrorKind::Unsupported`], odróżnialnym od błędu programu.
+//! Wszystko, czego nie umie jeszcze (funkcje elementarne = M3, bloki, `POWTORZ`,
+//! podprogramy…), kończy wykonanie błędem [`ErrorKind::Unsupported`], odróżnialnym od
+//! błędu programu.
 
 mod format;
 mod io;
@@ -15,16 +16,42 @@ pub use io::{Input, Output, StringInput};
 use crate::ast::*;
 use crate::kw6;
 use crate::lexer::{Keyword, NumKind};
+use crate::num::decimal::{
+    format_fixed, format_float, parse_data_number, parse_flt_literal, DataNumber, PrintError,
+};
+use crate::num::flt48::{Flt48, FltError, OverflowMode};
 use crate::num::int24::{Int24, OverflowFlag, PowError};
 use crate::source::RawLine;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-/// Wartość na stosie wyrażenia. M2: zamieni się w enum z liczbą ułamkową (Float48).
-type Value = Int24;
+/// Wartość na stosie wyrażenia i w zmiennej: całkowita albo ułamkowa [03 §5, §6].
+#[derive(Clone, Copy, Debug)]
+enum Value {
+    Int(Int24),
+    Flt(Flt48),
+}
 
-/// Komunikat dla wszystkiego, co ułamkowe [docs/interpreter.md §8.2: Float48 = M2].
-pub const FRACTION_UNSUPPORTED: &str = "nieobsługiwane w M1 (Float48 = M2)";
+impl Value {
+    /// Sprowadzenie do postaci ułamkowej bez zmiany wartości [G 62].
+    fn to_flt(self) -> Flt48 {
+        match self {
+            Value::Int(i) => Flt48::from_int24(i),
+            Value::Flt(f) => f,
+        }
+    }
+
+    fn is_negative(self) -> bool {
+        match self {
+            Value::Int(i) => i.is_negative() && !i.is_zero(),
+            Value::Flt(f) => f.is_negative() && !f.is_zero(),
+        }
+    }
+}
+
+/// Znak `SGN(X,Y)` dla `Y = 0`: `|X|·sgn 0` dałoby 0, ale konwencja (np. Fortran) daje `+|X|`.
+// G 304 nie mówi, co dla Y = 0 (brak numeru w pytania-otwarte): przyjęto `+|X|`.
+const SGN_ZERO_GIVES_ZERO: bool = false;
 
 /// Dojście do `KONIEC` bez `STOP`: traktujemy jak normalne zakończenie (nie błąd).
 // PO 3.1 — decyzja: jak `STOP` z przyczyną zakończenia; zmiana na `true` robi z tego błąd.
@@ -113,8 +140,47 @@ fn program_error(line: u32, code: Option<&'static str>, msg: impl Into<String>) 
     }
 }
 
-fn frac_unsupported(line: u32) -> RunError {
-    unsupported(line, FRACTION_UNSUPPORTED)
+/// Błąd wykonania działania ułamkowego: `ZN`/`ZP`/`ZZ`, przyczyna zakończenia 77 [G 390, 10 §3.2].
+fn flt_error(e: FltError, line: u32) -> RunError {
+    let what = match e {
+        FltError::Overflow { .. } => "nadmiar zmiennoprzecinkowy",
+        FltError::Underflow => "niedomiar zmiennoprzecinkowy",
+        FltError::DivideByZero => "dzielenie przez zero ułamkowe",
+    };
+    program_error(
+        line,
+        Some(e.code()),
+        format!("{what} (przyczyna 77, NIWELUJ NADMIARY: NIE)"),
+    )
+}
+
+/// Czołówka: `NIWELUJ NADMIARY [: TAK|NIE]`; bez parametru `TAK`, bez zdania `NIE` [G 253].
+fn overflow_mode(prog: &Program) -> Result<OverflowMode, RunError> {
+    let mut mode = OverflowMode::Error;
+    for h in &prog.header {
+        let t: String = h
+            .text
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_uppercase();
+        // Zwrot rozpoznają pierwsze cztery litery [10 §3.1].
+        if !t.starts_with("NIWE") {
+            continue;
+        }
+        mode = match t.split_once(':').map(|(_, p)| p) {
+            None | Some("") | Some("TAK") => OverflowMode::Saturate,
+            Some("NIE") => OverflowMode::Error,
+            Some(p) => {
+                return Err(program_error(
+                    h.line,
+                    None,
+                    format!("NIWELUJ NADMIARY: parametr „{p}” (oczekiwano TAK lub NIE)"),
+                ))
+            }
+        };
+    }
+    Ok(mode)
 }
 
 /// Interpreter jednego programu.
@@ -124,7 +190,11 @@ pub struct Interp<'p> {
     declared: HashSet<String>,
     /// Klucz etykiety → indeks zdania.
     labels: HashMap<String, usize>,
-    vars: HashMap<String, Int24>,
+    vars: HashMap<String, Value>,
+    /// Literały ułamkowe programu (tekst → wartość), sprawdzone przy analizie [03 §3.1.1].
+    literals: HashMap<String, Flt48>,
+    /// `NIWELUJ NADMIARY` z czołówki [03 §7.2, G 253]; brak zdania = `NIE`.
+    mode: OverflowMode,
     overflow: OverflowFlag,
     soft_errors: Vec<SoftError>,
     max_steps: u64,
@@ -145,7 +215,7 @@ impl<'p> Interp<'p> {
             {
                 return Err(unsupported(
                     s.line,
-                    "rozdziały i podprogramy: nieobsługiwane w M1 (M4)",
+                    "rozdziały i podprogramy: nieobsługiwane (M4)",
                 ));
             }
         }
@@ -192,11 +262,33 @@ impl<'p> Interp<'p> {
                 }
             }
         }
+        let mode = overflow_mode(prog)?;
+        let mut literals = HashMap::new();
+        for s in &prog.sentences {
+            for e in stmt_exprs(&s.node) {
+                for it in &e.items {
+                    if let Item::Num(n) = it {
+                        if n.kind != NumKind::Int {
+                            let v = parse_flt_literal(&n.text).map_err(|err| {
+                                program_error(
+                                    s.line,
+                                    None,
+                                    format!("błędny literał ułamkowy {}: {err:?}", n.text),
+                                )
+                            })?;
+                            literals.insert(n.text.clone(), v);
+                        }
+                    }
+                }
+            }
+        }
         let it = Interp {
             prog,
             declared,
             labels,
             vars: HashMap::new(),
+            literals,
+            mode,
             overflow: OverflowFlag::new(),
             soft_errors: Vec::new(),
             max_steps: DEFAULT_MAX_STEPS,
@@ -222,8 +314,18 @@ impl<'p> Interp<'p> {
 
     /// Wartość zmiennej całkowitej po wykonaniu (do testów).
     pub fn int_var(&self, name: &str) -> Option<i32> {
-        let k: String = name.chars().take(4).collect::<String>().to_uppercase();
-        self.vars.get(&k).map(|v| v.to_i32())
+        match self.vars.get(&var_key(name)) {
+            Some(Value::Int(v)) => Some(v.to_i32()),
+            _ => None,
+        }
+    }
+
+    /// Wartość zmiennej ułamkowej po wykonaniu (do testów).
+    pub fn flt_var(&self, name: &str) -> Option<Flt48> {
+        match self.vars.get(&var_key(name)) {
+            Some(Value::Flt(v)) => Some(*v),
+            _ => None,
+        }
     }
 
     // ---------------------------------------------------------------- analiza statyczna
@@ -232,9 +334,10 @@ impl<'p> Interp<'p> {
         self.declared.contains(&key4(n))
     }
 
-    /// Typ wyrażenia; `None` = nieznany. `/` i funkcje elementarne dają ułamkowe.
-    /// Pętla po RPN ze stosem typów (bez rekurencji).
-    fn type_of(&self, e: &Expr) -> Option<Ty> {
+    /// Typ wyrażenia (`None` = nieznany) z kontrolą typów argumentów funkcji standardowych
+    /// [04 §4.2, §9.4; G 379: błędy translacji 23 i 30]. `/` i funkcje elementarne dają
+    /// ułamkowe, `ENT`/`DIV`/`MOD` całkowite. Pętla po RPN ze stosem typów (bez rekurencji).
+    fn typecheck(&self, e: &Expr, line: u32) -> Result<Option<Ty>, RunError> {
         let mut st: Vec<Option<Ty>> = Vec::new();
         for it in &e.items {
             match it {
@@ -255,11 +358,45 @@ impl<'p> Interp<'p> {
                 }
                 Item::Call { func, argc } => {
                     let at = st.len().saturating_sub(*argc);
-                    let first = st.get(at).copied().flatten();
-                    st.truncate(at);
-                    st.push(match func.key3().to_uppercase().as_str() {
-                        "DIV" | "MOD" => Some(Ty::Int),
-                        "ABS" => first,
+                    let args: Vec<Option<Ty>> = st.split_off(at);
+                    let key = func.key3().to_uppercase();
+                    let bad = |code: u8, what: &str| {
+                        program_error(
+                            line,
+                            None,
+                            format!("błąd translacji {code}: {what} (funkcja {key})"),
+                        )
+                    };
+                    st.push(match key.as_str() {
+                        "DIV" | "MOD" => {
+                            if args.contains(&Some(Ty::Frac)) {
+                                return Err(bad(
+                                    30,
+                                    "typ wyrażenia jest ułamkowy, a powinien być całkowity",
+                                ));
+                            }
+                            Some(Ty::Int)
+                        }
+                        "ENT" => {
+                            if args.contains(&Some(Ty::Int)) {
+                                return Err(bad(
+                                    23,
+                                    "argument jest całkowity, a powinien być ułamkowy",
+                                ));
+                            }
+                            Some(Ty::Int)
+                        }
+                        "ABS" | "SGN" => args.first().copied().flatten(),
+                        // Całkowite tylko, gdy wszystkie argumenty całkowite [04 §4.2].
+                        "MAX" | "MIN" => {
+                            if args.iter().all(|a| *a == Some(Ty::Int)) {
+                                Some(Ty::Int)
+                            } else if args.contains(&Some(Ty::Frac)) {
+                                Some(Ty::Frac)
+                            } else {
+                                None
+                            }
+                        }
                         "SIN" | "COS" | "TG" | "ASN" | "ACS" | "ATG" | "ARC" | "PWK" | "PWS"
                         | "LN" | "EXP" => Some(Ty::Frac),
                         _ => None,
@@ -281,7 +418,7 @@ impl<'p> Interp<'p> {
                 }
             }
         }
-        st.pop().flatten()
+        Ok(st.pop().flatten())
     }
 
     fn name_ty(&self, n: &Name) -> Ty {
@@ -293,7 +430,7 @@ impl<'p> Interp<'p> {
     }
 
     fn need_int(&self, e: &Expr, line: u32, what: &str) -> Result<(), RunError> {
-        if self.type_of(e) == Some(Ty::Frac) {
+        if self.typecheck(e, line)? == Some(Ty::Frac) {
             return Err(program_error(
                 line,
                 None,
@@ -320,6 +457,9 @@ impl<'p> Interp<'p> {
     fn check(&self) -> Result<(), RunError> {
         for s in &self.prog.sentences {
             let line = s.line;
+            for e in stmt_exprs(&s.node) {
+                self.typecheck(e, line)?;
+            }
             match &s.node {
                 Stmt::SkoczDo(t) => self.check_target(t, line)?,
                 Stmt::Gdy { then_, else_, .. } | Stmt::GdyBylNadmiar { then_, else_ } => {
@@ -352,39 +492,97 @@ impl<'p> Interp<'p> {
 
     // ---------------------------------------------------------------- wartości
 
+    /// Wynik działania ułamkowego: błąd `ZN`/`ZP`/`ZZ` kończy program [03 §7.2].
+    fn flt(&self, r: crate::num::flt48::FltResult, line: u32) -> Result<Value, RunError> {
+        r.map(Value::Flt).map_err(|e| flt_error(e, line))
+    }
+
+    /// Działanie dwuargumentowe z regułami typu wyniku [03 §6.1, G 58].
+    fn binary(&mut self, op: BinOp, a: Value, b: Value, line: u32) -> Result<Value, RunError> {
+        let mode = self.mode;
+        if let (Value::Int(x), Value::Int(y), false) = (a, b, op == BinOp::Div) {
+            return Ok(Value::Int(match op {
+                BinOp::Add => self.overflow.absorb(x.add(y)),
+                BinOp::Sub => self.overflow.absorb(x.sub(y)),
+                BinOp::Mul => self.overflow.absorb(x.mul(y)),
+                BinOp::Pow => match x.pow(y) {
+                    Ok(r) => self.overflow.absorb(r),
+                    // Ujemny wykładnik: błąd UW, wynik = podstawa, liczy dalej [03 §6.1, G 389].
+                    Err(PowError::NegativeExponent) => {
+                        self.soft_errors.push(SoftError { code: "UW", line });
+                        x
+                    }
+                },
+                BinOp::Div => unreachable!(),
+            }));
+        }
+        // Co najmniej jeden argument ułamkowy albo `/`: wynik ułamkowy [G 58].
+        if op == BinOp::Pow {
+            return match b {
+                Value::Int(e) => match a.to_flt().pow_int(e, mode) {
+                    Ok(r) => self.flt(r, line),
+                    Err(PowError::NegativeExponent) => {
+                        self.soft_errors.push(SoftError { code: "UW", line });
+                        Ok(Value::Flt(a.to_flt()))
+                    }
+                },
+                // x^y = EXP(y·LN x) wymaga funkcji elementarnych [04 §4.6, JL 81].
+                Value::Flt(_) => Err(unsupported(
+                    line,
+                    "potęga o wykładniku ułamkowym: funkcje elementarne = M3",
+                )),
+            };
+        }
+        let (x, y) = (a.to_flt(), b.to_flt());
+        let r = match op {
+            BinOp::Add => x.add(y, mode),
+            BinOp::Sub => x.sub(y, mode),
+            BinOp::Mul => x.mul(y, mode),
+            BinOp::Div => x.div(y, mode),
+            BinOp::Pow => unreachable!(),
+        };
+        self.flt(r, line)
+    }
+
     /// Wartość wyrażenia: pętla po RPN ze stosem wartości (bez rekurencji).
-    /// M2: tu pojawi się wartość ułamkowa; stos jest już stosem [`Value`].
     fn eval(&mut self, e: &Expr, line: u32) -> Result<Value, RunError> {
         let mut st: Vec<Value> = Vec::with_capacity(8);
         for it in &e.items {
             match it {
                 Item::Num(n) => {
-                    if n.kind != NumKind::Int {
-                        return Err(frac_unsupported(line));
+                    if n.kind == NumKind::Int {
+                        // Za długi zapis nie mieści się w i64: i tak jest nadmiarem.
+                        let v = n.text.parse::<i64>().unwrap_or(i64::MAX);
+                        st.push(Value::Int(self.overflow.absorb(Int24::from_i64(v))));
+                    } else {
+                        // Literały sprawdziła analiza statyczna.
+                        st.push(Value::Flt(self.literals[&n.text]));
                     }
-                    // Za długi zapis nie mieści się w i64: i tak jest nadmiarem.
-                    let v = n.text.parse::<i64>().unwrap_or(i64::MAX);
-                    st.push(self.overflow.absorb(Int24::from_i64(v)));
                 }
                 Item::Var(n) => {
-                    if !self.is_int_name(n) {
-                        return Err(frac_unsupported(line));
-                    }
                     // Zmienna bez wartości: oryginał daje wartość przypadkową [G 58]; przyjmujemy 0.
-                    st.push(self.vars.get(&key4(n)).copied().unwrap_or(Int24::ZERO));
+                    let zero = if self.is_int_name(n) {
+                        Value::Int(Int24::ZERO)
+                    } else {
+                        Value::Flt(Flt48::ZERO)
+                    };
+                    st.push(self.vars.get(&key4(n)).copied().unwrap_or(zero));
                 }
                 Item::Index { .. } => {
-                    return Err(unsupported(line, "elementy bloków: nieobsługiwane w M1"))
+                    return Err(unsupported(line, "elementy bloków: nieobsługiwane (M3)"))
                 }
                 Item::UserCall { .. } => {
                     return Err(unsupported(
                         line,
-                        "funkcje definiowane: nieobsługiwane w M1",
+                        "funkcje definiowane: nieobsługiwane (M4)",
                     ))
                 }
                 Item::Neg { .. } => {
                     let v = st.pop().expect("RPN: brak operandu");
-                    st.push(self.overflow.absorb(v.neg()));
+                    st.push(match v {
+                        Value::Int(i) => Value::Int(self.overflow.absorb(i.neg())),
+                        Value::Flt(f) => Value::Flt(f.neg()),
+                    });
                 }
                 Item::Pos { .. } => {}
                 Item::Call { func, argc } => {
@@ -394,62 +592,149 @@ impl<'p> Interp<'p> {
                     st.push(v);
                 }
                 Item::Bin { op, .. } => {
-                    if *op == BinOp::Div {
-                        return Err(frac_unsupported(line));
-                    }
                     let b = st.pop().expect("RPN: brak operandu");
                     let a = st.pop().expect("RPN: brak operandu");
-                    st.push(match op {
-                        BinOp::Add => self.overflow.absorb(a.add(b)),
-                        BinOp::Sub => self.overflow.absorb(a.sub(b)),
-                        BinOp::Mul => self.overflow.absorb(a.mul(b)),
-                        BinOp::Pow => match a.pow(b) {
-                            Ok(r) => self.overflow.absorb(r),
-                            // Ujemny wykładnik: błąd UW, wynik = podstawa, liczy dalej [03 §6.1, G 389].
-                            Err(PowError::NegativeExponent) => {
-                                self.soft_errors.push(SoftError { code: "UW", line });
-                                a
-                            }
-                        },
-                        BinOp::Div => unreachable!(),
-                    });
+                    let v = self.binary(*op, a, b, line)?;
+                    st.push(v);
                 }
             }
         }
         Ok(st.pop().expect("RPN: puste wyrażenie"))
     }
 
-    /// Funkcja standardowa na już obliczonych argumentach.
+    /// Wartość wyrażenia wymaganego jako całkowite (parametr wydruku, indeks…).
+    fn eval_int(&mut self, e: &Expr, line: u32, what: &str) -> Result<Int24, RunError> {
+        match self.eval(e, line)? {
+            Value::Int(i) => Ok(i),
+            Value::Flt(_) => Err(program_error(
+                line,
+                None,
+                format!("{what} musi być całkowite, a jest ułamkowe"),
+            )),
+        }
+    }
+
+    /// Konwersja przy przypisaniu do zmiennej danego typu [03 §6.3, G 61–62]:
+    /// ułamkowa → całkowita przez zaokrąglenie do całości (nadmiar ustawia wskaźnik),
+    /// całkowita → ułamkowa bez zmiany wartości.
+    fn convert(&mut self, int_target: bool, v: Value) -> Value {
+        match (int_target, v) {
+            (true, Value::Flt(f)) => Value::Int(self.overflow.absorb(f.to_int24_round())),
+            (false, Value::Int(i)) => Value::Flt(Flt48::from_int24(i)),
+            _ => v,
+        }
+    }
+
+    /// Funkcja standardowa na już obliczonych argumentach [04 §4.2, 03 §6.4].
     fn eval_call(&mut self, func: &Name, args: &[Value], line: u32) -> Result<Value, RunError> {
         let key = func.key3().to_uppercase();
         let want = match key.as_str() {
-            "DIV" | "MOD" => 2,
-            "ABS" => 1,
+            "ABS" | "ENT" => Some(1),
+            "DIV" | "MOD" | "SGN" => Some(2),
+            "MAX" | "MIN" => None,
             _ => {
                 return Err(unsupported(
                     line,
-                    format!("funkcja {key}: nieobsługiwana w M1"),
+                    format!("funkcja {key}: funkcje elementarne = M3"),
                 ))
             }
         };
-        if args.len() != want {
+        let bad_count = match want {
+            Some(n) => args.len() != n,
+            None => args.is_empty(),
+        };
+        if bad_count {
             return Err(program_error(
                 line,
                 None,
-                format!("funkcja {key} wymaga {want} argumentów"),
+                format!("funkcja {key}: zła liczba argumentów ({})", args.len()),
             ));
         }
-        let a = args[0];
-        if want == 1 {
-            return Ok(self.overflow.absorb(a.abs()));
+        match key.as_str() {
+            "ABS" => Ok(match args[0] {
+                Value::Int(i) => Value::Int(self.overflow.absorb(i.abs())),
+                Value::Flt(f) => Value::Flt(f.abs()),
+            }),
+            // Część całkowita bez zaokrąglenia; możliwy nadmiar stałoprzecinkowy [G 304].
+            "ENT" => Ok(match args[0] {
+                Value::Flt(f) => Value::Int(self.overflow.absorb(f.ent())),
+                v => v,
+            }),
+            // |X| · sgn Y, typ jak X [G 304].
+            "SGN" => {
+                let y = args[1];
+                let negative = y.is_negative();
+                let zero = match y {
+                    Value::Int(i) => i.is_zero(),
+                    Value::Flt(f) => f.is_zero(),
+                };
+                let flip = negative || (zero && SGN_ZERO_GIVES_ZERO);
+                Ok(match args[0] {
+                    Value::Int(i) => {
+                        let a = self.overflow.absorb(i.abs());
+                        Value::Int(if zero && SGN_ZERO_GIVES_ZERO {
+                            Int24::ZERO
+                        } else if flip {
+                            self.overflow.absorb(a.neg())
+                        } else {
+                            a
+                        })
+                    }
+                    Value::Flt(f) => Value::Flt(if zero && SGN_ZERO_GIVES_ZERO {
+                        Flt48::ZERO
+                    } else if flip {
+                        f.abs().neg()
+                    } else {
+                        f.abs()
+                    }),
+                })
+            }
+            "DIV" | "MOD" => {
+                let (Value::Int(a), Value::Int(b)) = (args[0], args[1]) else {
+                    return Err(program_error(
+                        line,
+                        None,
+                        format!("funkcja {key} wymaga argumentów całkowitych"),
+                    ));
+                };
+                // Dzielenie przez zero: nadmiar i wartość 0 [G 303].
+                Ok(Value::Int(self.overflow.absorb(if key == "DIV" {
+                    a.div_int(b)
+                } else {
+                    a.mod_int(b)
+                })))
+            }
+            // MAX/MIN: całkowite tylko, gdy wszystkie argumenty całkowite [04 §4.2, G 302].
+            _ => {
+                let want_max = key == "MAX";
+                let all_int = args.iter().all(|a| matches!(a, Value::Int(_)));
+                let mut best = args[0];
+                for &a in &args[1..] {
+                    let better = if all_int {
+                        let (Value::Int(x), Value::Int(y)) = (a, best) else {
+                            unreachable!()
+                        };
+                        if want_max {
+                            x > y
+                        } else {
+                            x < y
+                        }
+                    } else if want_max {
+                        a.to_flt() > best.to_flt()
+                    } else {
+                        a.to_flt() < best.to_flt()
+                    };
+                    if better {
+                        best = a;
+                    }
+                }
+                Ok(if all_int {
+                    best
+                } else {
+                    Value::Flt(best.to_flt())
+                })
+            }
         }
-        let b = args[1];
-        // Dzielenie przez zero: nadmiar i wartość 0 [G 303].
-        Ok(self.overflow.absorb(if key == "DIV" {
-            a.div_int(b)
-        } else {
-            a.mod_int(b)
-        }))
     }
 
     // ---------------------------------------------------------------- wykonanie
@@ -479,30 +764,30 @@ impl<'p> Interp<'p> {
             if s.conditional {
                 return Err(unsupported(
                     line,
-                    "translacja warunkowa (apostrof): nieobsługiwana w M1",
+                    "translacja warunkowa (apostrof): nieobsługiwana",
                 ));
             }
             let mut next = pc + 1;
             match &s.node {
                 Stmt::Assign { target, value } => match target {
-                    LValue::Var(name) if self.is_int_name(name) => {
+                    LValue::Var(name) => {
                         let v = self.eval(value, line)?;
+                        let v = self.convert(self.is_int_name(name), v);
                         self.vars.insert(key4(name), v);
                     }
-                    LValue::Var(_) => return Err(frac_unsupported(line)),
                     LValue::Elem { .. } => {
-                        return Err(unsupported(line, "elementy bloków: nieobsługiwane w M1"))
+                        return Err(unsupported(line, "elementy bloków: nieobsługiwane (M3)"))
                     }
                 },
                 Stmt::AssignMulti { .. } => {
                     return Err(unsupported(
                         line,
-                        "przypisanie wielokrotne (bloki = M3): nieobsługiwane w M1",
+                        "przypisanie wielokrotne (bloki = M3): nieobsługiwane",
                     ))
                 }
                 Stmt::SkoczDo(t) => next = self.resolve(t, pc),
                 Stmt::SkoczWedlug { index, targets } => {
-                    let i = self.eval(index, line)?.to_i32();
+                    let i = self.eval_int(index, line, "numer w SKOCZ WEDLUG")?.to_i32();
                     // Numeracja od 0; poza zakresem błąd [05 §5, PO 3.3: 0..n, błąd poza].
                     let t = usize::try_from(i).ok().and_then(|i| targets.get(i));
                     match t {
@@ -529,9 +814,17 @@ impl<'p> Interp<'p> {
                     // Najpierw a, potem b [G 85]; dwa zera: `>` fałsz, `=` prawda [G 85, 87].
                     let a = self.eval(left, line)?;
                     let b = self.eval(right, line)?;
+                    let (gt, eq) = match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => (x > y, x == y),
+                        // Mieszane typy: całkowita sprowadzana do ułamkowej [04 §6].
+                        _ => {
+                            let (x, y) = (a.to_flt(), b.to_flt());
+                            (x.gt(y), x.eq_value(y))
+                        }
+                    };
                     let yes = match rel {
-                        Rel::Greater => a > b,
-                        Rel::Equal => a == b,
+                        Rel::Greater => gt,
+                        Rel::Equal => eq,
                     };
                     next = self.resolve(if yes { then_ } else { else_ }, pc);
                 }
@@ -556,17 +849,14 @@ impl<'p> Interp<'p> {
                 }
                 Stmt::Calkowite(_) => {}
                 Stmt::Drukuj { params, items } => {
-                    if params.len() != 1 {
-                        return Err(unsupported(
-                            line,
-                            "DRUKUJ (a1,a2[,a3]) ułamkowe: nieobsługiwane w M1 (Float48 = M2)",
-                        ));
-                    }
-                    // Parametr liczymy przed każdym wydrukiem [07 §8.4].
+                    // Parametry liczymy przed każdym wydrukiem [07 §8.4].
                     for it in items {
-                        let a1 = self.eval(&params[0], line)?;
+                        let mut a = [0i32; 3];
+                        for (k, p) in params.iter().enumerate() {
+                            a[k] = self.eval_int(p, line, "parametr DRUKUJ")?.to_i32();
+                        }
                         let x = self.eval(it, line)?;
-                        out.put_str(&fmt_int(x, a1));
+                        out.put_str(&self.print_value(x, &a[..params.len()], line)?);
                     }
                 }
                 Stmt::Tekst { lines } => {
@@ -591,13 +881,14 @@ impl<'p> Interp<'p> {
                 Stmt::Czytaj(items) => {
                     for it in items {
                         match it {
-                            ReadItem::Var(LValue::Var(name)) if self.is_int_name(name) => {
-                                let v = read_int(input, line, &mut self.soft_errors)?;
+                            ReadItem::Var(LValue::Var(name)) => {
+                                let int_target = self.is_int_name(name);
+                                let v =
+                                    read_number(input, line, int_target, &mut self.soft_errors)?;
                                 self.vars.insert(key4(name), v);
                             }
-                            ReadItem::Var(LValue::Var(_)) => return Err(frac_unsupported(line)),
                             _ => {
-                                return Err(unsupported(line, "CZYTAJ bloków: nieobsługiwane w M1"))
+                                return Err(unsupported(line, "CZYTAJ bloków: nieobsługiwane (M3)"))
                             }
                         }
                     }
@@ -605,7 +896,7 @@ impl<'p> Interp<'p> {
                 Stmt::Powtorz { .. } | Stmt::Blok { .. } | Stmt::Unsupported { .. } => {
                     return Err(unsupported(
                         line,
-                        format!("zdanie {} nieobsługiwane w M1", stmt_name(&s.node)),
+                        format!("zdanie {} nieobsługiwane", stmt_name(&s.node)),
                     ))
                 }
             }
@@ -622,11 +913,38 @@ impl<'p> Interp<'p> {
         }
     }
 
+    /// Wydruk jednej wartości wg liczby parametrów `DRUKUJ` [07 §2.1–2.5].
+    fn print_value(&self, x: Value, a: &[i32], line: u32) -> Result<String, RunError> {
+        let fmt_err = |e: PrintError| {
+            // Reakcji maszyny G nie podaje (07 §2.5): błąd użycia kończy program.
+            // PO 4.6
+            program_error(
+                line,
+                None,
+                format!("DRUKUJ: błędne parametry ({e:?}), 07 §2.5"),
+            )
+        };
+        match a {
+            [a1] => match x {
+                Value::Int(i) => Ok(fmt_int(i, Int24::from_i32(*a1).0)),
+                Value::Flt(_) => Err(program_error(
+                    line,
+                    None,
+                    "DRUKUJ (a1): wartość musi być całkowita, a jest ułamkowa",
+                )),
+            },
+            // Całkowite `b` sprowadzane do ułamkowego [07 §2.1, G 114].
+            [a1, a2] => format_fixed(x.to_flt(), *a1, *a2).map_err(fmt_err),
+            [a1, a2, a3] => format_float(x.to_flt(), *a1, *a2, *a3).map_err(fmt_err),
+            _ => unreachable!("parser: 1–3 parametry"),
+        }
+    }
+
     /// Liczba powtórzeń dla `SPACJA`/`LINIA`: wartość bezwzględna argumentu, domyślnie 1 [G 118, 120].
     fn count_arg(&mut self, arg: Option<&Expr>, line: u32) -> Result<usize, RunError> {
         Ok(match arg {
             None => 1,
-            Some(e) => self.eval(e, line)?.to_i32().unsigned_abs() as usize,
+            Some(e) => self.eval_int(e, line, "argument")?.to_i32().unsigned_abs() as usize,
         })
     }
 }
@@ -703,16 +1021,23 @@ fn put_lines_verbatim(out: &mut dyn Output, lines: &[RawLine]) {
     }
 }
 
-/// `CZYTAJ` zmiennej całkowitej: pierwsza liczba z wiersza, reszta pomijana; komentarz od litery
+/// `CZYTAJ` zmiennej prostej: pierwsza liczba z wiersza, reszta pomijana; komentarz od litery
 /// do `=`, `:` lub końca wiersza [07 §4.1–4.2, G 129–130]. Wiersze bez liczby pomijamy.
+/// Zmienna całkowita przyjmuje tylko liczbę całkowitą, ułamkowa także całkowitą [G 129].
 ///
 /// `BC` (błędna postać liczby) to błąd miękki jak `UW`: komunikat, wartość 0, program liczy
 /// dalej [07 §5, G 387, Dodatek H]. Wartość zastępcza w G „nieokreślona”; przyjmujemy 0.
-fn read_int(
+fn read_number(
     input: &mut dyn Input,
     line: u32,
+    int_target: bool,
     soft: &mut Vec<SoftError>,
-) -> Result<Int24, RunError> {
+) -> Result<Value, RunError> {
+    let zero = if int_target {
+        Value::Int(Int24::ZERO)
+    } else {
+        Value::Flt(Flt48::ZERO)
+    };
     loop {
         let Some(text) = input.next_line() else {
             // BK: koniec danych, przyczyna zakończenia 62 [G 387].
@@ -737,21 +1062,58 @@ fn read_int(
             continue;
         }
         let tok = rest.split_whitespace().next().unwrap_or("");
-        let digits = tok.strip_prefix(['+', '-']).unwrap_or(tok);
-        if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
-            // Ułamkowa lub błędna postać w zmiennej całkowitej: BC [G 129, 387].
-            soft.push(SoftError { code: "BC", line });
-            return Ok(Int24::ZERO);
-        }
-        let v: i64 = tok.trim_start_matches('+').parse().unwrap_or(i64::MAX);
-        // Poza zakresem całkowitych: dane błędne (BC).
-        let (v, ovf) = Int24::from_i64(v);
-        if ovf {
-            soft.push(SoftError { code: "BC", line });
-            return Ok(Int24::ZERO);
-        }
-        return Ok(v);
+        let parsed = parse_data_number(tok).and_then(|n| match (int_target, n) {
+            (true, n) => n.to_int().map(Value::Int),
+            (false, DataNumber::Int(i)) => Ok(Value::Flt(Flt48::from_int24(i))),
+            (false, DataNumber::Flt(f)) => Ok(Value::Flt(f)),
+        });
+        return Ok(parsed.unwrap_or_else(|e| {
+            soft.push(SoftError {
+                code: e.code(),
+                line,
+            });
+            zero
+        }));
     }
+}
+
+/// Klucz zmiennej (4 znaki, wielkie litery) z nazwy podanej tekstem.
+fn var_key(name: &str) -> String {
+    name.chars().take(4).collect::<String>().to_uppercase()
+}
+
+/// Wszystkie wyrażenia zdania (do kontroli typów i literałów).
+fn stmt_exprs(s: &Stmt) -> Vec<&Expr> {
+    fn lvalue<'a>(l: &'a LValue, out: &mut Vec<&'a Expr>) {
+        if let LValue::Elem { indices, .. } = l {
+            out.extend(indices);
+        }
+    }
+    let mut v: Vec<&Expr> = Vec::new();
+    match s {
+        Stmt::Assign { target, value } => {
+            lvalue(target, &mut v);
+            v.push(value);
+        }
+        Stmt::AssignMulti { value, .. } => v.push(value),
+        Stmt::SkoczWedlug { index, .. } => v.push(index),
+        Stmt::Gdy { left, right, .. } => v.extend([left, right]),
+        Stmt::Powtorz {
+            start, step, limit, ..
+        } => v.extend([start, step, limit]),
+        Stmt::Drukuj { params, items } => v.extend(params.iter().chain(items)),
+        Stmt::Linia(Some(e)) | Stmt::Spacja(Some(e)) => v.push(e),
+        Stmt::Czytaj(items) => {
+            for it in items {
+                if let ReadItem::Var(l) = it {
+                    lvalue(l, &mut v);
+                }
+            }
+        }
+        Stmt::Blok { dims, .. } => v.extend(dims),
+        _ => {}
+    }
+    v
 }
 
 /// Wygodny skrót: parsuje, analizuje i uruchamia program tekstowy z danymi w pamięci.

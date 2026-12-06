@@ -1,7 +1,7 @@
 //! Harness książkowy (docs/interpreter.md §7.2): każdy przypadek z `tests/from-books/**/*.sako.md`
 //! jest parsowany, uruchamiany z sekcją Dane i porównywany z Wynik albo Błąd.
 //!
-//! Klasy: PASS, FAIL, UNSUPPORTED (M1 nie umie: ułamkowe, bloki, `POWTORZ`…), PARSE-ERROR
+//! Klasy: PASS, FAIL, UNSUPPORTED (interpreter nie umie: funkcje elementarne, bloki, `POWTORZ`, podprogramy…), PARSE-ERROR
 //! (parser odrzuca program, a test nie oczekiwał błędu), SKIP (`pomiń:` lub dialekt ZAM-2).
 //! Test przechodzi, gdy zbiór FAIL jest równy [`KNOWN_FAIL`] (wpis, który już przechodzi, trzeba
 //! usunąć), zbiór PARSE-ERROR równy [`KNOWN_PARSE_ERROR`], a liczności klas równe
@@ -33,6 +33,26 @@ const KNOWN_FAIL: &[(&str, u32, &str)] = &[
         1,
         "PO 4.4 / 07 §9 p. 3: druk G 124 bez spacji znaku przed 123, wbrew regule i G 121 (` 1234`)",
     ),
+    (
+        "drukuj/jl-formaty.sako.md",
+        3,
+        "rysunek JL 97 (`51.257 E - 01`): bez plusa i z wykładnikiem `-01`; reguła G 116: `+51.257E-1␣` (cyfry mantysy zgodne); 07 §2.9",
+    ),
+    (
+        "drukuj/sb-formaty.sako.md",
+        3,
+        "SB 38 wymaga błędu dla `DRUKUJ (3.0)` przy zmiennej całkowitej, a 07 §2.1 (G 114: `(3,2) : 7` → `+7.00`) sprowadza całkowite do ułamkowego; przyjęto G",
+    ),
+    (
+        "programy/sb-039-teksty-i-druk.sako.md",
+        1,
+        "oczekiwany wydruk SB 42 ma `+127` przed całkowitą (07 §2.9: G i JL dają spację), `N=` bez spacji i znaczniki `|`; liczby ułamkowe (`+6.000`, `+0.32100`) zgodne",
+    ),
+    (
+        "wyrazenia/g-przypisanie.sako.md",
+        3,
+        "oczekiwany „błąd” to nadmiar stałoprzecinkowy 10^8 (03 §11.3 T29), nie błąd translacji ani wykonania; jak g-calkowite #8",
+    ),
 ];
 
 /// Znane PARSE-ERROR (program z książki, którego parser nie przyjmuje, choć test nie oczekuje błędu).
@@ -49,7 +69,7 @@ const KNOWN_PARSE_ERROR: &[&str] = &[
 ];
 
 /// Oczekiwane liczności klas: (PASS, FAIL, UNSUPPORTED, PARSE-ERROR, SKIP).
-const EXPECTED_COUNTS: [usize; 5] = [37, 2, 104, 9, 0];
+const EXPECTED_COUNTS: [usize; 5] = [62, 6, 75, 9, 0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Class {

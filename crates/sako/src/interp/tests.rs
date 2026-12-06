@@ -1,6 +1,7 @@
 //! Testy jednostkowe interpretera: krótkie programy (07 §7, 05 §3–5, 03 §7.1).
 
 use super::*;
+use crate::num::decimal::parse_flt_literal;
 
 fn run(src: &str) -> (String, Result<Termination, RunError>) {
     run_source(src, "")
@@ -130,17 +131,200 @@ fn negative_power_is_soft_error() {
 }
 
 #[test]
-fn fractional_is_unsupported_not_program_error() {
+fn unsupported_is_not_program_error() {
+    // funkcje elementarne = M3, POWTORZ, potęga ułamkowa
     for src in [
-        "A = 1.5",
-        "CALKOWITE : A\nA = 1/2",
-        "CALKOWITE : A\nA = 2.5",
-        "X = 1",
-        "DRUKUJ (3,2) : 1",
+        "A = SIN(1.)",
+        "A = 2. * 0.5",
+        "A = LN(2)",
         "POWTORZ : I = 1 (1) 3",
     ] {
         assert_eq!(err(src).kind, ErrorKind::Unsupported, "{src}");
     }
+}
+
+/// Uruchamia program i zwraca interpreter (do odczytu zmiennych).
+fn run_it(src: &str, data: &str) -> (Interp<'static>, String) {
+    let prog = Box::leak(Box::new(crate::parser::parse_program(src).unwrap()));
+    let mut it = Interp::new(prog).unwrap();
+    let mut o = String::new();
+    it.run(&mut StringInput::new(data), &mut o).unwrap();
+    (it, o)
+}
+
+fn flt(s: &str) -> Flt48 {
+    parse_flt_literal(s).unwrap()
+}
+
+#[test]
+fn result_types_03_6_1() {
+    // T21–T23: `/` zawsze ułamkowe, całkowite tylko z całkowitych [G 52–58]
+    let (it, _) = run_it("A = 4/2\nB = 2 + 3\nC = 2 + 3.\nCALKOWITE : I\nI = 6/3", "");
+    assert_eq!(it.flt_var("A"), Some(flt("2.")));
+    assert_eq!(it.flt_var("B"), Some(flt("5.")));
+    assert_eq!(it.flt_var("C"), Some(flt("5.")));
+    assert_eq!(it.int_var("I"), Some(2));
+    // 4/2 drukowane jako ułamkowe; jako całkowite to błąd typu [G 112]
+    assert_eq!(out("DRUKUJ (3,1) : 4/2"), "  +2.0");
+    assert_eq!(err("DRUKUJ (3) : 4/2").kind, ErrorKind::Program);
+    // potęga: ułamkowa podstawa, całkowity wykładnik [G 49–50]
+    let (it, _) = run_it("A = 2.5 * 2\nB = 3. * 0\nC = 0. * 0", "");
+    assert_eq!(it.flt_var("A"), Some(flt("6.25")));
+    assert_eq!(it.flt_var("B"), Some(flt("1.")));
+    assert_eq!(it.flt_var("C"), Some(flt("1.")));
+    // wykładnik ujemny całkowity: UW, wynik = podstawa
+    let (it, _) = run_it("A = 2.5 * (0-2)", "");
+    assert_eq!(it.flt_var("A"), Some(flt("2.5")));
+    assert_eq!(it.soft_errors()[0].code, "UW");
+}
+
+#[test]
+fn assignment_conversions_03_6_3() {
+    // T25–T27 [G 62]
+    let (it, _) = run_it("CALKOWITE : I\nA = 7.6\nI = A\nA = I + 1", "");
+    assert_eq!(it.int_var("I"), Some(8));
+    assert_eq!(it.flt_var("A"), Some(flt("9.")));
+    let (it, _) = run_it("CALKOWITE : I\nI = 7.5", "");
+    assert_eq!(it.int_var("I"), Some(8));
+    // poza zakresem całkowitych: nadmiar stałoprzecinkowy [G 62]
+    let (it, _) = run_it("CALKOWITE : I\nA = 1.E9\nI = A", "");
+    assert!(it.overflow());
+    // zmienna ułamkowa bez wartości = 0.
+    let (it, _) = run_it("A = B + 1", "");
+    assert_eq!(it.flt_var("A"), Some(flt("1.")));
+}
+
+#[test]
+fn bad_fraction_literal_is_translation_error() {
+    // 1.2 E 125 przekracza zakres [03 §3.1.1, G 25]; błąd przed uruchomieniem
+    let (o, r) = run("DRUKUJ (1) : 1\nA = 1.2E125");
+    assert_eq!(o, "");
+    assert_eq!(r.unwrap_err().kind, ErrorKind::Program);
+    assert_eq!(err("A = .1E-100").kind, ErrorKind::Program);
+}
+
+#[test]
+fn gdy_on_fractions() {
+    // [G 85–87]: `>` i `=` na ułamkowych i mieszanych
+    let src = |rel: &str, l: &str, r: &str| {
+        format!("GDY {l} {rel} {r} : 1A, INACZEJ 1B\n1A) DRUKUJ (1) : 1\nSTOP NASTEPNY\n1B) DRUKUJ (1) : 0\nSTOP NASTEPNY")
+    };
+    assert_eq!(out(&src(">", "1.5", "1")), " 1");
+    assert_eq!(out(&src(">", "1", "1.5")), " 0");
+    assert_eq!(out(&src("=", "2", "4/2")), " 1");
+    assert_eq!(out(&src(">", "0.", "-0.")), " 0");
+    assert_eq!(out(&src("=", "0.", "-0.")), " 1");
+}
+
+#[test]
+fn niwelu_overflow_03_7_2() {
+    // T38–T39 [G 253]: brak zdania = NIE: błąd ZN/ZP, koniec programu
+    let ovf = "A = 1.E75\nB = A ◊ A\nDRUKUJ (1) : 7";
+    let (o, r) = run(ovf);
+    let e = r.unwrap_err();
+    assert_eq!((e.kind, e.code), (ErrorKind::Program, Some("ZN")));
+    assert_eq!(o, "");
+    let e = err("A = 1.E-70\nB = A ◊ A");
+    assert_eq!(e.code, Some("ZP"));
+    // TAK (także bez parametru): wartość graniczna ze znakiem, niedomiar = 0
+    for head in ["NIWELUJ NADMIARY : TAK", "NIWELUJ NADMIARY"] {
+        let src = |body: &str| format!("{head}\nTRANSLACJA\n{body}");
+        let (it, o) = run_it(&src(ovf), "");
+        assert_eq!(it.flt_var("B"), Some(Flt48::MAX));
+        assert_eq!(o, " 7");
+        let (it, _) = run_it(&src("A = 1.E75\nB = A ◊ (0-A)"), "");
+        assert_eq!(it.flt_var("B"), Some(Flt48::MIN));
+        let (it, _) = run_it(&src("A = 1.E-70\nB = A ◊ A"), "");
+        assert_eq!(it.flt_var("B"), Some(Flt48::ZERO));
+        // nadmiar ułamkowy nie ustawia wskaźnika stałoprzecinkowego [03 §7.2]
+        assert!(!it.overflow());
+    }
+    // NIE jawnie
+    let e = run("NIWELUJ NADMIARY : NIE\nTRANSLACJA\nA = 1.E75\nB = A ◊ A")
+        .1
+        .unwrap_err();
+    assert_eq!(e.code, Some("ZN"));
+}
+
+#[test]
+fn division_by_zero_zz() {
+    // ZZ [G 390, 03 §7.3]; NIWELUJ: TAK go nie łagodzi (PO 1.5)
+    for src in [
+        "A = 1/0",
+        "A = 1./0.",
+        "NIWELUJ NADMIARY : TAK\nTRANSLACJA\nA = 1/0",
+    ] {
+        let e = err(src);
+        assert_eq!((e.kind, e.code), (ErrorKind::Program, Some("ZZ")), "{src}");
+    }
+}
+
+#[test]
+fn print_fixed_and_float_07_7() {
+    // F1, F2, F3, F4, F7, F9 [G 114–115]
+    assert_eq!(out("DRUKUJ (3,2) : 24.789"), " +24.79");
+    assert_eq!(out("DRUKUJ (3,2) : -1.744"), "  -1.74");
+    assert_eq!(out("DRUKUJ (3,2) : 0.002"), "  +0.00");
+    assert_eq!(out("DRUKUJ (3,0) : 24.789"), " +25");
+    assert_eq!(out("DRUKUJ (1,2) : 23.7"), "+2.37E+1 ");
+    // całkowite sprowadzane do ułamkowego (F7)
+    assert_eq!(out("DRUKUJ (3,2) : 7"), "  +7.00");
+    assert_eq!(out("CALKOWITE : N\nN = 7\nDRUKUJ (3,2) : N"), "  +7.00");
+    // kropka jako separator w dowolnym miejscu [07 §2.1]
+    assert_eq!(out("DRUKUJ (3.2) : 7"), "  +7.00");
+    assert_eq!(out("DRUKUJ (3.4.5) : 1.5"), "  +1.5000    ");
+    // E1, E2, E3, E5 [G 117]
+    assert_eq!(out("DRUKUJ (3,2,4) : 12345.67"), "+123.46E+2 ");
+    assert_eq!(out("DRUKUJ (3,2,4) : 0.1234567"), " +12.35E-2 ");
+    assert_eq!(out("DRUKUJ (4,2,4) : 123.4567"), " +123.46    ");
+    assert_eq!(out("DRUKUJ (3,2,0) : 0.002"), "  +0.00    ");
+    // parametr wyrażeniem, kilka wartości bez separatora
+    assert_eq!(
+        out("CALKOWITE : K\nK = 1\nDRUKUJ (K+1,K) : 1.5, 2.5"),
+        " +1.5 +2.5"
+    );
+    // E6: błąd użycia [G 117; PO 4.6]
+    assert_eq!(err("DRUKUJ (4,2,7) : 4321").kind, ErrorKind::Program);
+    assert_eq!(err("DRUKUJ (4,2,0-1) : 4321").kind, ErrorKind::Program);
+    // parametr ułamkowy to błąd typu [G 115]
+    assert_eq!(err("DRUKUJ (A,2) : 3.45").kind, ErrorKind::Program);
+}
+
+#[test]
+fn czytaj_fraction() {
+    // ułamkowa przyjmuje całkowite i ułamkowe [G 129, 07 §4.2]
+    let (it, o) = run_it(
+        "CZYTAJ : A\nCZYTAJ : B\nCZYTAJ : C\nDRUKUJ (2,1) : A, B, C",
+        "6.\n12\nC = -7.2E-1\n",
+    );
+    assert_eq!(it.flt_var("B"), Some(flt("12.")));
+    assert_eq!(o, " +6.0+12.0 -0.7");
+    // BC miękki: wartość 0, liczy dalej
+    let (it, _) = run_it("CZYTAJ : A\nB = A + 1", "1.5E\n");
+    assert_eq!(it.flt_var("B"), Some(flt("1.")));
+    assert_eq!(it.soft_errors()[0].code, "BC");
+}
+
+#[test]
+fn standard_functions_03_6_4() {
+    // ENT bez zaokrąglenia, ku zeru (PO 1.4) [G 304]
+    assert_eq!(out("DRUKUJ (1) : ENT(2.7), ENT(-2.7), ENT(0.5)"), " 2-2 0");
+    // ABS, SGN: typ jak pierwszy argument [G 304]
+    assert_eq!(
+        out("DRUKUJ (1,1) : ABS(-1.5), SGN(3.,-2), SGN(2.5,1)"),
+        "+1.5-3.0+2.5"
+    );
+    assert_eq!(out("DRUKUJ (1) : SGN(3,-2), ABS(-4)"), "-3 4");
+    // MAX/MIN: całkowite tylko dla samych całkowitych [04 §4.2]
+    assert_eq!(out("DRUKUJ (1) : MAX(1,3,2), MIN(4,2,9)"), " 3 2");
+    assert_eq!(out("DRUKUJ (1,1) : MAX(1,2.5,2), MIN(1,2.5)"), "+2.5+1.0");
+    assert_eq!(err("DRUKUJ (1) : MAX(1,2.5)").kind, ErrorKind::Program);
+    // DIV/MOD tylko całkowite, ENT tylko ułamkowe: błędy translacji 30 i 23 [G 379]
+    assert_eq!(err("DRUKUJ (1) : DIV(7.,2)").kind, ErrorKind::Program);
+    assert_eq!(err("DRUKUJ (1) : ENT(3)").kind, ErrorKind::Program);
+    // ENT poza zakresem całkowitych: nadmiar stałoprzecinkowy
+    let (it, _) = run_it("CALKOWITE : I\nI = ENT(1.E9)", "");
+    assert!(it.overflow());
 }
 
 #[test]
