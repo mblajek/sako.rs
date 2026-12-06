@@ -22,18 +22,11 @@ use std::path::{Path, PathBuf};
 
 /// Znane RÓŻNE: (`plik#numer`, przyczyna). Każdy wpis musi mieć opis przyczyny.
 const KNOWN_DIFF: &[(&str, &str)] = &[
-    (
-        "from-books/drukuj/g-calkowite.sako.md#8",
-        "PO 1.2: `8000000 + 7000000` przekracza zakres. Maszyna obcina moduł do 23 bitów (15000000 − 2^23 = 6611392), interpreter zawija dopełnieniowo do 24 bitów (−6611392); oba ustawiają wskaźnik nadmiaru",
-    ),
-    (
-        "tests/compile/przepelnienie.sako#1",
-        "PO 1.2: nadmiar całkowity. Maszyna obcina moduł (KO, DOA: 16777214 → 8388606), interpreter zawija dopełnieniowo do 24 bitów (−8388606)",
-    ),
+    // PO 1.2 (nadmiar całkowity) rozstrzygnięty: interpreter obcina moduł jak maszyna.
 ];
 
 /// Najmniejsza liczba ZGODNYCH (osiągnięty wynik; zmniejszenie oznacza regresję kompilatora).
-const MIN_AGREE: usize = 41;
+const MIN_AGREE: usize = 43;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Class {

@@ -409,7 +409,7 @@ Niepewne reguły (`[wniosek]`, `[sprzeczność]`, pytania otwarte) są w kodzie 
 
 | Stała | Plik | Domyślnie | Co robi | PO / rozdział |
 |---|---|---|---|---|
-| `OVERFLOW_POLICY` | `num/int24.rs` | `Wrap24` | wynik całkowity poza ±8 388 607: zawinięcie do 24 bitów i wskaźnik nadmiaru (inne: `Saturate`, `Zero`) | PO 1.2; 03 §2.3, §7.1 |
+| `OVERFLOW_POLICY` | `num/int24.rs` | `TruncateMagnitude` | wynik całkowity poza ±8 388 607: moduł mod 2^23, znak bez zmian, wskaźnik nadmiaru (jak `DOA` w KO; inne: `Wrap24` dopełnieniowo, `Saturate`, `Zero`) | PO 1.2; 03 §2.3, §7.1 |
 | `ROUNDING` | `num/flt48.rs` | `HalfUp` | zaokrąglanie mantysy wyniku działań: do najbliższej, połówka w górę co do modułu (inne: `Truncate`) | PO 1.1; 03 §3 |
 | `DBL_ROUNDING` | `num/dbl.rs` | `HalfUp` (= `ROUNDING`) | zaokrąglanie wyniku `DOD`/`MND`/`DZD` i stałych do 84 bitów mantysy | PO 1.12; 03 §8.2 |
 | `DBL_SIGNIFICANT_DIGITS` | `num/decimal.rs` | `24` | `DRD`: wartość najpierw do 24 cyfr znaczących (połówka w górę), reszta pola zerami (G 319: do 27) | PO 1.12; 03 §8.4 |

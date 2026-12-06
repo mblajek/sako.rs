@@ -24,7 +24,7 @@ G nie mówi, czy mantysa 38-bitowa jest obcinana czy zaokrąglana; KO podaje tyl
 
 **1.2. Wartość po nadmiarze całkowitym** — P1
 G 58, 62: wynik „błędny”, ustawiony wskaźnik nadmiaru; nie wiadomo, czy zawinięcie modulo 2^24 (23 bity + znak), nasycenie czy wartość nieokreślona. Linki: `03#1`, `03` §2.3, §7.1, T29 (`I = 10*8/102`).
-- Decyzja: dopełnieniowe zawinięcie do 24 bitów + ustawienie wskaźnika `[wniosek]`.
+- Decyzja (zmieniona przy kompilatorze, 2026-12-06): **obcięcie modułu** od strony najstarszych bitów, znak bez zmian, plus ustawienie wskaźnika: 8 388 607 + 2 = +1, −8 388 607 − 2 = −1. Tak działają rozkazy stałoprzecinkowe KO (`DOA`, `ODA`, `MNM`) [`zam-41/rozkazy.md` §1.1, §2] `[pewne dla rozkazu]`; że translator SAKO tłumaczył działania całkowite na gołe rozkazy, to `[wniosek]` (kodu translatora brak). Wcześniej: zawinięcie dopełnieniowe do 24 bitów (dawało zmianę znaku, np. 8 388 607 + 2 = −1).
 - Rozstrzygnięcie: wydruk z przekroczeniem w JL/G (szukać po `BYL NADMIAR`); KO — opis mnożenia/dodawania stałoprzecinkowego (czy wynik jest obcinany sprzętowo).
 
 **1.3. Zaokrąglanie ujemnych połówek przy konwersji ułamkowa → całkowita (`I = −7.5`)** — P1

@@ -664,11 +664,11 @@ mod tests {
         assert_eq!(x.ent(), (i(8_388_607), false));
         let y = f(8_388_606).add(half, E).unwrap();
         assert_eq!(y.to_int24_round(), (i(8_388_607), false));
-        // zawinięcie 24-bitowe (PO 1.2): 2^23 + 5 → młodsze 24 bity
+        // obcięcie modułu (PO 1.2): 2^23 + 5 → 5
         let z = f(8_388_607).add(f(6), E).unwrap();
         let (v, o) = z.ent();
         assert!(o);
-        assert_eq!(v.to_word(), (1 << 23) + 5);
+        assert_eq!(v.to_i32(), 5);
     }
 
     #[test]

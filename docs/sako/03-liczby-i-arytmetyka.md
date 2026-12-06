@@ -76,7 +76,7 @@ Rozdział opisuje liczby języka SAKO: zapis w programie i w danych, reprezentac
 
 ### 2.3. Przekroczenie zakresu
 
-- **ZAM-41.** Przy działaniach na całkowitych wyniki pośrednie i końcowy muszą mieścić się w zakresie liczby całkowitej; przekroczenie ustawia **wskaźnik nadmiaru stałoprzecinkowego** (stan TAK), a wartość wyrażenia jest „błędna” [G 58] (pkt 5a), [G 103]. Jaka dokładnie wartość powstaje (zawinięcie modulo 2^23, nasycenie?), źródła nie mówią: [wniosek] niedookreślone, patrz sekcja 7 i pytania otwarte.
+- **ZAM-41.** Przy działaniach na całkowitych wyniki pośrednie i końcowy muszą mieścić się w zakresie liczby całkowitej; przekroczenie ustawia **wskaźnik nadmiaru stałoprzecinkowego** (stan TAK), a wartość wyrażenia jest „błędna” [G 58] (pkt 5a), [G 103]. Jaką wartość daje SAKO, G nie mówi. Rozkazy stałoprzecinkowe maszyny obcinają wynik od strony najstarszych bitów modułu i zostawiają znak [KO 72; zam-41/rozkazy.md §1.1] [pewne dla rozkazu], więc [wniosek]: |wynik| mod 2^23 ze znakiem wyniku dokładnego (8 388 607 + 2 = +1). Patrz sekcja 7 i PO 1.2.
 - **ZAM-2.** „Jeśli w wyniku pewnych działań powstanie w maszynie liczba całkowita nie mieszcząca się w komórce pamięci /jest nią każda liczba, większa od 131 071/, powstaje nadmiar z wszystkimi jego konsekwencjami.” [C1 32; W2 98]; 131 071 = 2^17 − 1 [C1 21] [pewne].
 - Zakres literału: 5 cyfr dziesiętnych (≤ 99999), ale zakres wartości 17 bitów (≤ 131071) [C1 32] [wniosek: literały większe niż 99999 są poza formą, ale wynik działania może sięgnąć do 131071].
 

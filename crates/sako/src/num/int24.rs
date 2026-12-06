@@ -22,6 +22,9 @@ pub const MIN: i32 = -8_388_607;
 /// Wartość po nadmiarze całkowitym: źródła mówią tylko „błędna” [G 58, 62].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverflowPolicy {
+    /// Obcięcie modułu od strony najstarszych bitów, znak bez zmian: |wynik| mod 2^23. Tak działa
+    /// sumator maszyny (`DOA`, `ODA`, `MNM` + część młodsza) [zam-41/rozkazy.md §1.1, §2; KO 72].
+    TruncateMagnitude,
     /// Zawinięcie do 24 bitów: młodsze 24 bity wyniku w zapisie dopełnieniowym
     /// traktowane jako słowo znak-moduł.
     Wrap24,
@@ -31,9 +34,10 @@ pub enum OverflowPolicy {
     Zero,
 }
 
-/// Przyjęta polityka. // PO 1.2 — decyzja z pytań otwartych: „dopełnieniowe
-/// zawinięcie do 24 bitów + ustawienie wskaźnika” `[wniosek]`; 03 §2.3, §7.1.
-pub const OVERFLOW_POLICY: OverflowPolicy = OverflowPolicy::Wrap24;
+/// Przyjęta polityka. // PO 1.2 — obcięcie modułu jak w rozkazach stałoprzecinkowych KO
+/// (zachowanie rozkazu pewne; że translator SAKO tłumaczył działania na gołe `DOA`/`MNM` —
+/// `[wniosek]`). Wcześniej `Wrap24`; 03 §2.3, §7.1.
+pub const OVERFLOW_POLICY: OverflowPolicy = OverflowPolicy::TruncateMagnitude;
 
 /// Liczba całkowita ZAM-41 (słowo 24-bitowe, znak-moduł).
 ///
@@ -90,7 +94,15 @@ impl Int24 {
             return (Int24(s | m), false);
         }
         let w = match OVERFLOW_POLICY {
-            // PO 1.2
+            // PO 1.2. Zero wyniku jak inne wyniki działań: +0.
+            OverflowPolicy::TruncateMagnitude => {
+                let m = (v.unsigned_abs() & u64::from(MAG)) as u32;
+                if v < 0 && m != 0 {
+                    SIGN | m
+                } else {
+                    m
+                }
+            }
             OverflowPolicy::Wrap24 => (v & i64::from(WORD)) as u32,
             OverflowPolicy::Saturate => {
                 if v < 0 {
@@ -335,8 +347,14 @@ mod tests {
         // T37 [G 113]: 8000 000 + 7000 000 > 8 388 607
         let (v, o) = i(8_000_000).add(i(7_000_000));
         assert!(o);
-        // PO 1.2: zawinięcie do 24 bitów (15 000 000 = 0xE4E1C0)
-        assert_eq!(v.to_word(), 15_000_000 & 0xFF_FFFF);
+        // PO 1.2: obcięcie modułu (KO), znak bez zmian: 15 000 000 mod 2^23 = 6 611 392
+        assert_eq!(v.to_i32(), 15_000_000 - (1 << 23));
+        // ujemne: znak zostaje, moduł obcięty
+        let (w, o) = i(-8_000_000).sub(i(7_000_000));
+        assert!(o);
+        assert_eq!(w.to_i32(), -(15_000_000 - (1 << 23)));
+        // 2^23 → +0 (moduł 0)
+        assert_eq!(Int24::MAX.add(Int24::ONE), (Int24::ZERO, true));
         // T29 [G 63]: 10^8 przekracza zakres
         assert!(i(10).pow(i(8)).unwrap().1);
     }

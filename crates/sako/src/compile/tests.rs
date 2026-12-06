@@ -361,7 +361,7 @@ fn uninitialized_variable_is_zero() {
     same_as_interpreter(" drukuj(2):a\n b=a+1\n drukuj(2):b\n stop 1\n");
 }
 
-/// PO 1.2: maszyna obcina moduł, interpreter zawija dopełnieniowo; ustawiają ten sam wskaźnik.
+/// PO 1.2: maszyna i interpreter obcinają moduł; ustawiają ten sam wskaźnik.
 #[test]
 fn addition_overflow_sets_n_and_truncates_modulus() {
     let src = wrap(" a=8388607\n b=8388607\n c=a+b\n drukuj(9):c\n stop 1\n");
@@ -376,12 +376,10 @@ fn addition_overflow_sets_n_and_truncates_modulus() {
     );
     assert!(r.is_ok());
     assert!(m.cpu.n);
-    assert_eq!(m.int_var(&img, "C"), Some(8_388_606)); // moduł 2^24−2 mod 2^23 (KO); interpreter: −8388606
+    assert_eq!(m.int_var(&img, "C"), Some(8_388_606)); // moduł 2^24−2 mod 2^23 (KO)
+                                                       // PO 1.2: interpreter obcina moduł tak samo jak maszyna.
     let (o_interp, _) = run_source(&src, "");
-    assert_ne!(
-        out, o_interp,
-        "znana różnica PO 1.2 zniknęła: zaktualizuj dokumentację"
-    );
+    assert_eq!(out, o_interp);
 }
 
 #[test]
