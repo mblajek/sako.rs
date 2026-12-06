@@ -1,0 +1,1496 @@
+//! Parser zdań i wyrażeń SAKO (docs/interpreter.md §2.2; 04 §9.1; 05; 07; 11 §3, §5).
+//!
+//! Wejściem jest tekst programu; [`parse_program`] prowadzi [`Source`], leksykę
+//! ([`lexer::lex_sentence`]) i parsowanie zdań. Rozstrzyganie nazwa/zwrot wg 11 §5:
+//! gdy leksyka uznała zdanie za przypisanie ([`Lexed::assignment`]), najpierw próbujemy
+//! przypisania; inaczej zwrotów (najdłuższy pierwszy), a na końcu przypisania.
+//! Pierwszy błąd z tej listy jest zgłaszany.
+//!
+//! Wyrażenia — zejście rekurencyjne wg priorytetów ZAM-41 (04 §2.2, §9.1):
+//! `wyr := [±] suma`, `suma := różnica {+ różnica}`, `różnica := iloraz {- iloraz}`,
+//! `iloraz := iloczyn {/ iloczyn}`, `iloczyn := potęga {◊ potęga}`,
+//! `potęga := pierwotne {* pierwotne}` (wszystko lewostronnie). Znak jednoargumentowy
+//! obejmuje całe wyrażenie (`-2-3` = `-(2-3)`, 04 §2.4a, [G 56–57]) i może stać
+//! tylko na początku wyrażenia (także po `(`, `,`, `=`, `:`).
+
+use crate::ast::*;
+use crate::lexer::{self, Keyword, LexError, Lexed, NumKind, RawFollow, Tok, Token};
+use crate::source::{RawLine, Sentence, Source, SourceError, SrcChar};
+use std::fmt;
+
+/// Błąd parsera: źródła (wiersze), leksyki albo składni — zawsze z wierszem i kolumną.
+/// Numerów błędów Dodatku G jeszcze nie przypisujemy (PO: 10 §3.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ParseError {
+    Source(SourceError),
+    Lex(LexError),
+    Syntax {
+        line: u32,
+        col: u32,
+        message: String,
+    },
+}
+
+impl ParseError {
+    /// (wiersz, kolumna) błędu.
+    pub fn position(&self) -> (u32, u32) {
+        match self {
+            ParseError::Source(e) => (e.line, e.col),
+            ParseError::Lex(e) => (e.line, e.col),
+            ParseError::Syntax { line, col, .. } => (*line, *col),
+        }
+    }
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ParseError::Source(e) => write!(f, "{e}"),
+            ParseError::Lex(e) => write!(f, "{e}"),
+            ParseError::Syntax { line, col, message } => {
+                write!(f, "wiersz {line}, kolumna {col}: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+impl From<SourceError> for ParseError {
+    fn from(e: SourceError) -> Self {
+        ParseError::Source(e)
+    }
+}
+
+impl From<LexError> for ParseError {
+    fn from(e: LexError) -> Self {
+        ParseError::Lex(e)
+    }
+}
+
+type R<T> = Result<T, ParseError>;
+
+fn syntax<T>(line: u32, col: u32, message: impl Into<String>) -> R<T> {
+    Err(ParseError::Syntax {
+        line,
+        col,
+        message: message.into(),
+    })
+}
+
+fn name_of(t: &Token) -> Name {
+    Name {
+        text: t.text.clone(),
+        line: t.line,
+        col: t.col,
+    }
+}
+
+/// Kursor po tokenach zdania.
+struct Cur<'a> {
+    toks: &'a [Token],
+    pos: usize,
+    /// Pozycja za ostatnim tokenem (dla błędów „nieoczekiwany koniec”).
+    eof: (u32, u32),
+}
+
+impl<'a> Cur<'a> {
+    fn new(toks: &'a [Token], eof: (u32, u32)) -> Self {
+        Cur { toks, pos: 0, eof }
+    }
+
+    fn peek(&self) -> Option<&'a Token> {
+        self.toks.get(self.pos)
+    }
+
+    fn kind(&self) -> Option<Tok> {
+        self.peek().map(|t| t.tok)
+    }
+
+    fn kind_at(&self, n: usize) -> Option<Tok> {
+        self.toks.get(self.pos + n).map(|t| t.tok)
+    }
+
+    fn bump(&mut self) -> Option<&'a Token> {
+        let t = self.toks.get(self.pos);
+        self.pos += 1;
+        t
+    }
+
+    fn eat(&mut self, k: Tok) -> bool {
+        if self.kind() == Some(k) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn err<T>(&self, msg: &str) -> R<T> {
+        match self.peek() {
+            Some(t) => syntax(t.line, t.col, format!("{msg} (jest „{}”)", t.text)),
+            None => syntax(self.eof.0, self.eof.1, format!("{msg} (koniec zdania)")),
+        }
+    }
+
+    fn expect(&mut self, k: Tok, what: &str) -> R<&'a Token> {
+        if self.kind() == Some(k) {
+            Ok(self.bump().unwrap())
+        } else {
+            self.err(&format!("oczekiwano {what}"))
+        }
+    }
+
+    fn expect_name(&mut self, what: &str) -> R<Name> {
+        let t = self.expect(Tok::Name, what)?;
+        Ok(name_of(t))
+    }
+
+    /// Zdanie musi się tu kończyć.
+    fn finish(&self) -> R<()> {
+        if self.pos < self.toks.len() {
+            self.err("nieoczekiwany znak po końcu zdania")
+        } else {
+            Ok(())
+        }
+    }
+
+    // ---- wyrażenia ------------------------------------------------------
+
+    /// `wyr := [±] suma` (04 §9.1).
+    fn expr(&mut self) -> R<Expr> {
+        let sign = match self.kind() {
+            Some(Tok::Plus) => Some(false),
+            Some(Tok::Minus) => Some(true),
+            _ => None,
+        };
+        if sign.is_some() {
+            self.pos += 1;
+        }
+        let e = self.sum()?;
+        Ok(match sign {
+            None => e,
+            Some(true) => Expr::Neg(Box::new(e)),
+            Some(false) => Expr::Pos(Box::new(e)),
+        })
+    }
+
+    fn level(&mut self, ops: &[(Tok, BinOp)], next: fn(&mut Self) -> R<Expr>) -> R<Expr> {
+        let mut left = next(self)?;
+        while let Some(&(_, op)) = ops.iter().find(|(t, _)| Some(*t) == self.kind()) {
+            self.pos += 1;
+            let right = next(self)?;
+            left = Expr::Bin {
+                op,
+                lhs: Box::new(left),
+                rhs: Box::new(right),
+            };
+        }
+        Ok(left)
+    }
+
+    // `a+b-c` = `a+(b-c)`: `-` wiąże mocniej niż `+` (ZAM-41, 04 §2.4b).
+    fn sum(&mut self) -> R<Expr> {
+        self.level(&[(Tok::Plus, BinOp::Add)], Self::difference)
+    }
+
+    fn difference(&mut self) -> R<Expr> {
+        self.level(&[(Tok::Minus, BinOp::Sub)], Self::quotient)
+    }
+
+    fn quotient(&mut self) -> R<Expr> {
+        self.level(&[(Tok::Slash, BinOp::Div)], Self::product)
+    }
+
+    fn product(&mut self) -> R<Expr> {
+        self.level(&[(Tok::Mul, BinOp::Mul)], Self::power)
+    }
+
+    // Potęga lewostronna: `A*B*2` = `(A*B)*2` [G 50].
+    fn power(&mut self) -> R<Expr> {
+        self.level(&[(Tok::Star, BinOp::Pow)], Self::primary)
+    }
+
+    fn primary(&mut self) -> R<Expr> {
+        let Some(t) = self.peek() else {
+            return self.err("oczekiwano wyrażenia");
+        };
+        match t.tok {
+            Tok::Number(NumKind::Dotted) => syntax(
+                t.line,
+                t.col,
+                format!(
+                    "stała oktalna „{}” w wyrażeniu arytmetycznym [G 47]",
+                    t.text
+                ),
+            ),
+            Tok::Number(kind) => {
+                self.pos += 1;
+                Ok(Expr::Num(Number {
+                    text: t.text.clone(),
+                    kind,
+                    line: t.line,
+                    col: t.col,
+                }))
+            }
+            Tok::Label => syntax(
+                t.line,
+                t.col,
+                format!("etykieta „{}” zamiast wyrażenia [G 47]", t.text),
+            ),
+            Tok::Name => {
+                self.pos += 1;
+                let name = name_of(t);
+                if self.kind() == Some(Tok::LParen) {
+                    self.call_args(name)
+                } else {
+                    Ok(Expr::Var(name))
+                }
+            }
+            Tok::LParen => {
+                self.pos += 1;
+                let e = self.expr()?;
+                self.expect(Tok::RParen, "„)” (brak nawiasu zamykającego)")?;
+                Ok(e)
+            }
+            _ => self.err("oczekiwano wyrażenia"),
+        }
+    }
+
+    /// `NAZWA ( … )`: funkcja standardowa po nazwie, inaczej element bloku (04 §9.1).
+    fn call_args(&mut self, name: Name) -> R<Expr> {
+        self.expect(Tok::LParen, "„(”")?;
+        let mut args: Vec<Arg> = Vec::new();
+        if !self.eat(Tok::RParen) {
+            loop {
+                let arg = match self.kind() {
+                    Some(Tok::Star) => {
+                        self.pos += 1;
+                        Arg::Block(self.expect_name("nazwa bloku po „*”")?)
+                    }
+                    Some(Tok::Dot) => {
+                        self.pos += 1;
+                        Arg::Empty
+                    }
+                    Some(Tok::Name)
+                        if self.kind_at(1) == Some(Tok::LParen)
+                            && self.kind_at(2) == Some(Tok::RParen) =>
+                    {
+                        let n = name_of(self.bump().unwrap());
+                        self.pos += 2;
+                        Arg::Func(n)
+                    }
+                    _ => Arg::Expr(self.expr()?),
+                };
+                args.push(arg);
+                if self.eat(Tok::Comma) {
+                    continue;
+                }
+                self.expect(Tok::RParen, "„,” lub „)”")?;
+                break;
+            }
+        }
+        if args.is_empty() || args.iter().any(|a| !matches!(a, Arg::Expr(_))) {
+            return Ok(Expr::UserCall { name, args });
+        }
+        let args: Vec<Expr> = args
+            .into_iter()
+            .map(|a| match a {
+                Arg::Expr(e) => e,
+                _ => unreachable!(),
+            })
+            .collect();
+        Ok(if is_standard_function(&name.text) {
+            Expr::Call { func: name, args }
+        } else {
+            Expr::Index { name, args }
+        })
+    }
+
+    /// Lista wyrażeń rozdzielonych przecinkami (co najmniej jedno).
+    fn expr_list(&mut self) -> R<Vec<Expr>> {
+        let mut v = vec![self.expr()?];
+        while self.eat(Tok::Comma) {
+            v.push(self.expr()?);
+        }
+        Ok(v)
+    }
+
+    // ---- elementy zdań --------------------------------------------------
+
+    fn opt_colon(&mut self) {
+        self.eat(Tok::Colon);
+    }
+
+    /// Etykieta lub `NASTEPNY` [G 42].
+    fn target(&mut self) -> R<Target> {
+        let Some(t) = self.peek() else {
+            return self.err("oczekiwano etykiety lub NASTEPNY");
+        };
+        let ok = match t.tok {
+            Tok::Name if t.text == "NASTEPNY" => {
+                self.pos += 1;
+                return Ok(Target::Next);
+            }
+            Tok::Label => true,
+            // `1`, `77`, `3E5`: etykiety złożone z cyfr (i `E`), leksyka widzi liczbę.
+            Tok::Number(k) => k != NumKind::Dotted && t.text.chars().all(|c| c.is_alphanumeric()),
+            _ => false,
+        };
+        if !ok {
+            return self.err("oczekiwano etykiety lub NASTEPNY");
+        }
+        self.pos += 1;
+        Ok(Target::Label(LabelRef {
+            text: t.text.clone(),
+            line: t.line,
+            col: t.col,
+        }))
+    }
+
+    /// `INACZEJ e`: spacje są nieistotne, więc `INACZEJ 2` to jeden token nazwy `INACZEJ2`.
+    fn inaczej_target(&mut self) -> R<Target> {
+        let Some(t) = self.peek() else {
+            return self.err("oczekiwano INACZEJ");
+        };
+        if t.tok != Tok::Name || !t.text.starts_with("INACZEJ") {
+            return self.err("oczekiwano INACZEJ");
+        }
+        let rest = &t.text["INACZEJ".len()..];
+        if rest.is_empty() {
+            self.pos += 1;
+            self.opt_colon();
+            return self.target();
+        }
+        let col = t.col + "INACZEJ".len() as u32;
+        self.pos += 1;
+        if rest == "NASTEPNY" {
+            Ok(Target::Next)
+        } else if rest.starts_with(|c: char| c.is_ascii_digit()) {
+            Ok(Target::Label(LabelRef {
+                text: rest.to_string(),
+                line: t.line,
+                col,
+            }))
+        } else {
+            syntax(
+                t.line,
+                col,
+                format!("niepoprawna etykieta „{rest}” po INACZEJ"),
+            )
+        }
+    }
+
+    /// Indeksy lewej strony: wyrażenia, a gdy `multi` — także `=i` [G 99].
+    fn index_list(&mut self, multi: bool) -> R<Vec<MultiIndex>> {
+        self.expect(Tok::LParen, "„(”")?;
+        let mut v = Vec::new();
+        loop {
+            if multi && self.eat(Tok::Eq) {
+                v.push(MultiIndex::Control(
+                    self.expect_name("zmienna kontrolująca po „=”")?,
+                ));
+            } else {
+                v.push(MultiIndex::Expr(self.expr()?));
+            }
+            if self.eat(Tok::Comma) {
+                continue;
+            }
+            self.expect(Tok::RParen, "„,” lub „)”")?;
+            return Ok(v);
+        }
+    }
+
+    fn lvalue(&mut self) -> R<LValue> {
+        let name = self.expect_name("nazwa zmiennej")?;
+        if self.kind() == Some(Tok::LParen) {
+            let indices = self
+                .index_list(false)?
+                .into_iter()
+                .map(|m| match m {
+                    MultiIndex::Expr(e) => e,
+                    MultiIndex::Control(_) => unreachable!(),
+                })
+                .collect();
+            Ok(LValue::Elem { name, indices })
+        } else {
+            Ok(LValue::Var(name))
+        }
+    }
+
+    fn name_list(&mut self) -> R<Vec<Name>> {
+        let mut v = vec![self.expect_name("nazwa")?];
+        while self.eat(Tok::Comma) {
+            v.push(self.expect_name("nazwa")?);
+        }
+        Ok(v)
+    }
+}
+
+/// Indeks tokenu `)` pasującego do `(` na pozycji `open`.
+fn matching_paren(toks: &[Token], open: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for (i, t) in toks.iter().enumerate().skip(open) {
+        match t.tok {
+            Tok::LParen => depth += 1,
+            Tok::RParen => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Wewnątrz `DRUKUJ (…)` kropka jest separatorem tak jak przecinek [JL 95; 07 §2.1]:
+/// liczba `5.2` oznacza parametry `5` i `2`. Rozbija liczby z kropką (bez `E`) na cyfry i `Dot`.
+fn split_decimal_points(inner: &[Token]) -> Vec<Token> {
+    let mut out = Vec::new();
+    for t in inner {
+        let splittable =
+            matches!(t.tok, Tok::Number(_)) && t.text.contains('.') && !t.text.contains('E');
+        if !splittable {
+            out.push(t.clone());
+            continue;
+        }
+        let mut cur = String::new();
+        let mut start = t.col;
+        let flush = |cur: &mut String, start: u32, out: &mut Vec<Token>| {
+            if !cur.is_empty() {
+                out.push(Token {
+                    tok: Tok::Number(NumKind::Int),
+                    text: std::mem::take(cur),
+                    line: t.line,
+                    col: start,
+                });
+            }
+        };
+        for (col, ch) in (t.col..).zip(t.text.chars()) {
+            if ch == '.' {
+                flush(&mut cur, start, &mut out);
+                out.push(Token {
+                    tok: Tok::Dot,
+                    text: ".".into(),
+                    line: t.line,
+                    col,
+                });
+            } else {
+                if cur.is_empty() {
+                    start = col;
+                }
+                cur.push(ch);
+            }
+        }
+        flush(&mut cur, start, &mut out);
+    }
+    out
+}
+
+/// `DRUKUJ ( a1 [,a2 [,a3]] ) : lista` (07 §2.1): separator parametrów to przecinek lub kropka.
+fn parse_drukuj(rest: &[Token], eof: (u32, u32)) -> R<Stmt> {
+    let mut c = Cur::new(rest, eof);
+    if c.kind() != Some(Tok::LParen) {
+        return c.err("oczekiwano „(” z parametrami DRUKUJ");
+    }
+    let Some(close) = matching_paren(rest, 0) else {
+        return syntax(
+            rest[0].line,
+            rest[0].col,
+            "brak nawiasu zamykającego parametrów DRUKUJ",
+        );
+    };
+    let inner = split_decimal_points(&rest[1..close]);
+    let mut params = Vec::new();
+    let mut seg: Vec<Token> = Vec::new();
+    let mut depth = 0i32;
+    let parse_seg = |seg: &mut Vec<Token>, at: (u32, u32), params: &mut Vec<Expr>| -> R<()> {
+        if seg.is_empty() {
+            return syntax(at.0, at.1, "pusty parametr DRUKUJ");
+        }
+        let mut sc = Cur::new(seg, at);
+        let e = sc.expr()?;
+        sc.finish()?;
+        params.push(e);
+        seg.clear();
+        Ok(())
+    };
+    for t in &inner {
+        match t.tok {
+            Tok::LParen => depth += 1,
+            Tok::RParen => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 && matches!(t.tok, Tok::Comma | Tok::Dot) {
+            parse_seg(&mut seg, (t.line, t.col), &mut params)?;
+        } else {
+            seg.push(t.clone());
+        }
+    }
+    let close_pos = (rest[close].line, rest[close].col);
+    parse_seg(&mut seg, close_pos, &mut params)?;
+    if params.len() > 3 {
+        return syntax(
+            rest[0].line,
+            rest[0].col,
+            "DRUKUJ ma co najwyżej 3 parametry",
+        );
+    }
+    c.pos = close + 1;
+    c.opt_colon();
+    let items = c.expr_list()?;
+    c.finish()?;
+    Ok(Stmt::Drukuj { params, items })
+}
+
+/// `POWTORZ [OD e] : i = j (k) l` (05 §6.1; [G 90]).
+fn parse_powtorz(rest: &[Token], with_od: bool, eof: (u32, u32)) -> R<Stmt> {
+    let mut c = Cur::new(rest, eof);
+    let from = if with_od {
+        match c.target()? {
+            Target::Label(l) => Some(l),
+            Target::Next => return c.err("etykieta po OD"),
+        }
+    } else {
+        None
+    };
+    c.opt_colon();
+    let var = c.expect_name("zmienna kontrolująca")?;
+    c.expect(Tok::Eq, "„=”")?;
+    // j: zmienna prosta albo liczba ze znakiem — bez indeksu, bo po niej stoi „(” kroku.
+    let neg = match c.kind() {
+        Some(Tok::Minus) => {
+            c.pos += 1;
+            Some(true)
+        }
+        Some(Tok::Plus) => {
+            c.pos += 1;
+            Some(false)
+        }
+        _ => None,
+    };
+    let start = match c.kind() {
+        Some(Tok::Name) => Expr::Var(name_of(c.bump().unwrap())),
+        Some(Tok::Number(k)) if k != NumKind::Dotted => {
+            let t = c.bump().unwrap();
+            Expr::Num(Number {
+                text: t.text.clone(),
+                kind: k,
+                line: t.line,
+                col: t.col,
+            })
+        }
+        _ => return c.err("oczekiwano wartości początkowej POWTORZ"),
+    };
+    let start = match neg {
+        Some(true) => Expr::Neg(Box::new(start)),
+        Some(false) => Expr::Pos(Box::new(start)),
+        None => start,
+    };
+    c.expect(Tok::LParen, "„(” kroku POWTORZ")?;
+    let step = c.expr()?;
+    c.expect(Tok::RParen, "„)” kroku POWTORZ")?;
+    let limit = c.expr()?;
+    c.finish()?;
+    Ok(Stmt::Powtorz {
+        from,
+        var,
+        start,
+        step,
+        limit,
+    })
+}
+
+/// Zdanie ze zwrotem; zwroty nieobsługiwane w M1 dają [`Stmt::Unsupported`].
+fn parse_keyword(kw: Keyword, len: usize, rest: &[Token], eof: (u32, u32)) -> R<Stmt> {
+    let mut c = Cur::new(rest, eof);
+    let stmt = match kw {
+        Keyword::SkoczDo => {
+            c.opt_colon();
+            Stmt::SkoczDo(c.target()?)
+        }
+        Keyword::SkoczWedlug => {
+            c.opt_colon();
+            let index = c.expr()?;
+            c.expect(Tok::Colon, "„:” po wyrażeniu SKOCZ WEDLUG")?;
+            let mut targets = vec![c.target()?];
+            while c.eat(Tok::Comma) {
+                targets.push(c.target()?);
+            }
+            Stmt::SkoczWedlug { index, targets }
+        }
+        Keyword::Gdy => {
+            let left = c.expr()?;
+            let rel = match c.kind() {
+                Some(Tok::Greater) => Rel::Greater,
+                Some(Tok::Eq) => Rel::Equal,
+                _ => return c.err("oczekiwano „>”, „]” lub „=” w GDY"),
+            };
+            c.pos += 1;
+            let right = c.expr()?;
+            c.expect(Tok::Colon, "„:” w GDY")?;
+            let then_ = c.target()?;
+            c.expect(Tok::Comma, "„,” przed INACZEJ")?;
+            let else_ = c.inaczej_target()?;
+            Stmt::Gdy {
+                rel,
+                left,
+                right,
+                then_,
+                else_,
+            }
+        }
+        // `POWTORZOD` (9 znaków) = z `OD e`; `OD` bez znaczenia [G 90].
+        Keyword::Powtorz => return parse_powtorz(rest, len == "POWTORZOD".len(), eof),
+        Keyword::Stop => {
+            c.opt_colon();
+            // PO 5.9: G wymaga etykiety w STOP; brief dopuszcza brak.
+            Stmt::Stop(if c.peek().is_some() {
+                Some(c.target()?)
+            } else {
+                None
+            })
+        }
+        Keyword::Koniec => {
+            c.opt_colon();
+            let n = match c.kind() {
+                Some(Tok::Number(NumKind::Int)) => {
+                    let t = c.bump().unwrap();
+                    match t.text.parse::<u32>() {
+                        Ok(n) if n <= 32000 => Some(n),
+                        _ => return syntax(t.line, t.col, "numer rozdziału KONIEC poza 0..32000"),
+                    }
+                }
+                // `KONIEC:O` — w druku SB litera `O` jak zero [SB 15–16, 89]; PO 10.x.
+                Some(Tok::Name) if c.peek().is_some_and(|t| t.text == "O") => {
+                    c.pos += 1;
+                    Some(0)
+                }
+                _ => None,
+            };
+            Stmt::Koniec(n)
+        }
+        Keyword::Drukuj => return parse_drukuj(rest, eof),
+        Keyword::Tekst => {
+            c.opt_colon();
+            Stmt::Tekst { lines: Vec::new() }
+        }
+        Keyword::TekstWierszy => {
+            c.opt_colon();
+            let t = c.expect(Tok::Number(NumKind::Int), "liczba wierszy TEKST WIERSZY")?;
+            let Ok(count) = t.text.parse::<usize>() else {
+                return syntax(t.line, t.col, "niepoprawna liczba wierszy");
+            };
+            c.opt_colon();
+            Stmt::TekstWierszy {
+                count,
+                lines: Vec::new(),
+            }
+        }
+        Keyword::Linia | Keyword::Spacja => {
+            c.opt_colon();
+            let n = if c.peek().is_some() {
+                Some(c.expr()?)
+            } else {
+                None
+            };
+            if kw == Keyword::Linia {
+                Stmt::Linia(n)
+            } else {
+                Stmt::Spacja(n)
+            }
+        }
+        Keyword::Strona => {
+            c.opt_colon();
+            Stmt::Strona
+        }
+        Keyword::Czytaj => {
+            c.opt_colon();
+            let mut items = Vec::new();
+            loop {
+                if c.eat(Tok::Star) {
+                    items.push(ReadItem::Block(c.expect_name("nazwa bloku po „*”")?));
+                } else {
+                    items.push(ReadItem::Var(c.lvalue()?));
+                }
+                if !c.eat(Tok::Comma) {
+                    break;
+                }
+            }
+            Stmt::Czytaj(items)
+        }
+        Keyword::Calkowite => {
+            c.opt_colon();
+            let mut items = Vec::new();
+            loop {
+                if c.eat(Tok::Star) {
+                    items.push(DeclItem::Block(c.expect_name("nazwa bloku po „*”")?));
+                } else {
+                    let n = c.expect_name("nazwa")?;
+                    if c.kind() == Some(Tok::LParen) && c.kind_at(1) == Some(Tok::RParen) {
+                        c.pos += 2;
+                        items.push(DeclItem::Func(n));
+                    } else {
+                        items.push(DeclItem::Var(n));
+                    }
+                }
+                if !c.eat(Tok::Comma) {
+                    break;
+                }
+            }
+            Stmt::Calkowite(items)
+        }
+        Keyword::Blok => {
+            c.expect(Tok::LParen, "„(” z wymiarami BLOK")?;
+            let dims = c.expr_list()?;
+            c.expect(Tok::RParen, "„)” po wymiarach BLOK")?;
+            c.opt_colon();
+            Stmt::Blok {
+                dims,
+                names: c.name_list()?,
+            }
+        }
+        _ => {
+            return Ok(Stmt::Unsupported {
+                kind: UnsupportedKind::Keyword(kw),
+                tokens: rest.to_vec(),
+                raw: Vec::new(),
+            })
+        }
+    };
+    c.finish()?;
+    Ok(stmt)
+}
+
+/// Przypisanie (bez zwrotu): `A = w`, `A(i,…) = w`, wielokrotne `A(l,=i) = w`;
+/// pozostałe postacie (`[`, `( … ) =`, `F( ) =`) jako [`Stmt::Unsupported`] (11 §3.5).
+fn parse_assignment(tokens: &[Token], eof: (u32, u32)) -> R<Stmt> {
+    let unsupported = |kind| {
+        Ok(Stmt::Unsupported {
+            kind,
+            tokens: tokens.to_vec(),
+            raw: Vec::new(),
+        })
+    };
+    let mut c = Cur::new(tokens, eof);
+    match c.kind() {
+        Some(Tok::Name) => {
+            let name = name_of(c.bump().unwrap());
+            let mut indices = None;
+            let mut empty_parens = false;
+            if c.kind() == Some(Tok::LParen) {
+                if c.kind_at(1) == Some(Tok::RParen) {
+                    c.pos += 2;
+                    empty_parens = true;
+                } else {
+                    indices = Some(c.index_list(true)?);
+                }
+            }
+            match c.kind() {
+                Some(Tok::LBracket) => unsupported(if empty_parens {
+                    UnsupportedKind::FunctionValueAssign
+                } else {
+                    UnsupportedKind::LogicAssign
+                }),
+                Some(Tok::Eq) if empty_parens => unsupported(UnsupportedKind::FunctionValueAssign),
+                Some(Tok::Eq) => {
+                    c.pos += 1;
+                    let value = c.expr()?;
+                    c.finish()?;
+                    Ok(match indices {
+                        None => Stmt::Assign {
+                            target: LValue::Var(name),
+                            value,
+                        },
+                        Some(v) if v.iter().any(|m| matches!(m, MultiIndex::Control(_))) => {
+                            Stmt::AssignMulti {
+                                name,
+                                indices: v,
+                                value,
+                            }
+                        }
+                        Some(v) => Stmt::Assign {
+                            target: LValue::Elem {
+                                name,
+                                indices: v
+                                    .into_iter()
+                                    .map(|m| match m {
+                                        MultiIndex::Expr(e) => e,
+                                        MultiIndex::Control(_) => unreachable!(),
+                                    })
+                                    .collect(),
+                            },
+                            value,
+                        },
+                    })
+                }
+                _ => c.err("oczekiwano „=” lub „[” w przypisaniu"),
+            }
+        }
+        Some(Tok::LParen) => {
+            let ok = matching_paren(tokens, 0)
+                .and_then(|m| tokens.get(m + 1))
+                .is_some_and(|t| t.tok == Tok::Eq);
+            if ok {
+                unsupported(UnsupportedKind::OperationalAssign)
+            } else {
+                c.err("oczekiwano „( … ) =” (formuła operacyjna)")
+            }
+        }
+        _ => c.err("zdanie nie zaczyna się zwrotem ani nazwą zmiennej"),
+    }
+}
+
+/// Parsuje jedno zdanie. Zwraca zdanie i informację, jakie wiersze dosłowne po nim czytać.
+pub fn parse_sentence(s: &Sentence, lexed: &Lexed) -> R<(Stmt, RawFollow)> {
+    if lexed.tokens.is_empty() {
+        return syntax(s.line, 1, "brak treści zdania");
+    }
+    // Pozycja tuż za ostatnim niebiałym znakiem zdania (spacje nieistotne nie liczą się).
+    let eof = s
+        .body
+        .iter()
+        .rev()
+        .find(|c| !c.ch.is_whitespace())
+        .map_or((s.line, 1), |c| (c.line, c.col + 1));
+    let tokens = &lexed.tokens[..];
+
+    enum Cand<'a> {
+        Assign,
+        Kw(&'a lexer::KeywordMatch),
+    }
+    let mut cands: Vec<Cand> = Vec::new();
+    if lexed.assignment {
+        cands.push(Cand::Assign);
+    }
+    cands.extend(lexed.keywords.iter().map(Cand::Kw));
+    if !lexed.assignment {
+        cands.push(Cand::Assign);
+    }
+    let mut first_err = None;
+    for cand in cands {
+        let (res, follow) = match cand {
+            Cand::Assign => (parse_assignment(tokens, eof), RawFollow::None),
+            Cand::Kw(k) => (
+                parse_keyword(k.keyword, k.len, &k.rest, eof),
+                lexer::raw_follow(k.keyword, &k.rest),
+            ),
+        };
+        match res {
+            Ok(stmt) => return Ok((stmt, follow)),
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    Err(first_err.expect("co najmniej kandydat „przypisanie”"))
+}
+
+fn set_raw(stmt: &mut Stmt, raw: Vec<RawLine>) {
+    match stmt {
+        Stmt::Tekst { lines } | Stmt::TekstWierszy { lines, .. } => *lines = raw,
+        Stmt::Unsupported { raw: r, .. } => *r = raw,
+        _ => {}
+    }
+}
+
+/// Parsuje cały program (czołówka, zdania, dane). Zatrzymuje się na pierwszym błędzie.
+pub fn parse_program(text: &str) -> R<Program> {
+    let mut src = Source::new(text);
+    let mut sentences = Vec::new();
+    while let Some(s) = src.next_sentence()? {
+        let lexed = lexer::lex_sentence(&s)?;
+        let (mut stmt, follow) = parse_sentence(&s, &lexed)?;
+        let raw = match follow {
+            RawFollow::None => Vec::new(),
+            RawFollow::Lines(n) => src.take_raw(n),
+            RawFollow::UntilStar => src.take_raw_until_star().0,
+            RawFollow::UntilJezykSako => src.take_raw_until_jezyk_sako().0,
+        };
+        set_raw(&mut stmt, raw);
+        sentences.push(Labeled {
+            labels: s.labels,
+            stars: s.stars,
+            line: s.line,
+            conditional: lexed.conditional,
+            node: stmt,
+        });
+    }
+    Ok(Program {
+        header: src.header().to_vec(),
+        sentences,
+        data: src.data(),
+    })
+}
+
+/// Parsuje samo wyrażenie arytmetyczne (testy, narzędzia). Kolumny liczone od 1 w jednym wierszu.
+pub fn parse_expression(text: &str) -> R<Expr> {
+    let chars: Vec<SrcChar> = text
+        .chars()
+        .enumerate()
+        .map(|(i, ch)| SrcChar {
+            ch,
+            line: 1,
+            col: i as u32 + 1,
+        })
+        .collect();
+    let toks = lexer::tokenize(&chars)?;
+    let mut c = Cur::new(&toks, (1, chars.len() as u32 + 1));
+    let e = c.expr()?;
+    c.finish()?;
+    Ok(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ex(s: &str) -> String {
+        parse_expression(s).unwrap().to_string()
+    }
+
+    fn ex_err(s: &str) -> ParseError {
+        parse_expression(s).expect_err(s)
+    }
+
+    fn stmt(src: &str) -> Stmt {
+        let p = parse_program(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        assert_eq!(p.sentences.len(), 1, "{src}");
+        p.sentences.into_iter().next().unwrap().node
+    }
+
+    fn stmt_err(src: &str) -> ParseError {
+        parse_program(src).expect_err(src)
+    }
+
+    fn tgt(s: &Stmt) -> String {
+        match s {
+            Stmt::SkoczDo(Target::Next) => "NEXT".into(),
+            Stmt::SkoczDo(Target::Label(l)) => l.text.clone(),
+            _ => panic!("{s:?}"),
+        }
+    }
+
+    // 04 §8.1 [G 54, 57, 50, 52, 56]
+    #[test]
+    fn priorities_04_8_1() {
+        assert_eq!(ex("G ◊ H/F"), "((G◊H)/F)");
+        assert_eq!(ex("A ◊ B/C ◊ D"), "((A◊B)/(C◊D))");
+        assert_eq!(ex("7 - 3 + 8 - 4"), "((7-3)+(8-4))");
+        assert_eq!(ex("A * B * 2"), "((A*B)*2)");
+        assert_eq!(ex("(A+B) * 2"), "((A+B)*2)");
+        assert_eq!(ex("2 ◊ A * B * 3"), "(2◊((A*B)*3))");
+        assert_eq!(ex("I * 3 ◊ 6 * I"), "((I*3)◊(6*I))");
+        assert_eq!(ex("G ◊ H / F - 4/3 -2"), "((((G◊H)/F)-(4/3))-2)");
+        assert_eq!(ex("4/2"), "(4/2)");
+        assert_eq!(ex("2 ◊ 3. 0"), "(2◊3.0)");
+        assert_eq!(
+            ex("7.E -2 * W(I,2) * (A - 3/Y + ALFA * 8)"),
+            "((7.E-2*W[I,2])*((A-(3/Y))+(ALFA*8)))"
+        );
+    }
+
+    // 04 §2.4b: `-` mocniejsze od `+`
+    #[test]
+    fn minus_binds_tighter_than_plus() {
+        assert_eq!(ex("A+B-C"), "(A+(B-C))");
+        assert_eq!(ex("A-B+C"), "((A-B)+C)");
+        assert_eq!(ex("A+B+C"), "((A+B)+C)");
+        assert_eq!(ex("A-B-C"), "((A-B)-C)");
+        assert_eq!(ex("A/B/C"), "((A/B)/C)");
+        assert_eq!(ex("A/B◊C"), "(A/(B◊C))");
+    }
+
+    // 04 §2.4a, §8.1 [G 56–57]: znak obejmuje całe wyrażenie
+    #[test]
+    fn unary_sign_covers_whole_expression() {
+        assert_eq!(ex("-2-3"), "(-(2-3))");
+        assert_eq!(ex("- 2 - 4"), "(-(2-4))");
+        assert_eq!(ex("+ 7 + 2"), "(+(7+2))");
+        assert_eq!(ex("-A+B"), "(-(A+B))");
+        assert_eq!(ex("- SIN (X) ◊ 2 / PI"), "(-((SIN(X)◊2)/PI))");
+        assert_eq!(ex("(-2)-3"), "((-2)-3)");
+        assert_eq!(ex("A+(-B)"), "(A+(-B))");
+        assert_eq!(ex("SIN(-X)"), "SIN((-X))");
+        assert_eq!(ex("B(-1,+2)"), "B[(-1),(+2)]");
+    }
+
+    // 04 §1.1, §8.1, §9.1: pierwotne
+    #[test]
+    fn primaries() {
+        assert_eq!(ex("123"), "123");
+        assert_eq!(ex("1.23"), "1.23");
+        assert_eq!(ex("7.e -2"), "7.E-2");
+        assert_eq!(ex("(A+SIN(X◊B))"), "(A+SIN((X◊B)))");
+        assert_eq!(ex("B(I,7+J)"), "B[I,(7+J)]");
+        assert_eq!(ex("I(2,7)"), "I[2,7]");
+        assert_eq!(
+            ex("A (3, B (4, J), ENT (C + D)) + S"),
+            "(A[3,B[4,J],ENT((C+D))]+S)"
+        );
+        assert_eq!(ex("SIN(SIN(X))"), "SIN(SIN(X))");
+        // funkcja po kluczu 3 znaków: SINUS = SIN [G 40]
+        assert!(matches!(
+            parse_expression("SINUS(1.7)").unwrap(),
+            Expr::Call { .. }
+        ));
+        assert!(matches!(
+            parse_expression("TG(X)").unwrap(),
+            Expr::Call { .. }
+        ));
+        assert!(matches!(
+            parse_expression("SIA(1)").unwrap(),
+            Expr::Index { .. }
+        ));
+        // klucze
+        let Expr::Var(n) = parse_expression("ALFABET").unwrap() else {
+            panic!()
+        };
+        assert_eq!((n.key4(), n.key3()), ("ALFA", "ALF"));
+        // `ALF A` = `ALFA`
+        assert_eq!(ex("ALF A + 1"), "(ALFA+1)");
+        // PI to zwykła zmienna
+        assert!(matches!(parse_expression("PI").unwrap(), Expr::Var(_)));
+    }
+
+    #[test]
+    fn user_call_with_special_args() {
+        assert_eq!(ex("F(*A, G(), .)"), "F(*A,G(),.)");
+        assert_eq!(ex("F()"), "F()");
+        assert!(matches!(
+            parse_expression("F(*A)").unwrap(),
+            Expr::UserCall { .. }
+        ));
+    }
+
+    // 04 §8.1: poprawne przy parsowaniu (błędy wykonania, nie składni)
+    #[test]
+    fn syntactically_valid_runtime_errors() {
+        assert_eq!(ex("A * (-3)"), "(A*(-3))");
+        assert_eq!(ex("(-7.2) * B"), "((-7.2)*B)");
+        assert_eq!(ex("A / B / 0.0"), "((A/B)/0.0)");
+    }
+
+    // 04 §8.2 [G 47, 51–56; SB 18; C1 41]
+    #[test]
+    fn invalid_expressions_04_8_2() {
+        for s in [
+            "1A",
+            "77.77.00.12",
+            "A * - 3.0",
+            "2 A",
+            "(A+B) (A-B)",
+            "2 ◊ - 3",
+            "A / - B",
+            "5 + -7",
+            "5 ◊ -7",
+            "(2 - 7) 5",
+            "2 * -3",
+            "A + / B",
+            "A + -4.5678",
+            "A * * C",
+            "(A + B)C",
+            "(A+B",
+            "A+B)",
+            "A+",
+            "",
+            "A ◊ ◊ B",
+            "(2) (3)",
+        ] {
+            assert!(parse_expression(s).is_err(), "{s} powinno być błędem");
+        }
+    }
+
+    #[test]
+    fn expression_error_positions() {
+        let e = ex_err("A+ -4");
+        assert_eq!(e.position(), (1, 4));
+        let e = ex_err("A+");
+        assert_eq!(e.position(), (1, 3));
+        let e = ex_err("77.77.00.12");
+        assert_eq!(e.position(), (1, 1));
+        let e = ex_err("(A+B");
+        assert!(e.to_string().starts_with("wiersz 1, kolumna 5"), "{e}");
+    }
+
+    // 11 §5, 05 §2
+    #[test]
+    fn assignments() {
+        let Stmt::Assign { target, value } = stmt("ALF A = 1 + B") else {
+            panic!()
+        };
+        assert!(matches!(target, LValue::Var(n) if n.text == "ALFA"));
+        assert_eq!(value.to_string(), "(1+B)");
+        let Stmt::Assign { target, .. } = stmt("A(I+1, J) = B") else {
+            panic!()
+        };
+        let LValue::Elem { name, indices } = target else {
+            panic!()
+        };
+        assert_eq!((name.text.as_str(), indices.len()), ("A", 2));
+        // kolizje nazwa/zwrot [11 §5]
+        for src in [
+            "GDYA=B",
+            "STOP = 3",
+            "LINIA = 1",
+            "DRUKUJ(3) = 1",
+            "GDY (2) = 5",
+        ] {
+            assert!(matches!(stmt(src), Stmt::Assign { .. }), "{src}");
+        }
+        let Stmt::Assign { target, .. } = stmt("GDYA=B") else {
+            panic!()
+        };
+        assert!(matches!(target, LValue::Var(n) if n.text == "GDYA"));
+        // `SIN = 2`: nazwa funkcji jako zmienna prosta [06 §1.5]
+        assert!(matches!(stmt("SIN = 2"), Stmt::Assign { .. }));
+    }
+
+    // 05 §2.2 [G 99]
+    #[test]
+    fn multiple_assignment() {
+        let Stmt::AssignMulti {
+            name,
+            indices,
+            value,
+        } = stmt("A(L1, =I2, =I3) = W + 1")
+        else {
+            panic!()
+        };
+        assert_eq!(name.text, "A");
+        assert!(matches!(&indices[0], MultiIndex::Expr(_)));
+        assert!(matches!(&indices[1], MultiIndex::Control(n) if n.text == "I2"));
+        assert!(matches!(&indices[2], MultiIndex::Control(n) if n.text == "I3"));
+        assert_eq!(value.to_string(), "(W+1)");
+        assert!(matches!(stmt("A(=I) = 0"), Stmt::AssignMulti { .. }));
+    }
+
+    // 05 §3 [G 84]
+    #[test]
+    fn skocz_do() {
+        assert_eq!(tgt(&stmt("SKOCZ DO 1A")), "1A");
+        assert_eq!(tgt(&stmt("SKOCZ DO : NASTEPNY")), "NEXT");
+        assert_eq!(tgt(&stmt("SKOCZ DO NASTEPNY")), "NEXT");
+        assert_eq!(tgt(&stmt("skocz do 6")), "6");
+        assert!(stmt_err("SKOCZ DO").position().0 == 1);
+        assert!(parse_program("SKOCZ DO A").is_err());
+    }
+
+    // 05 §4.1 [G 85–88]
+    #[test]
+    fn gdy() {
+        let Stmt::Gdy {
+            rel,
+            left,
+            right,
+            then_,
+            else_,
+        } = stmt("GDY A > .07 : 1, INACZEJ 2")
+        else {
+            panic!()
+        };
+        assert_eq!(rel, Rel::Greater);
+        assert_eq!(
+            (left.to_string(), right.to_string()),
+            ("A".into(), ".07".into())
+        );
+        assert!(matches!(then_, Target::Label(l) if l.text == "1"));
+        assert!(matches!(else_, Target::Label(l) if l.text == "2"));
+        let Stmt::Gdy { then_, else_, .. } = stmt("GDY SIN (X) > 0 : NASTEPNY, INACZEJ 1A") else {
+            panic!()
+        };
+        assert_eq!(then_, Target::Next);
+        assert!(matches!(else_, Target::Label(l) if l.text == "1A"));
+        let Stmt::Gdy {
+            rel, left, else_, ..
+        } = stmt("GDY A-B/C=0 : 77, INACZEJ NASTEPNY")
+        else {
+            panic!()
+        };
+        assert_eq!(rel, Rel::Equal);
+        assert_eq!(left.to_string(), "(A-(B/C))");
+        assert_eq!(else_, Target::Next);
+        // `]` ≡ `>`
+        let a = stmt("GDY A ] B : 1A, INACZEJ NASTEPNY");
+        let b = stmt("GDY A > B : 1A, INACZEJ NASTEPNY");
+        assert_eq!(a, b);
+        // GDYA = B : … to zwrot GDY ze zmienną A [11 §5]
+        let Stmt::Gdy { rel, left, .. } = stmt("GDYA = B : 1, INACZEJ 2") else {
+            panic!()
+        };
+        assert_eq!((rel, left.to_string()), (Rel::Equal, "A".into()));
+        let Stmt::Gdy { left, right, .. } = stmt("GDY DOKL (I,J) = EPSYLON : 1, INACZEJ 2") else {
+            panic!()
+        };
+        assert_eq!(
+            (left.to_string(), right.to_string()),
+            ("DOKL[I,J]".into(), "EPSYLON".into())
+        );
+        // obie etykiety obowiązkowe [05 §4.1]
+        assert!(parse_program("GDY A > B : 1").is_err());
+        assert!(parse_program("GDY A > B : 1, 2").is_err());
+        assert!(parse_program("GDY A < B : 1, INACZEJ 2").is_err());
+    }
+
+    // 05 §5 [G 89]
+    #[test]
+    fn skocz_wedlug() {
+        let Stmt::SkoczWedlug { index, targets } = stmt("SKOCZ WEDLUG I-1 : 1A, NASTEPNY, 1, 2A7")
+        else {
+            panic!()
+        };
+        assert_eq!(index.to_string(), "(I-1)");
+        assert_eq!(targets.len(), 4);
+        assert_eq!(targets[1], Target::Next);
+        assert!(parse_program("SKOCZ WEDLUG I 1A").is_err());
+    }
+
+    // 05 §6.1 [G 90, 97]
+    #[test]
+    fn powtorz() {
+        let Stmt::Powtorz {
+            from,
+            var,
+            start,
+            step,
+            limit,
+        } = stmt("POWTORZ OD 1 : A = 0.1 (A1 ◊ (7 - B)) C + 1")
+        else {
+            panic!()
+        };
+        assert_eq!(from.unwrap().text, "1");
+        assert_eq!(var.text, "A");
+        assert_eq!(start.to_string(), "0.1");
+        assert_eq!(step.to_string(), "(A1◊(7-B))");
+        assert_eq!(limit.to_string(), "(C+1)");
+        // j zmienna: `N (-1) 0` to nie indeks N(-1)
+        let Stmt::Powtorz {
+            from,
+            start,
+            step,
+            limit,
+            ..
+        } = stmt("POWTORZ : I = N (-1) 0")
+        else {
+            panic!()
+        };
+        assert!(from.is_none());
+        assert_eq!(
+            (start.to_string(), step.to_string(), limit.to_string()),
+            ("N".into(), "(-1)".into(), "0".into())
+        );
+        assert!(matches!(
+            stmt("POWTORZ : I = 0 (1) 4"),
+            Stmt::Powtorz { .. }
+        ));
+        assert!(matches!(
+            stmt("POWTORZ OD 1 ERF : C3 = 0.01(0.01)1."),
+            Stmt::Powtorz { .. }
+        ));
+        let Stmt::Powtorz { start, .. } = stmt("POWTORZ : Z = -3. (1) 5") else {
+            panic!()
+        };
+        assert_eq!(start.to_string(), "(-3.)");
+        assert!(parse_program("POWTORZ : I = 0 1 4").is_err());
+    }
+
+    // 05 §9–10 [G 107–108, 219–220]
+    #[test]
+    fn stop_i_koniec() {
+        assert!(matches!(
+            stmt("STOP 1ETY"),
+            Stmt::Stop(Some(Target::Label(_)))
+        ));
+        assert!(matches!(
+            stmt("STOP NASTEPNY"),
+            Stmt::Stop(Some(Target::Next))
+        ));
+        assert!(matches!(
+            stmt("STOP:1A"),
+            Stmt::Stop(Some(Target::Label(_)))
+        ));
+        assert!(matches!(stmt("STOP"), Stmt::Stop(None)));
+        assert_eq!(stmt("KONIEC"), Stmt::Koniec(None));
+        assert_eq!(stmt("KONIEC  0"), Stmt::Koniec(Some(0)));
+        assert_eq!(stmt("KONIEC : 3"), Stmt::Koniec(Some(3)));
+        assert_eq!(stmt("KONIEC:O"), Stmt::Koniec(Some(0))); // SB 89
+        assert!(parse_program("KONIEC : 32001").is_err());
+    }
+
+    // 07 §2.1 [G 110; SB 16, 38; JL 95]
+    #[test]
+    fn drukuj() {
+        let Stmt::Drukuj { params, items } = stmt("DRUKUJ (1) : 123") else {
+            panic!()
+        };
+        assert_eq!((params.len(), items.len()), (1, 1));
+        let p = |s: &str| {
+            let Stmt::Drukuj { params, items } = stmt(s) else {
+                panic!("{s}")
+            };
+            (
+                params
+                    .iter()
+                    .map(|e| e.to_string())
+                    .collect::<Vec<_>>()
+                    .join("|"),
+                items
+                    .iter()
+                    .map(|e| e.to_string())
+                    .collect::<Vec<_>>()
+                    .join("|"),
+            )
+        };
+        assert_eq!(p("DRUKUJ (5,2) : Y"), ("5|2".into(), "Y".into()));
+        assert_eq!(p("DRUKUJ (5.2) : Y"), ("5|2".into(), "Y".into()));
+        assert_eq!(p("DRUKUJ (3.4,5):Y"), ("3|4|5".into(), "Y".into()));
+        assert_eq!(p("DRUKUJ (3,4.5):Y"), ("3|4|5".into(), "Y".into()));
+        assert_eq!(p("DRUKUJ (3.4.5):Y"), ("3|4|5".into(), "Y".into()));
+        assert_eq!(p("DRUKUJ (I. J) : A"), ("I|J".into(), "A".into()));
+        assert_eq!(
+            p("DRUKUJ (I+1,J) : A,B (3)"),
+            ("(I+1)|J".into(), "A|B[3]".into())
+        );
+        assert_eq!(p("DRUKUJ(1):-7+X, 5"), ("1".into(), "(-(7+X))|5".into()));
+        assert_eq!(p("DRUKUJ (A(1,2),3) : 4"), ("A[1,2]|3".into(), "4".into()));
+        assert!(parse_program("DRUKUJ (1,2,3,4) : A").is_err());
+        assert!(parse_program("DRUKUJ () : A").is_err());
+        assert!(parse_program("DRUKUJ (1) :").is_err());
+        assert!(parse_program("DRUKUJ 1 : A").is_err());
+    }
+
+    // 07 §3 [G 118–125]
+    #[test]
+    fn spacja_linia_strona() {
+        assert_eq!(stmt("LINIA"), Stmt::Linia(None));
+        assert!(matches!(stmt("LINIA : 5"), Stmt::Linia(Some(_))));
+        assert!(matches!(stmt("LINII 2"), Stmt::Linia(Some(_))));
+        assert_eq!(stmt("SPACJA"), Stmt::Spacja(None));
+        let Stmt::Spacja(Some(e)) = stmt("SPACJI -I") else {
+            panic!()
+        };
+        assert_eq!(e.to_string(), "(-I)");
+        let Stmt::Spacja(Some(e)) = stmt("SPACJI I+2") else {
+            panic!()
+        };
+        assert_eq!(e.to_string(), "(I+2)");
+        assert_eq!(stmt("STRONA"), Stmt::Strona);
+        assert!(parse_program("LINIA (1) (2)").is_err());
+    }
+
+    #[test]
+    fn tekst_takes_raw_lines() {
+        let src = "LINIA\nTEKST\n  TO  JEST  TE\nTEKST\n  KST\nSTOP NASTEPNY\nKONIEC\n";
+        let p = parse_program(src).unwrap();
+        assert_eq!(p.sentences.len(), 5);
+        let Stmt::Tekst { lines } = &p.sentences[1].node else {
+            panic!()
+        };
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "  TO  JEST  TE");
+        assert_eq!(lines[0].no, 3);
+        assert_eq!(p.sentences[2].line, 4);
+        let src = "TEKST WIERSZY 2 :\nA = 1\n\nSTOP 1\nKONIEC\n";
+        let p = parse_program(src).unwrap();
+        let Stmt::TekstWierszy { count, lines } = &p.sentences[0].node else {
+            panic!()
+        };
+        assert_eq!(*count, 2);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1].text, "");
+        assert!(matches!(p.sentences[1].node, Stmt::Stop(_)));
+        assert!(parse_program("TEKST WIERSZY\nA\n").is_err());
+    }
+
+    // 07 §4, 06 §2–3
+    #[test]
+    fn czytaj_calkowite_blok() {
+        let Stmt::Czytaj(items) = stmt("CZYTAJ : A2, *I1, B(3), * C") else {
+            panic!()
+        };
+        assert_eq!(items.len(), 4);
+        assert!(matches!(&items[1], ReadItem::Block(n) if n.text == "I1"));
+        assert!(matches!(&items[2], ReadItem::Var(LValue::Elem { .. })));
+        let Stmt::Calkowite(items) = stmt("CALKOWITE : I,I2, * A, F ( ), MAT") else {
+            panic!()
+        };
+        assert_eq!(items.len(), 5);
+        assert!(matches!(&items[2], DeclItem::Block(_)));
+        assert!(matches!(&items[3], DeclItem::Func(n) if n.text == "F"));
+        let Stmt::Blok { dims, names } = stmt("BLOK (12 ◊ 2 + 7 + 2) : K") else {
+            panic!()
+        };
+        assert_eq!(dims[0].to_string(), "(((12◊2)+7)+2)");
+        assert_eq!(names.len(), 1);
+        let Stmt::Blok { dims, names } = stmt("BLOK(3,8): ALFA, G2") else {
+            panic!()
+        };
+        assert_eq!((dims.len(), names.len()), (2, 2));
+        assert!(parse_program("BLOK 3 : A").is_err());
+    }
+
+    #[test]
+    fn unsupported_forms() {
+        let kind = |s: &str| match stmt(s) {
+            Stmt::Unsupported { kind, .. } => kind,
+            o => panic!("{s}: {o:?}"),
+        };
+        assert_eq!(
+            kind("GDY BYL NADMIAR : 1A, INACZEJ 2"),
+            UnsupportedKind::Keyword(Keyword::GdyBylNadmiar)
+        );
+        assert_eq!(kind("A [ B ◊ C"), UnsupportedKind::LogicAssign);
+        assert_eq!(kind("(*A,B) = F(X)"), UnsupportedKind::OperationalAssign);
+        assert_eq!(kind("F( ) = A + 1"), UnsupportedKind::FunctionValueAssign);
+        assert_eq!(kind("WROC"), UnsupportedKind::Keyword(Keyword::Wroc));
+        let Stmt::Unsupported { tokens, .. } = stmt("PODSTAW : F(X)") else {
+            panic!()
+        };
+        assert!(!tokens.is_empty());
+    }
+
+    #[test]
+    fn unsupported_takes_raw_lines() {
+        let src = "TABLICA (2) : A\n1 2 3\n*\nA = 1\n";
+        let p = parse_program(src).unwrap();
+        assert_eq!(p.sentences.len(), 2);
+        let Stmt::Unsupported { raw, .. } = &p.sentences[0].node else {
+            panic!()
+        };
+        assert_eq!(raw.len(), 2);
+    }
+
+    #[test]
+    fn prefix_and_program_parts() {
+        let src = "TRANSLACJA\n1A) * ? A = 1\nDANE\n5 6\n";
+        let p = parse_program(src).unwrap();
+        assert_eq!(p.header.len(), 1);
+        let s = &p.sentences[0];
+        assert_eq!(
+            (s.labels.len(), s.stars, s.line, s.conditional),
+            (1, 1, 2, true)
+        );
+        assert_eq!(s.labels[0].text, "1A");
+        assert_eq!(p.data.as_deref(), Some("5 6\n"));
+    }
+
+    #[test]
+    fn syntax_error_positions() {
+        // błąd w drugim wierszu, kolumna tokenu
+        let e = stmt_err("A = 1\nB = 2A\n");
+        assert_eq!(e.position(), (2, 5));
+        let e = stmt_err("A = 1 +\n");
+        assert_eq!(e.position(), (1, 8));
+        let e = stmt_err("SKOCZ DO\n");
+        assert_eq!(e.position(), (1, 9));
+        // błąd po przeniesieniu `,-`
+        let e = stmt_err("DRUKUJ (1) : A, -\n   B + \n");
+        assert_eq!(e.position().0, 2);
+        // błędy leksyki i źródła przechodzą przez ParseError
+        assert!(matches!(stmt_err("A = 1;\n"), ParseError::Lex(_)));
+        assert!(stmt_err("A = 1;\n").to_string().contains("niedozwolony"));
+        assert!(stmt_err("1A)\n").position().0 == 1);
+    }
+}
