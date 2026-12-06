@@ -153,7 +153,7 @@ impl Flt48 { fn unpack(self)->Result<Unpacked,NotNormalized>; fn pack(u:Unpacked
 - **Zero**: jedno kanoniczne `+0` po każdej operacji; porównania `GDY` traktują ±0 jako równe, dla `>` fałsz [05 §13 pkt 5; PO 1.7]. Nie-znormalizowane słowa w pamięci (np. niezainicjowane, aliasy bloków) → przy `unpack` błąd „AL/PC/AX” zależnie od funkcji (PO 5.1), tryb domyślny: traktuj wzorzec dosłownie, zgłoś ostrzeżenie.
 - **Konwersje:** c→u dokładnie; u→c: zaokrąglenie do całości (połówka — P1.3, domyślnie od zera), potem kontrola 23 bitów z flagą nadmiaru [03 §6.3; 12 §5 `round_frac_to_int`]. `ENT` — obcięcie ku zeru (P1.4) [03 §6.4].
 - **Literały dziesiętne:** dokładne przeliczenie (`10^k` jako liczby dużej precyzji; małe `BigUint` na `u128` lub tablicy `u64`) i zaokrąglenie do 38 bitów. Test 0,1 (PO 1.1) i tabela G 29.
-- **Dwuprecyzja** (`DOD`, `MND`, `DZD`, `CZD`, `DRD`, `ABD`, [03 §8]): poza rdzeniem, M8 (PO 1.12).
+- **Dwuprecyzja** (`DOD`, `ODD`, `MND`, `DZD`, `IKD`, `IDK`, `ABD`, `CZD`, `DRD`, [03 §8]): M8, zrobione (`num/dbl.rs`, `interp/dbl.rs`; PO 1.12).
 
 ### 3.3. Funkcje elementarne (`SIN`, `COS`, `EXP`, `LN`, `PWK`, `ARC`, …) — problem
 
@@ -347,6 +347,8 @@ Niepewne reguły (`[wniosek]`, `[sprzeczność]`, pytania otwarte) są w kodzie 
 |---|---|---|---|---|
 | `OVERFLOW_POLICY` | `num/int24.rs` | `Wrap24` | wynik całkowity poza ±8 388 607: zawinięcie do 24 bitów i wskaźnik nadmiaru (inne: `Saturate`, `Zero`) | PO 1.2; 03 §2.3, §7.1 |
 | `ROUNDING` | `num/flt48.rs` | `HalfUp` | zaokrąglanie mantysy wyniku działań: do najbliższej, połówka w górę co do modułu (inne: `Truncate`) | PO 1.1; 03 §3 |
+| `DBL_ROUNDING` | `num/dbl.rs` | `HalfUp` (= `ROUNDING`) | zaokrąglanie wyniku `DOD`/`MND`/`DZD` i stałych do 84 bitów mantysy | PO 1.12; 03 §8.2 |
+| `DBL_SIGNIFICANT_DIGITS` | `num/decimal.rs` | `24` | `DRD`: wartość najpierw do 24 cyfr znaczących (połówka w górę), reszta pola zerami (G 319: do 27) | PO 1.12; 03 §8.4 |
 | `NEG_HALF` | `num/flt48.rs` | `AwayFromZero` | ujemna połówka przy przypisaniu ułamkowa → całkowita: −7,5 daje −8 (inne: −7) | PO 1.3; 03 §3 |
 | `SGN_ZERO_GIVES_ZERO` | `interp/mod.rs` | `false` | `SGN(X,Y)` dla `Y = 0` daje `+\|X\|`, a nie 0 (źródła milczą) | brak numeru; 04 §4.2, G 304 |
 | `DECLARE_AFTER_USE_IS_ERROR` | `interp/mod.rs` | `true` | `CALKOWITE : Z` po użyciu `Z` odrzuca program; G 65 (06 §2.3) mówi o „błędzie programisty” i dwóch różnych wielkościach (całkowita bez wartości), co wymagałoby rozdzielenia tablicy symboli (typ wynika z nazwy); `false` niezaimplementowane | brak numeru; 06 §2.3, G 65 |
@@ -482,7 +484,8 @@ Zależności w rdzeniu: `num` ← `lexer`/`parser` ← `interp`. Moduł `num` ni
 - **M3:** w zakresie. Funkcje elementarne są liczone dokładnie, bez dostępu do biblioteki ZAM-41, więc ostatnia cyfra wydruków `SIN`, `LN` itd. może się różnić od maszynowych (R2).
 - **M4:** są podprogramy, rozdziały, bęben, POST MORTEM, kody błędów wykonania i błędy translacji. Pominięte: `OPISZ PROGRAM` (zdanie czołówki jest rozpoznawane i pomijane, opis nie jest wypisywany), pozostałe zdania czołówki poza `PROBLEM`, `URUCHAMIANIE`, `KLUCZE`, `NIWELUJ NADMIARY`, `POST MORTEM` (pomijane), format czterolinowy błędów translacji i słownik etykiet w POST MORTEM, adresy zmiennych (kod jest poza pamięcią). Taśmy magnetyczne (`OTWORZ` itd.) kończą się błędem „nieobsługiwane”, kod wyjścia 3 (zakres M6).
 - **Odbiór:** testy z książek: 127 z 152 przypadków zgodnych, 15 z niezgodnym wydrukiem, 10 odrzuconych przez parser (zob. README). Część JL-139…JL-155 wciąż się różni.
-- **M5** (WASM, playground), **M6** (plik wykonywalny, taśmy, wstawki SAS), **M7** (ZAM-2) i **M8** (dwuprecyzja) są w planie.
+- **M8** (dwuprecyzja) zrobione: typ `Dbl` (4 słowa, mantysa 84 bity, arytmetyka na `u128`, bez `f64`), funkcje `DOD ODD MND DZD IKD IDK ABD` na blokach przez nazwę (`(*A) = DOD (*B,*C)` i `DOD (*B,*C,*A)`), `CZD` (kod powrotu wg G 315) i `DRD` (parametry `I,J,K,S`, `PODSTAW : DRD (…)`), tabela G 319 (03 T44) w testach. Ograniczenia: `CZD` trzyma resztę wiersza wejścia we własnym buforze, więc następny `CZYTAJ` jej nie widzi; argumenty tylko jako nazwy bloków (bez `ADR`-owych elementów większych bloków); układ spacji `S` i wartość `ABD` to rekonstrukcje (PO 1.12). W korpusie z książek nie ma przypadków dwuprecyzji.
+- **M5** (WASM, playground), **M6** (plik wykonywalny, taśmy, wstawki SAS) i **M7** (ZAM-2) są w planie.
 
 ### 8.3. Samodzielny plik wykonywalny
 

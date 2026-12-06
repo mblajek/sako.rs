@@ -266,7 +266,8 @@ impl<'p> Interp<'p> {
 
     /// Typ wartości wywołania funkcji w wyrażeniu.
     pub(super) fn call_ty(&self, n: &Name) -> Ty {
-        if self.func_is_int(n) {
+        // `CZD` jest funkcją całkowitą (kod powrotu) [G 315].
+        if n.key3().eq_ignore_ascii_case("CZD") || self.func_is_int(n) {
             Ty::Int
         } else {
             Ty::Frac
@@ -508,6 +509,17 @@ impl<'p> Interp<'p> {
     ) -> Result<Value, RunError> {
         let u = match self.resolve_func(name, line)? {
             FuncRef::Unit(u) => u,
+            // Funkcje dwuprecyzyjne: argumenty przez nazwę bloku [03 §8, G 314–322].
+            FuncRef::Std(k) if dbl::is_dbl_function(&k) => {
+                return match self.dbl_call(io, &k, &[], specs, &vals, line)? {
+                    Some(v) => Ok(v),
+                    None => Err(program_error(
+                        line,
+                        None,
+                        format!("funkcja {k} nie ma wartości, tylko wynik w bloku [G 314]"),
+                    )),
+                };
+            }
             // Funkcja języka podstawiona przez nazwę, wołana jako formalna: `F(X)` ≡ `SIN(X)`.
             FuncRef::Std(k) => {
                 let f = Name {
@@ -586,6 +598,12 @@ impl<'p> Interp<'p> {
         line: u32,
     ) -> Result<(), RunError> {
         let (name, specs, vals) = self.split_call(io, call, line)?;
+        if let FuncRef::Std(k) = self.resolve_func(name, line)? {
+            if dbl::is_dbl_function(&k) {
+                self.dbl_call(io, &k, results, &specs, &vals, line)?;
+                return Ok(());
+            }
+        }
         let u = self.unit_target(name, line)?;
         let (nargs, formal_results) = {
             let unit = &self.chapters[self.cur_ch].units[u];
@@ -663,6 +681,11 @@ impl<'p> Interp<'p> {
         line: u32,
     ) -> Result<(), RunError> {
         let (name, specs, vals) = self.split_call(io, call, line)?;
+        if let FuncRef::Std(k) = self.resolve_func(name, line)? {
+            if k == "DRD" {
+                return self.drd_substitute(&specs, &vals, line);
+            }
+        }
         let u = self.unit_target(name, line)?;
         let args = self.make_args(&specs, vals, line)?;
         self.bind_all(u, args, line)

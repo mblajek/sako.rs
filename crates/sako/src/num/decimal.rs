@@ -8,6 +8,7 @@
 //!
 //! Źródła: 03 §3.1.1, §3.1.4, §11.1; 07 §2.3–2.6, §4.2–4.3, §5, §8.2–8.3.
 
+use super::dbl::Dbl;
 use super::flt48::{Flt48, Rounding, ROUNDING};
 use super::int24::Int24;
 
@@ -20,6 +21,17 @@ struct Big(Vec<u32>);
 impl Big {
     fn from_u64(v: u64) -> Big {
         let mut b = Big(vec![v as u32, (v >> 32) as u32]);
+        b.trim();
+        b
+    }
+
+    fn from_u128(v: u128) -> Big {
+        let mut b = Big(vec![
+            v as u32,
+            (v >> 32) as u32,
+            (v >> 64) as u32,
+            (v >> 96) as u32,
+        ]);
         b.trim();
         b
     }
@@ -127,10 +139,10 @@ impl Big {
         }
     }
 
-    /// `self >> n` jako `u64` (wynik musi się mieścić).
-    fn shr_u64(&self, n: u32) -> u64 {
-        let mut r = 0u64;
-        for i in 0..64 {
+    /// `self >> n` jako `u128` (wynik musi się mieścić).
+    fn shr_u128(&self, n: u32) -> u128 {
+        let mut r = 0u128;
+        for i in 0..128 {
             if self.bit(n + i) {
                 r |= 1 << i;
             }
@@ -255,11 +267,16 @@ pub enum LiteralError {
 /// działań (`flt48::ROUNDING`). Do zmiany tą stałą.
 const LITERAL_ROUNDING: Rounding = ROUNDING;
 
-/// Wartość `±(cyfry) · 10^exp10` → `Flt48`, dokładnie, z jednym zaokrągleniem.
+/// Wartość `±(cyfry) · 10^exp10` → (mantysa `bits`-bitowa znormalizowana, wykładnik `c`),
+/// dokładnie, z jednym zaokrągleniem; wartość `mant · 2^(c−bits)`. `None` = zero.
 /// `digits`: cyfry 0–9 od najstarszej (mogą być zera wiodące i końcowe).
-pub fn decimal_to_flt48(neg: bool, digits: &[u8], exp10: i64) -> Result<Flt48, LiteralError> {
+fn decimal_to_parts(
+    digits: &[u8],
+    exp10: i64,
+    bits: u32,
+) -> Result<Option<(u128, i64)>, LiteralError> {
     let first = match digits.iter().position(|&d| d != 0) {
-        None => return Ok(Flt48::ZERO),
+        None => return Ok(None),
         Some(p) => p,
     };
     let mut ds = &digits[first..];
@@ -281,45 +298,75 @@ pub fn decimal_to_flt48(neg: bool, digits: &[u8], exp10: i64) -> Result<Flt48, L
         d.mul_small(10);
         d.add_small(u32::from(x));
     }
-    // m · 2^b ≈ wartość, m ma co najmniej 40 bitów; m = floor(dokładnej wartości / 2^b).
+    // m · 2^b ≈ wartość, m ma co najmniej bits+2 bity; m = floor(dokładnej wartości / 2^b).
     let (mut m, b): (Big, i64);
     if exp10 >= 0 {
         d.mul_pow(10, exp10 as u32, 9);
-        let s = 40u32.saturating_sub(d.bit_len());
+        let s = (bits + 2).saturating_sub(d.bit_len());
         d.shl(s);
         m = d;
         b = -i64::from(s);
     } else {
         let k = (-exp10) as u32;
         // 5^k ma najwyżej 2,3219·k + 1 bitów.
-        let need = 40 + k * 2322 / 1000 + 1;
+        let need = bits + 2 + k * 2322 / 1000 + 1;
         let s = need.saturating_sub(d.bit_len());
         d.shl(s);
         d.div_pow(5, k, 13);
         m = d;
         b = -i64::from(s) - i64::from(k);
     }
-    // Zaokrąglenie do 38 bitów. Połówka w górę: decyduje pierwszy odrzucony bit
+    // Zaokrąglenie do `bits` bitów. Połówka w górę: decyduje pierwszy odrzucony bit
     // (floor ilorazu daje go dokładnie).
     let p = m.bit_len();
-    let mut drop = p - 38;
-    let mut q = m.shr_u64(drop);
+    let mut drop = p - bits;
+    let mut q = m.shr_u128(drop);
     if LITERAL_ROUNDING == Rounding::HalfUp && m.bit(drop - 1) {
         q += 1;
     }
-    if q == 1 << 38 {
+    if q == 1u128 << bits {
         q >>= 1;
         drop += 1;
     }
     m.0.clear();
-    let c = b + i64::from(drop) + 38;
+    Ok(Some((q, b + i64::from(drop) + i64::from(bits))))
+}
+
+/// Wartość `±(cyfry) · 10^exp10` → `Flt48`, dokładnie, z jednym zaokrągleniem.
+pub fn decimal_to_flt48(neg: bool, digits: &[u8], exp10: i64) -> Result<Flt48, LiteralError> {
+    let Some((q, c)) = decimal_to_parts(digits, exp10, 38)? else {
+        return Ok(Flt48::ZERO);
+    };
     if c > 255 {
         return Err(LiteralError::Overflow);
     }
     if c < -255 {
         return Err(LiteralError::Underflow);
     }
-    Ok(Flt48::from_parts(neg, q, c as i32).expect("mantysa i wykładnik w zakresie"))
+    Ok(Flt48::from_parts(neg, q as u64, c as i32).expect("mantysa i wykładnik w zakresie"))
+}
+
+/// Wartość `±(cyfry) · 10^exp10` → `Dbl` (84 bity mantysy), dokładnie, z jednym zaokrągleniem
+/// (`LITERAL_ROUNDING`, PO 1.12) [G 314–315].
+pub fn decimal_to_dbl(neg: bool, digits: &[u8], exp10: i64) -> Result<Dbl, LiteralError> {
+    let Some((q, c)) = decimal_to_parts(digits, exp10, 84)? else {
+        return Ok(Dbl::ZERO);
+    };
+    if c > 255 {
+        return Err(LiteralError::Overflow);
+    }
+    if c < -255 {
+        return Err(LiteralError::Underflow);
+    }
+    Ok(Dbl::from_parts(neg, q, c as i32).expect("mantysa i wykładnik w zakresie"))
+}
+
+/// Liczba dwuprecyzyjna z tekstu jak literał ułamkowy, ale zapis bez kropki i bez `E`
+/// (`12`) też jest dopuszczony (dane `CZD`, [G 315]).
+pub fn parse_dbl_literal(s: &str) -> Result<Dbl, LiteralError> {
+    let cleaned: Vec<u8> = s.bytes().filter(|&c| c != b' ').collect();
+    let sc = scan(&cleaned).ok_or(LiteralError::Syntax)?;
+    decimal_to_dbl(sc.neg, &sc.digits, sc.exp - sc.frac_len as i64)
 }
 
 /// Literał ułamkowy z programu: `[+|-] cyfry z jedną kropką [E wykładnik]` albo
@@ -436,6 +483,8 @@ pub enum PrintError {
     SignificantOutOfRange,
     /// `a1 = a2 = 0` jest niedozwolone [G 114].
     NoFieldDigits,
+    /// `DRD`: `|I| + |J| > 40` [G 319].
+    FieldTooWide,
 }
 
 /// Dziesiętna wartość nieujemna `0.d1d2… · 10^dp`; puste `digits` = zero.
@@ -465,6 +514,33 @@ impl Dec {
         } else {
             let k = (-e) as u32;
             b.mul_pow(5, k, 13); // m·2^-k = m·5^k / 10^k
+            digits = b.to_digits();
+            dp = digits.len() as i64 - i64::from(k);
+        }
+        let mut d = Dec { digits, dp };
+        d.normalize();
+        d
+    }
+
+    /// Dokładne rozwinięcie dziesiętne `|x|` liczby dwuprecyzyjnej.
+    fn exact_dbl(x: Dbl) -> Dec {
+        let (_, mant, exp) = x.to_parts();
+        if mant == 0 {
+            return Dec {
+                digits: Vec::new(),
+                dp: 0,
+            };
+        }
+        let e = exp - 84;
+        let mut b = Big::from_u128(mant);
+        let (digits, dp);
+        if e >= 0 {
+            b.shl(e as u32);
+            digits = b.to_digits();
+            dp = digits.len() as i64;
+        } else {
+            let k = (-e) as u32;
+            b.mul_pow(5, k, 13);
             digits = b.to_digits();
             dp = digits.len() as i64 - i64::from(k);
         }
@@ -572,20 +648,28 @@ fn exp_field(sign: char, k: i32) -> String {
     format!("{:<4}", format!("E{sign}{k}"))
 }
 
-fn format_real(x: Flt48, a1: i32, a2: i32, a3: Option<i32>) -> Result<String, PrintError> {
-    let a1u = a1.unsigned_abs().min(MAX_PARAM) as usize;
-    let a2u = a2.unsigned_abs().min(MAX_PARAM) as usize;
-    if a1u == 0 && a2u == 0 {
-        return Err(PrintError::NoFieldDigits);
-    }
-    if let Some(a3) = a3 {
-        if !(0..=12).contains(&a3) || a3 as usize > a1u + a2u {
-            return Err(PrintError::SignificantOutOfRange);
-        }
-    }
-    let neg = x.is_negative();
-    let mut v = Dec::exact(x.abs());
-    v.round_keep(SIGNIFICANT_DIGITS);
+/// Wykładnik dopisany do pola liczby.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Exp {
+    /// Brak pola wykładnika (`DRUKUJ (a1,a2)`, liczba się mieści).
+    None,
+    /// Cztery spacje (a3 podane, wykładnik niepotrzebny).
+    Blank,
+    /// `E-k` (wartość pomnożona przez 10^k).
+    Minus(i32),
+    /// `E+k` (wartość podzielona przez 10^k).
+    Plus(i32),
+}
+
+/// Ułożenie cyfr: część całkowita bez zer wiodących, ułamek `a2` cyfr, wykładnik.
+struct Laid {
+    ip: String,
+    fp: String,
+    exp: Exp,
+}
+
+/// Wspólny algorytm 07 §8.2 dla `v` już zaokrąglonego do N cyfr znaczących.
+fn layout(v: &Dec, a1u: usize, a2u: usize, a3: Option<i32>) -> Laid {
     let places = a2u as i64;
     // Wartość v·10^shift zaokrąglona do a2 miejsc.
     let render = |shift: i64| -> (String, String) {
@@ -605,25 +689,55 @@ fn format_real(x: Flt48, a1: i32, a2: i32, a3: Option<i32>) -> Result<String, Pr
                 for k in 1..=MAX_SCALE {
                     let (ip2, fp2) = render(i64::from(k));
                     if ip2.len() <= a1u && significant(&ip2, &fp2) >= a3 as usize {
-                        return Ok(field(neg, &ip2, &fp2, a1u, a2u) + &exp_field('-', k));
+                        return Laid {
+                            ip: ip2,
+                            fp: fp2,
+                            exp: Exp::Minus(k),
+                        };
                     }
                 }
             }
         }
-        let mut out = field(neg, &ip, &fp, a1u, a2u);
-        if a3.is_some() {
-            out.push_str("    ");
-        }
-        return Ok(out);
+        let exp = if a3.is_some() { Exp::Blank } else { Exp::None };
+        return Laid { ip, fp, exp };
     }
     // Za duża: dzielenie przez minimalne 10^k [G 114, 116 p. 1]; także przy (a1,a2).
     for k in 1..=MAX_SCALE {
         let (ip2, fp2) = render(-i64::from(k));
         if ip2.len() <= a1u {
-            return Ok(field(neg, &ip2, &fp2, a1u, a2u) + &exp_field('+', k));
+            return Laid {
+                ip: ip2,
+                fp: fp2,
+                exp: Exp::Plus(k),
+            };
         }
     }
     unreachable!("wartość ułamkowa < 10^78 mieści się po co najwyżej 80 dzieleniach")
+}
+
+fn format_real(x: Flt48, a1: i32, a2: i32, a3: Option<i32>) -> Result<String, PrintError> {
+    let a1u = a1.unsigned_abs().min(MAX_PARAM) as usize;
+    let a2u = a2.unsigned_abs().min(MAX_PARAM) as usize;
+    if a1u == 0 && a2u == 0 {
+        return Err(PrintError::NoFieldDigits);
+    }
+    if let Some(a3) = a3 {
+        if !(0..=12).contains(&a3) || a3 as usize > a1u + a2u {
+            return Err(PrintError::SignificantOutOfRange);
+        }
+    }
+    let neg = x.is_negative();
+    let mut v = Dec::exact(x.abs());
+    v.round_keep(SIGNIFICANT_DIGITS);
+    let l = layout(&v, a1u, a2u, a3);
+    let mut out = field(neg, &l.ip, &l.fp, a1u, a2u);
+    match l.exp {
+        Exp::None => {}
+        Exp::Blank => out.push_str("    "),
+        Exp::Minus(k) => out.push_str(&exp_field('-', k)),
+        Exp::Plus(k) => out.push_str(&exp_field('+', k)),
+    }
+    Ok(out)
 }
 
 /// `DRUKUJ (a1,a2) : x` — pole stałoprzecinkowe (07 §2.3, §8.2).
@@ -643,6 +757,96 @@ pub fn format_fixed(x: Flt48, a1: i32, a2: i32) -> Result<String, PrintError> {
 /// użycia (07 §2.5; maszyna nie opisuje reakcji — PO 4.6).
 pub fn format_float(x: Flt48, a1: i32, a2: i32, a3: i32) -> Result<String, PrintError> {
     format_real(x, a1, a2, Some(a3))
+}
+
+/// Liczba cyfr znaczących brana pod uwagę przy wydruku liczby dwuprecyzyjnej (`DRD`).
+// PO 1.12: G 314 podaje dokładność 25 cyfr, G 319 „co najwyżej 27 cyfr znaczących, resztę
+// zerami”. 84 bity dają błąd względny do 5,2e-26; przy 24 cyfrach znaczących `3.15` drukuje się
+// jako `3.15` (przy 25 mogłoby wyjść `3.1499…`). Analogicznie do `SIGNIFICANT_DIGITS` (PO 4.1).
+pub const DBL_SIGNIFICANT_DIGITS: i64 = 24;
+/// Największe `|I| + |J|` w `DRD` [G 319].
+const DRD_MAX_FIELD: usize = 40;
+
+/// `DRD (*A, I, J, K, S)` [G 316–319], 03 §8.4: wydruk liczby dwuprecyzyjnej wg algorytmu
+/// `DRUKUJ` (07 §8.2) z `a1 = |I|`, `a2 = |J|`, `a3 = |K|`.
+///
+/// Znaki parametrów: `I < 0`: spacja zamiast `+` przed liczbą dodatnią; `J < 0`: brak miejsca
+/// na znak, zera wiodące zamiast spacji, minus „w środku” (na pozycji tuż przed pierwszą cyfrą);
+/// `K < 0`: spacja zamiast `+` przed dodatnim wykładnikiem. `K = 0`: jak `DRUKUJ (a1,a2)`.
+/// `s`: 48 bitów układu spacji, bit `p` (od najstarszego) = spacja wstawiona za `p`-tym znakiem
+/// pola liczby (znak liczby ma numer 0, kropka też jest liczona) — rekonstrukcja z przykładu
+/// G 319 (`5040.0…` → `+␣12␣3.46␣`), PO 1.12.
+pub fn format_dbl(x: Dbl, i: i32, j: i32, k: i32, s: u64) -> Result<String, PrintError> {
+    let a1u = i.unsigned_abs() as usize;
+    let a2u = j.unsigned_abs() as usize;
+    if a1u == 0 && a2u == 0 {
+        return Err(PrintError::NoFieldDigits);
+    }
+    if a1u + a2u > DRD_MAX_FIELD {
+        return Err(PrintError::FieldTooWide);
+    }
+    if k.unsigned_abs() as usize > a1u + a2u {
+        return Err(PrintError::SignificantOutOfRange);
+    }
+    let neg = x.is_negative();
+    let mut v = Dec::exact_dbl(x.abs());
+    v.round_keep(DBL_SIGNIFICANT_DIGITS);
+    let a3 = (k != 0).then_some(k.abs());
+    let l = layout(&v, a1u, a2u, a3);
+    let mut body = String::new();
+    let ip = if l.ip.is_empty() && a1u >= 1 {
+        "0"
+    } else {
+        &l.ip
+    };
+    let mut head = String::new();
+    if j < 0 {
+        // Zera wiodące, minus zajmuje pozycję przed pierwszą cyfrą.
+        let mut digits = format!("{ip:0>a1u$}");
+        if neg {
+            if ip.len() < a1u {
+                digits.replace_range(a1u - ip.len() - 1..a1u - ip.len(), "-");
+            } else {
+                head.push('-');
+            }
+        }
+        body.push_str(&head);
+        body.push_str(&digits);
+    } else {
+        body.push(if neg {
+            '-'
+        } else if i < 0 {
+            ' '
+        } else {
+            '+'
+        });
+        body.push_str(ip);
+    }
+    if a2u > 0 {
+        body.push('.');
+        body.push_str(&l.fp);
+    }
+    let width = if j < 0 {
+        a1u + if a2u > 0 { a2u + 1 } else { 0 }
+    } else {
+        a1u + 1 + if a2u > 0 { a2u + 1 } else { 0 }
+    };
+    let body = format!("{body:>width$}");
+    let mut out = String::new();
+    for (p, c) in body.chars().enumerate() {
+        out.push(c);
+        if p < 48 && (s >> (47 - p)) & 1 == 1 {
+            out.push(' ');
+        }
+    }
+    let ek = |sign_plus: char, n: i32| format!("{:<4}", format!("E{sign_plus}{n}"));
+    match l.exp {
+        Exp::None => {}
+        Exp::Blank => out.push_str("    "),
+        Exp::Minus(n) => out.push_str(&ek('-', n)),
+        Exp::Plus(n) => out.push_str(&ek(if k < 0 { ' ' } else { '+' }, n)),
+    }
+    Ok(out)
 }
 
 // ───────────────────────────── testy ─────────────────────────────

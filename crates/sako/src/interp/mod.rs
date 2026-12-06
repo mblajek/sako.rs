@@ -20,6 +20,7 @@ mod units;
 
 pub use format::fmt_int;
 pub use io::{Input, Output, StringInput};
+mod dbl;
 mod drum;
 mod system;
 pub use drum::{DEFAULT_DRUM_WORDS, DRUM_OUT_OF_RANGE_IS_ERROR};
@@ -471,6 +472,10 @@ pub struct Interp<'p> {
     programs: usize,
     /// Tryb diagnostyczny: przyczyna zakończenia i POST MORTEM po wykonaniu [10 §3.4].
     postmortem: bool,
+    /// Zapamiętane parametry `DRD` [03 §8.4, G 319].
+    drd: dbl::DrdParams,
+    /// Reszta wiersza wejścia czytanego przez `CZD` [03 §8.3].
+    czd_buf: dbl::CzdBuf,
 }
 
 impl<'p> Interp<'p> {
@@ -618,6 +623,8 @@ impl<'p> Interp<'p> {
             conditional: header_conditional(prog)?,
             programs: header_programs(prog),
             postmortem: false,
+            drd: dbl::DrdParams::default(),
+            czd_buf: dbl::CzdBuf::new(),
         };
         it.check_all()?;
         Ok(it)
@@ -2491,6 +2498,9 @@ pub fn run_source(source: &str, data: &str) -> (String, Result<Termination, RunE
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_dbl;
 
 #[cfg(test)]
 mod tests_system;
