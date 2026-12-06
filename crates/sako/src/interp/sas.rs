@@ -142,14 +142,14 @@ pub(super) fn plan(
     statics: &[Vec<UnitStatic>],
     plans: &[ChapterPlan],
 ) -> Result<SasPlan, RunError> {
-    let mut cumulative: HashSet<String> = HashSet::new();
+    let mut cumulative: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut items = Vec::new();
     let mut code_end = SYS_WORDS;
     for (i, s) in prog.sentences.iter().enumerate() {
         let Stmt::Sas { names, raw } = &s.node else {
             continue;
         };
-        let own: HashSet<String> = names.iter().map(key4).collect();
+        let own: std::collections::HashSet<String> = names.iter().map(key4s).collect();
         cumulative.extend(own.iter().cloned());
         let list = if SAS_LIST_CUMULATIVE {
             &cumulative
@@ -180,7 +180,7 @@ pub(super) fn plan(
         });
     }
     // Miejsca zmiennych prostych: klucz (rozdział, jednostka, nazwa) [§3.7].
-    let mut slots: HashMap<(usize, usize, String), usize> = HashMap::new();
+    let mut slots: HashMap<(usize, usize, String), usize> = HashMap::default();
     let mut next = code_end;
     for p in &mut items {
         let u = &spans[p.ch].units[p.unit];
@@ -188,7 +188,7 @@ pub(super) fn plan(
             .args
             .iter()
             .chain(&u.results)
-            .map(|f| key4(&f.name))
+            .map(|f| key4s(&f.name))
             .collect();
         let blocks = plans[p.ch].block_keys(p.unit);
         let st = &statics[p.ch][p.unit];
@@ -212,7 +212,7 @@ pub(super) fn plan(
         }
     }
     // Ramki podprogramów z wstawkami: `F'`, `SKO`, po 2 słowa na parametr [13 §5.1].
-    let mut frames: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut frames: HashMap<(usize, usize), usize> = HashMap::default();
     for p in &mut items {
         let u = &spans[p.ch].units[p.unit];
         if u.name.is_none() {
@@ -287,10 +287,10 @@ pub(super) fn assemble(
     plan: SasPlan,
     layouts: &[memory::ChapterLayout],
 ) -> Result<Assembled, RunError> {
-    let mut inserts = HashMap::new();
+    let mut inserts = HashMap::default();
     let mut images = vec![Vec::new(); layouts.len()];
     for p in plan.items {
-        let mut addrs: HashMap<&str, u32> = HashMap::new();
+        let mut addrs: HashMap<&str, u32> = HashMap::default();
         let mut slots = Vec::new();
         for (n, res, int) in &p.vars {
             match res {
@@ -462,7 +462,7 @@ impl Interp<'_> {
         let mut cells = Vec::new();
         for (i, fm) in formals.iter().enumerate() {
             let a = f + 2 + 2 * i;
-            let key = key4(&fm.name);
+            let key = key4s(&fm.name);
             self.mem[a] = 0;
             self.mem[a + 1] = 0;
             match fm.kind {

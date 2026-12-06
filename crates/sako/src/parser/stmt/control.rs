@@ -29,6 +29,7 @@ pub(super) fn parse_powtorz(rest: &[Token], with_od: bool, eof: (u32, u32)) -> R
         Some(Tok::Number(k)) if k != NumKind::Dotted => {
             let t = c.bump().unwrap();
             Expr::single(Item::Num(Number {
+                int: int_value(&t.text, k),
                 text: t.text.clone(),
                 kind: k,
                 line: t.line,

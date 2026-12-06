@@ -77,9 +77,15 @@ impl<'p> Interp<'p> {
 
     /// Wartość wyrażenia: pętla po RPN ze stosem wartości (bez rekurencji wyrażeń).
     pub(super) fn eval(&mut self, io: &mut Io<'_>, e: &Expr, line: u32) -> Result<Value, RunError> {
-        let mut st: Vec<Value> = Vec::with_capacity(8);
-        self.eval_items(io, &e.items, &mut st, line)?;
-        Ok(st.pop().expect("RPN: puste wyrażenie"))
+        // Stos wielokrotnego użytku: bez alokacji przy każdym wyrażeniu (zagnieżdżone wywołanie
+        // zastaje pusty `Vec` i alokuje własny).
+        let mut st = std::mem::take(&mut self.eval_stack);
+        st.clear();
+        let r = self.eval_items(io, &e.items, &mut st, line);
+        let v = st.pop();
+        self.eval_stack = st;
+        r?;
+        Ok(v.expect("RPN: puste wyrażenie"))
     }
 
     /// Wykonuje elementy RPN na podanym stosie. Wywołanie funkcji definiowanej uruchamia jej
@@ -92,12 +98,13 @@ impl<'p> Interp<'p> {
         line: u32,
     ) -> Result<(), RunError> {
         let sums = self.find_sums(items);
+        let no_sums = sums.is_empty();
         let mut skip_to = 0;
         for (pi, it) in items.iter().enumerate() {
             if pi < skip_to {
                 continue;
             }
-            if let Some(&sp) = sums.get(&pi) {
+            if let Some(&sp) = if no_sums { None } else { sums.get(&pi) } {
                 let v = self.eval_sum(io, items, sp, line)?;
                 st.push(v);
                 skip_to = sp.call + 1;
@@ -106,16 +113,15 @@ impl<'p> Interp<'p> {
             match it {
                 Item::Num(n) => {
                     if n.kind == NumKind::Int {
-                        // Za długi zapis nie mieści się w i64: i tak jest nadmiarem.
-                        let v = n.text.parse::<i64>().unwrap_or(i64::MAX);
-                        st.push(Value::Int(self.overflow.absorb(Int24::from_i64(v))));
+                        // Wartość policzona przy parsowaniu (za długi zapis: i64::MAX, nadmiar).
+                        st.push(Value::Int(self.overflow.absorb(Int24::from_i64(n.int))));
                     } else {
                         // Literały sprawdziła analiza statyczna.
                         st.push(Value::Flt(self.literals[&n.text]));
                     }
                 }
                 // Nazwa bloku bez indeksów to element zerowy [G 38, 06 §3.7].
-                Item::Var(n) if self.ctx.blocks.contains_key(&key4(n)) => {
+                Item::Var(n) if self.ctx.blocks.contains_key(key4(n)) => {
                     let v = self.read_elem(n, &[], line)?;
                     st.push(v);
                 }
@@ -126,10 +132,10 @@ impl<'p> Interp<'p> {
                     } else {
                         Value::Flt(Flt48::ZERO)
                     };
-                    st.push(self.ctx.vars.get(&key4(n)).copied().unwrap_or(zero));
+                    st.push(self.ctx.vars.get(key4(n)).copied().unwrap_or(zero));
                 }
                 Item::Index { name, argc } | Item::Call { func: name, argc }
-                    if self.ctx.blocks.contains_key(&key4(name)) =>
+                    if self.ctx.blocks.contains_key(key4(name)) =>
                 {
                     let at = st.len() - argc;
                     let idx = self.int_indices(&st[at..], line)?;
@@ -211,13 +217,13 @@ impl<'p> Interp<'p> {
     /// Miejsca `SUM(I,N,W)` / `ILN(I,N,W)` w RPN: klucz to indeks zmiennej `I`. Argumenty tych
     /// funkcji nie są obliczane z góry, bo `W` liczy się przy każdej wartości `I` [G 305–306].
     pub(super) fn find_sums(&self, items: &[Item]) -> HashMap<usize, SumPlan> {
-        let mut m = HashMap::new();
+        let mut m = HashMap::default();
         for (ci, it) in items.iter().enumerate() {
             let Item::Call { func, argc: 3 } = it else {
                 continue;
             };
             let k3 = func.key3();
-            if (k3 != "SUM" && k3 != "ILN") || self.ctx.blocks.contains_key(&key4(func)) {
+            if (k3 != "SUM" && k3 != "ILN") || self.ctx.blocks.contains_key(key4(func)) {
                 continue;
             }
             let w = Self::expr_start(items, ci);

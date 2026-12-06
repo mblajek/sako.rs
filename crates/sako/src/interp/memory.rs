@@ -355,13 +355,13 @@ pub(super) fn plan_chapter(prog: &Program, units: &[UnitIn<'_>]) -> Result<Chapt
         let mut blocks_e: Vec<Entry> = Vec::new();
         let mut tables_e: Vec<Entry> = Vec::new();
         let mut known: HashSet<String> = u.formal_blocks.iter().cloned().collect();
-        let mut struct_stmts: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut struct_stmts: HashMap<String, Vec<usize>> = HashMap::default();
         let make = |name: &Name, dims: &[Expr], line: u32| -> Result<Entry, RunError> {
             let d: Vec<usize> = dims
                 .iter()
                 .map(|e| const_range(e, line).map(|r| r + 1))
                 .collect::<Result<_, _>>()?;
-            let key = key4(name);
+            let key = key4s(name);
             let int = u.declared.contains(&key);
             let elems = d.iter().try_fold(1usize, |a, &x| a.checked_mul(x));
             let words = elems
@@ -397,7 +397,7 @@ pub(super) fn plan_chapter(prog: &Program, units: &[UnitIn<'_>]) -> Result<Chapt
                 }
                 Stmt::Struktura { names, .. } => {
                     for n in names {
-                        let k = key4(n);
+                        let k = key4s(n);
                         if !known.contains(&k) {
                             return Err(err_tr(
                                 s.line,
@@ -457,7 +457,7 @@ impl ChapterPlan {
         let mut zero_flt = Vec::new();
         let mut cursor = pool_top;
         for (ui, p) in self.units.into_iter().enumerate() {
-            let mut blocks = HashMap::new();
+            let mut blocks = HashMap::default();
             let tables_total: usize = p.tables_e.iter().map(|e| e.words).sum();
             let mut place_one = |e: Entry, base: usize| {
                 match &e.data {
@@ -539,8 +539,8 @@ impl Interp<'_> {
     /// wymiarów liczy się dla pierwszych `m` wymiarów, bez dopełniania zerami [G 38, P1].
     pub(super) fn elem_addr(&self, name: &Name, idx: &[i64], line: u32) -> Result<i64, RunError> {
         let key = key4(name);
-        let b = &self.ctx.blocks[&key];
-        let dims = self.dims_of(&key);
+        let b = &self.ctx.blocks[key];
+        let dims = self.dims_of(key);
         if idx.len() > dims.len() {
             return Err(err_tr(
                 line,
@@ -641,7 +641,7 @@ impl Interp<'_> {
 
     pub(super) fn read_elem(&self, name: &Name, idx: &[i64], line: u32) -> Result<Value, RunError> {
         let a = self.elem_addr(name, idx, line)?;
-        self.load(a, self.ctx.blocks[&key4(name)].int, line)
+        self.load(a, self.ctx.blocks[key4(name)].int, line)
     }
 
     pub(super) fn write_elem(
@@ -652,13 +652,13 @@ impl Interp<'_> {
         line: u32,
     ) -> Result<(), RunError> {
         let a = self.elem_addr(name, idx, line)?;
-        let v = self.convert(self.ctx.blocks[&key4(name)].int, v);
+        let v = self.convert(self.ctx.blocks[key4(name)].int, v);
         self.store(a, v, line)
     }
 
     /// `ELM(A)` i `ADR(A)` dla nazwy bloku [G 308–309, 06 §3.9]; `None` = nie ta postać.
     pub(super) fn elm_adr(&self, func: &str, n: &Name) -> Option<Value> {
-        let k = key4(n);
+        let k = key4s(n);
         let v = match (self.ctx.blocks.get(&k), func) {
             (Some(_), "ELM") => self.dims_of(&k).iter().product::<usize>() as i64,
             (Some(b), "ADR") => b.base as i64,
@@ -684,7 +684,7 @@ impl Interp<'_> {
         value: &Expr,
         line: u32,
     ) -> Result<(), RunError> {
-        let key = key4(name);
+        let key = key4s(name);
         if !self.ctx.blocks.contains_key(&key) {
             return Err(unsupported(line, "przypisanie wielokrotne: nie blok"));
         }
@@ -761,7 +761,7 @@ impl Interp<'_> {
         }
         let elems = d.iter().try_fold(1usize, |a, &x| a.checked_mul(x));
         for n in names {
-            let k = key4(n);
+            let k = key4s(n);
             let b = &self.ctx.blocks[&k];
             let words = elems.and_then(|e| e.checked_mul(if b.int { 1 } else { 2 }));
             // Nowy rozmiar nie może wyjść poza pole [G 82, 06 §5.5]: dla bloku programu głównego
@@ -797,7 +797,7 @@ impl Interp<'_> {
             match it {
                 LogItem::Const(w) => st.push(*w),
                 LogItem::Var(n) => {
-                    let v = if self.ctx.blocks.contains_key(&key4(n)) {
+                    let v = if self.ctx.blocks.contains_key(key4(n)) {
                         self.read_elem(n, &[], line)?
                     } else {
                         self.var_value(n)
@@ -869,7 +869,7 @@ impl Interp<'_> {
         w: OctWord,
         line: u32,
     ) -> Result<(), RunError> {
-        let int = if let Some(b) = self.ctx.blocks.get(&key4(target)) {
+        let int = if let Some(b) = self.ctx.blocks.get(key4(target)) {
             b.int
         } else {
             self.is_int_name(target)
@@ -883,11 +883,11 @@ impl Interp<'_> {
         } else {
             Value::Flt(Flt48::from_words(hi, lo))
         };
-        if self.ctx.blocks.contains_key(&key4(target)) {
+        if self.ctx.blocks.contains_key(key4(target)) {
             let a = self.elem_addr(target, &[], line)?;
             self.store(a, v, line)
         } else {
-            self.ctx.vars.insert(key4(target), v);
+            self.ctx.vars.insert(key4s(target), v);
             Ok(())
         }
     }
@@ -908,14 +908,14 @@ impl Interp<'_> {
                     if let Some(code) = soft {
                         self.soft(code, line);
                     }
-                    if self.ctx.blocks.contains_key(&key4(name)) {
+                    if self.ctx.blocks.contains_key(key4(name)) {
                         self.write_elem(name, &[], v, line)?;
                     } else {
-                        self.ctx.vars.insert(key4(name), v);
+                        self.ctx.vars.insert(key4s(name), v);
                     }
                 }
                 ReadItem::Var(LValue::Elem { name, indices }) => {
-                    if !self.ctx.blocks.contains_key(&key4(name)) {
+                    if !self.ctx.blocks.contains_key(key4(name)) {
                         return Err(unsupported(line, "CZYTAJ: nieznany blok"));
                     }
                     let idx = self.eval_indices(io, indices, line)?;
@@ -927,7 +927,7 @@ impl Interp<'_> {
                     self.write_elem(name, &idx, v, line)?;
                 }
                 ReadItem::Block(name) => {
-                    if !self.ctx.blocks.contains_key(&key4(name)) {
+                    if !self.ctx.blocks.contains_key(key4(name)) {
                         return Err(unsupported(line, "CZYTAJ: nieznany blok"));
                     }
                     self.read_block(&mut *io.input, name, line, octal)?;
@@ -953,7 +953,7 @@ impl Interp<'_> {
                 "koniec danych w CZYTAJ WIERSZ (przyczyna 62)",
             ));
         };
-        let base = self.ctx.blocks[&key4(name)].base as i64;
+        let base = self.ctx.blocks[key4(name)].base as i64;
         let codes = text
             .chars()
             .map(|c| i32::from(kw6::from_char(c).unwrap_or(kw6::SP)))
@@ -970,7 +970,7 @@ impl Interp<'_> {
     /// brak NL do końca pamięci programu: błąd (przyczyna 511).
     // Znak = 6 młodszych bitów słowa [W2 148]; w G wartość spoza 0–63 nie jest opisana.
     pub(super) fn print_line_block(&self, name: &Name, line: u32) -> Result<String, RunError> {
-        let base = self.ctx.blocks[&key4(name)].base;
+        let base = self.ctx.blocks[key4(name)].base;
         let mut s = String::new();
         for &w in &self.mem[base.min(self.mem.len())..] {
             let code = (w & 0o77) as u8;
@@ -997,7 +997,7 @@ impl Interp<'_> {
         line: u32,
         octal: bool,
     ) -> Result<(), RunError> {
-        let key = key4(name);
+        let key = key4s(name);
         let int = self.ctx.blocks[&key].int;
         let size: usize = self.dims_of(&key).iter().product();
         let mut nums: Vec<String> = Vec::new();

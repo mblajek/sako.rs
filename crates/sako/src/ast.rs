@@ -64,6 +64,9 @@ pub enum Target {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Number {
     pub text: String,
+    /// Wartość stałej całkowitej policzona raz przy parsowaniu (za długi zapis: `i64::MAX`,
+    /// co i tak daje nadmiar); dla stałych innych rodzajów 0.
+    pub int: i64,
     pub kind: NumKind,
     pub line: u32,
     pub col: u32,
@@ -571,4 +574,13 @@ pub struct Program {
     pub sentences: Vec<Labeled<Stmt>>,
     /// Dane po wierszu `DANE`.
     pub data: Option<String>,
+}
+
+/// Wartość całkowita stałej `Int` z tekstu; poza `i64` daje `i64::MAX` (nadmiar przy użyciu).
+pub fn int_value(text: &str, kind: NumKind) -> i64 {
+    if kind == NumKind::Int {
+        text.parse::<i64>().unwrap_or(i64::MAX)
+    } else {
+        0
+    }
 }

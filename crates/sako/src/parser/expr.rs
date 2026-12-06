@@ -177,6 +177,7 @@ impl<'a> Cur<'a> {
                     Tok::Number(kind) => {
                         self.pos += 1;
                         out.push(Item::Num(Number {
+                            int: int_value(&t.text, kind),
                             text: t.text.clone(),
                             kind,
                             line: t.line,

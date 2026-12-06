@@ -61,17 +61,17 @@ pub(super) fn analyze_unit(
     loop_start: &mut HashMap<usize, usize>,
 ) -> Result<UnitStatic, RunError> {
     let range = u.start..u.end;
-    let mut declared = HashSet::new();
+    let mut declared = HashSet::default();
     for s in &prog.sentences[range.clone()] {
         if let Stmt::Calkowite(items) = &s.node {
             for it in items {
                 match it {
                     DeclItem::Var(n) | DeclItem::Block(n) => {
-                        declared.insert(key4(n));
+                        declared.insert(key4s(n));
                     }
                     // Funkcja: typ wartości dla wywołań w tej jednostce [G 39–40, 08 §3.1].
                     DeclItem::Func(n) => {
-                        declared.insert(key4(n));
+                        declared.insert(key4s(n));
                         declared.insert(fkey(n));
                     }
                 }
@@ -81,17 +81,17 @@ pub(super) fn analyze_unit(
     // Deklaracja musi poprzedzać użycie [G 65, 06 §2.3]. Przy `DECLARE_AFTER_USE_IS_ERROR = false`
     // użycia zmiennych prostych sprzed pierwszej deklaracji są już osobnymi nazwami (`versions`),
     // więc w `used` zostają tylko użycia niewersjonowane (bloki, funkcje, nazwy formalne).
-    let mut used: HashSet<String> = HashSet::new();
-    let mut declared_so_far: HashSet<String> = HashSet::new();
-    let mut blocks_seen: HashSet<String> = HashSet::new();
+    let mut used: HashSet<String> = HashSet::default();
+    let mut declared_so_far: HashSet<String> = HashSet::default();
+    let mut blocks_seen: HashSet<String> = HashSet::default();
     for s in &prog.sentences[range.clone()] {
         match &s.node {
             Stmt::Calkowite(items) => {
                 for it in items {
                     let (DeclItem::Var(n) | DeclItem::Block(n) | DeclItem::Func(n)) = it;
                     // Powtórna deklaracja tej samej nazwy nic nie zmienia (typ już całkowity).
-                    let first_time = declared_so_far.insert(key4(n));
-                    if first_time && used.contains(&key4(n)) {
+                    let first_time = declared_so_far.insert(key4s(n));
+                    if first_time && used.contains(key4(n)) {
                         return Err(program_error(
                             s.line,
                             None,
@@ -103,7 +103,7 @@ pub(super) fn analyze_unit(
             // Blok deklarowany raz (78), nie po użyciu zmiennej o tej nazwie [G 68, 80].
             Stmt::Blok { names, .. } => {
                 for n in names {
-                    let k = key4(n);
+                    let k = key4s(n);
                     if !blocks_seen.insert(k.clone()) {
                         return Err(translator_error(
                             s.line,
@@ -123,7 +123,7 @@ pub(super) fn analyze_unit(
                 }
             }
             Stmt::Tablica { name, .. } | Stmt::TablicaOktalna { name, .. } => {
-                if !blocks_seen.insert(key4(name)) || !used.insert(key4(name)) {
+                if !blocks_seen.insert(key4s(name)) || !used.insert(key4s(name)) {
                     return Err(translator_error(
                         s.line,
                         77,
@@ -136,7 +136,7 @@ pub(super) fn analyze_unit(
     }
     // Etykiety: klucz 4 znaki [G 42], unikalne w jednostce [05 §1.3, PO 3.4: etykiety
     // w podprogramach i programie głównym mogą się powtarzać, G 193].
-    let mut labels = HashMap::new();
+    let mut labels = HashMap::default();
     for i in range.clone() {
         for l in &prog.sentences[i].labels {
             if labels.insert(l.key().to_string(), i).is_some() {

@@ -259,13 +259,13 @@ pub(super) fn split(prog: &Program) -> Result<(Vec<ChapterSpan>, Option<u32>), R
 }
 
 fn key4_of(f: &Formal) -> String {
-    key4(&f.name)
+    key4s(&f.name)
 }
 
 impl<'p> Interp<'p> {
     /// Czy nazwa funkcji jest całkowita według deklaracji bieżącej jednostki [G 39–40, PO 6.3].
     pub(super) fn func_is_int(&self, n: &Name) -> bool {
-        self.ctx.declared.contains(&fkey(n)) || self.ctx.declared.contains(&key4(n))
+        self.ctx.declared.contains(&fkey(n)) || self.ctx.declared.contains(key4(n))
     }
 
     /// Typ wartości wywołania funkcji w wyrażeniu.
@@ -307,7 +307,7 @@ impl<'p> Interp<'p> {
 
     /// Wskazanie `*B` w bieżącej jednostce: adres początku pola i bieżące wymiary [G 182].
     fn block_arg(&self, name: &Name, line: u32) -> Result<Arg, RunError> {
-        let key = key4(name);
+        let key = key4s(name);
         match self.ctx.blocks.get(&key) {
             Some(b) => Ok(Arg::Block {
                 base: b.base,
@@ -398,7 +398,7 @@ impl<'p> Interp<'p> {
                 ),
             )
         };
-        let key = key4(&formal.name);
+        let key = key4s(&formal.name);
         match arg {
             Arg::Skip => unreachable!("pominięto wyżej"),
             Arg::Val(v) => {
@@ -481,7 +481,7 @@ impl<'p> Interp<'p> {
         // (rozłączne pola `chapters` i `ctxs`: bez klonowania listy wyników przy każdym wywołaniu)
         let results = &self.chapters[self.cur_ch].units[u].results;
         for f in results.iter().filter(|f| f.kind == FormalKind::Var) {
-            self.ctxs[u].vars.remove(&key4(&f.name));
+            self.ctxs[u].vars.remove(key4(&f.name));
         }
         let start = self.chapters[self.cur_ch].units[u].start;
         let (saved_cur, saved_unit) = (self.cur, self.cur_unit);
@@ -650,7 +650,7 @@ impl<'p> Interp<'p> {
             if r.kind != FormalKind::Var {
                 continue;
             }
-            let Some(v) = self.ctxs[u].vars.get(&key4(&f.name)).copied() else {
+            let Some(v) = self.ctxs[u].vars.get(key4(&f.name)).copied() else {
                 if UNSET_VALUE_IS_ERROR {
                     return Err(program_error(
                         line,
@@ -663,15 +663,15 @@ impl<'p> Interp<'p> {
                 }
                 continue;
             };
-            let int = match self.ctx.blocks.get(&key4(&r.name)) {
+            let int = match self.ctx.blocks.get(key4(&r.name)) {
                 Some(b) => b.int,
                 None => self.is_int_name(&r.name),
             };
             self.check_type(v, int, &r.name, line)?;
-            if self.ctx.blocks.contains_key(&key4(&r.name)) {
+            if self.ctx.blocks.contains_key(key4(&r.name)) {
                 self.write_elem(&r.name, &[], v, line)?;
             } else {
-                self.ctx.vars.insert(key4(&r.name), v);
+                self.ctx.vars.insert(key4s(&r.name), v);
             }
         }
         Ok(())

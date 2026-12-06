@@ -68,7 +68,29 @@ use crate::num::int24::{Int24, OverflowFlag, PowError};
 use crate::num::octal;
 use crate::source::RawLine;
 use crate::zam41::cpu::Cpu;
-use std::collections::{HashMap, HashSet};
+/// Szybki, niekryptograficzny hasher (FxHash) dla map nazw i indeksów: klucze pochodzą z
+/// programu, nie od przeciwnika, a domyślny SipHash dominował koszt odczytu zmiennej.
+#[derive(Default, Clone, Copy)]
+pub(super) struct FxHasher(u64);
+
+impl std::hash::Hasher for FxHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+        }
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.0 = (self.0.rotate_left(5) ^ n as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type FxBuild = std::hash::BuildHasherDefault<FxHasher>;
+type HashMap<K, V> = std::collections::HashMap<K, V, FxBuild>;
+type HashSet<K> = std::collections::HashSet<K, FxBuild>;
 use std::fmt;
 
 /// Wartość na stosie wyrażenia i w zmiennej: całkowita albo ułamkowa [03 §5, §6].
@@ -145,7 +167,12 @@ pub fn parse_key_list(text: &str) -> Result<Vec<u8>, String> {
 /// Domyślny limit kroków (ochrona przed pętlą nieskończoną).
 pub const DEFAULT_MAX_STEPS: u64 = 50_000_000;
 
-fn key4(n: &Name) -> String {
+fn key4(n: &Name) -> &str {
+    n.key4()
+}
+
+/// Klucz zmiennej jako własny `String` (do wstawiania do map i zbiorów).
+fn key4s(n: &Name) -> String {
     n.key4().to_string()
 }
 
@@ -170,6 +197,8 @@ pub struct Interp<'p> {
     steps: u64,
     /// Literały ułamkowe programu (tekst → wartość), sprawdzone przy analizie [03 §3.1.1].
     literals: HashMap<String, Flt48>,
+    /// Bufor stosu wartości `eval` (zob. tamże).
+    eval_stack: Vec<Value>,
     /// `NIWELUJ NADMIARY` z czołówki [03 §7.2, G 253]; brak zdania = `NIE`.
     mode: OverflowMode,
     overflow: OverflowFlag,
@@ -234,8 +263,8 @@ impl<'p> Interp<'p> {
         let mode = overflow_mode(prog)?;
         let header_keys = header_keys(prog)?;
         // Analiza jednostek: deklaracje, etykiety, parowanie `POWTORZ`.
-        let mut inits: HashMap<usize, Vec<(usize, bool)>> = HashMap::new();
-        let mut loop_start = HashMap::new();
+        let mut inits: HashMap<usize, Vec<(usize, bool)>> = HashMap::default();
+        let mut loop_start = HashMap::default();
         let mut statics: Vec<Vec<UnitStatic>> = Vec::new();
         for ch in &spans {
             let mut v = Vec::new();
@@ -248,7 +277,7 @@ impl<'p> Interp<'p> {
         for v in inits.values_mut() {
             v.reverse();
         }
-        let mut literals = HashMap::new();
+        let mut literals = HashMap::default();
         for s in &prog.sentences {
             for e in stmt_exprs(&s.node) {
                 for it in &e.items {
@@ -284,7 +313,7 @@ impl<'p> Interp<'p> {
                         .iter()
                         .chain(&u.results)
                         .filter(|f| f.kind == FormalKind::Block)
-                        .map(|f| key4(&f.name))
+                        .map(|f| key4s(&f.name))
                         .collect(),
                 })
                 .collect();
@@ -313,7 +342,7 @@ impl<'p> Interp<'p> {
         for (((ch, sts), mut lay), img) in spans.into_iter().zip(statics).zip(layouts).zip(images) {
             lay.tables.extend(img);
             mem_len = mem_len.max(lay.mem_len);
-            let mut by_name = HashMap::new();
+            let mut by_name = HashMap::default();
             let mut units = Vec::new();
             for (i, ((u, st), ul)) in ch.units.into_iter().zip(sts).zip(lay.units).enumerate() {
                 let UnitSpan {
@@ -334,7 +363,7 @@ impl<'p> Interp<'p> {
                 let sas_names = prog.sentences[start..end]
                     .iter()
                     .filter_map(|s| match &s.node {
-                        Stmt::Sas { names, .. } => Some(names.iter().map(key4)),
+                        Stmt::Sas { names, .. } => Some(names.iter().map(key4s)),
                         _ => None,
                     })
                     .flatten()
@@ -377,6 +406,7 @@ impl<'p> Interp<'p> {
             start_number,
             steps: 0,
             literals,
+            eval_stack: Vec::new(),
             mode,
             overflow: OverflowFlag::new(),
             soft_errors: Vec::new(),

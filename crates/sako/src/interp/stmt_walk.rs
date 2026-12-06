@@ -8,7 +8,7 @@ pub(super) fn stmt_names(s: &Stmt, out: &mut HashSet<String>) {
         for it in &e.items {
             match it {
                 Item::Var(n) | Item::Index { name: n, .. } | Item::UserCall { name: n, .. } => {
-                    out.insert(key4(n));
+                    out.insert(key4s(n));
                 }
                 _ => {}
             }
@@ -17,10 +17,10 @@ pub(super) fn stmt_names(s: &Stmt, out: &mut HashSet<String>) {
     pub(super) fn lvalue(l: &LValue, out: &mut HashSet<String>) {
         match l {
             LValue::Var(n) => {
-                out.insert(key4(n));
+                out.insert(key4s(n));
             }
             LValue::Elem { name, indices } => {
-                out.insert(key4(name));
+                out.insert(key4s(name));
                 indices.iter().for_each(|a| expr(a, out));
             }
         }
@@ -38,7 +38,7 @@ pub(super) fn stmt_names(s: &Stmt, out: &mut HashSet<String>) {
             limit,
             ..
         } => {
-            out.insert(key4(var));
+            out.insert(key4s(var));
             [start, step, limit].into_iter().for_each(|e| expr(e, out));
         }
         Stmt::AssignMulti {
@@ -46,13 +46,13 @@ pub(super) fn stmt_names(s: &Stmt, out: &mut HashSet<String>) {
             indices,
             value,
         } => {
-            out.insert(key4(name));
+            out.insert(key4s(name));
             expr(value, out);
             for m in indices {
                 match m {
                     MultiIndex::Expr(e) => expr(e, out),
                     MultiIndex::Control(n) => {
-                        out.insert(key4(n));
+                        out.insert(key4s(n));
                     }
                 }
             }
@@ -67,14 +67,14 @@ pub(super) fn stmt_names(s: &Stmt, out: &mut HashSet<String>) {
         Stmt::Podstaw { call } | Stmt::Operacyjna { call, .. } => expr(call, out),
         Stmt::FuncValue { value, .. } | Stmt::IdzDoRozdzialu(value) => expr(value, out),
         Stmt::CzytajWiersz(names) | Stmt::DrukujWiersz(names) => names.iter().for_each(|n| {
-            out.insert(key4(n));
+            out.insert(key4s(n));
         }),
         Stmt::LogicAssign { target, value } => {
-            out.insert(key4(target));
+            out.insert(key4s(target));
             for it in &value.items {
                 match it {
                     LogItem::Var(n) | LogItem::ShiftVar { name: n, .. } => {
-                        out.insert(key4(n));
+                        out.insert(key4s(n));
                     }
                     _ => {}
                 }
@@ -85,7 +85,7 @@ pub(super) fn stmt_names(s: &Stmt, out: &mut HashSet<String>) {
                 match it {
                     ReadItem::Var(l) => lvalue(l, out),
                     ReadItem::Block(n) => {
-                        out.insert(key4(n));
+                        out.insert(key4s(n));
                     }
                 }
             }
@@ -96,7 +96,7 @@ pub(super) fn stmt_names(s: &Stmt, out: &mut HashSet<String>) {
                 match it {
                     ReadItem::Var(l) => lvalue(l, out),
                     ReadItem::Block(n) => {
-                        out.insert(key4(n));
+                        out.insert(key4s(n));
                     }
                 }
             }

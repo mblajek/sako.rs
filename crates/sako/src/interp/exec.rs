@@ -369,17 +369,17 @@ impl<'p> Interp<'p> {
         line: u32,
     ) -> Result<(), RunError> {
         match target {
-            LValue::Var(name) if self.ctx.blocks.contains_key(&key4(name)) => {
+            LValue::Var(name) if self.ctx.blocks.contains_key(key4(name)) => {
                 let v = self.eval(io, value, line)?;
                 self.write_elem(name, &[], v, line)?;
             }
             LValue::Var(name) => {
                 let v = self.eval(io, value, line)?;
                 let v = self.convert(self.is_int_name(name), v);
-                self.ctx.vars.insert(key4(name), v);
+                self.ctx.vars.insert(key4s(name), v);
             }
             LValue::Elem { name, indices } => {
-                if !self.ctx.blocks.contains_key(&key4(name)) {
+                if !self.ctx.blocks.contains_key(key4(name)) {
                     return Err(unsupported(line, "zmienna indeksowana nieznanego bloku"));
                 }
                 let idx = self.eval_indices(io, indices, line)?;
@@ -473,7 +473,7 @@ impl<'p> Interp<'p> {
     pub(super) fn var_value(&self, n: &Name) -> Value {
         self.ctx
             .vars
-            .get(&key4(n))
+            .get(key4(n))
             .copied()
             .unwrap_or(if self.is_int_name(n) {
                 Value::Int(Int24::ZERO)
@@ -484,7 +484,7 @@ impl<'p> Interp<'p> {
 
     /// Zmienna sterująca `POWTORZ`; nazwa bloku `BLOK (0)` to jego element zerowy [G 38].
     pub(super) fn loop_var(&self, n: &Name, line: u32) -> Result<Value, RunError> {
-        if self.ctx.blocks.contains_key(&key4(n)) {
+        if self.ctx.blocks.contains_key(key4(n)) {
             self.read_elem(n, &[], line)
         } else {
             Ok(self.var_value(n))
@@ -493,10 +493,10 @@ impl<'p> Interp<'p> {
 
     /// Zapis zmiennej prostej; nazwa bloku `BLOK (0)` oznacza jego element zerowy [G 38].
     pub(super) fn set_simple(&mut self, n: &Name, v: Value, line: u32) -> Result<(), RunError> {
-        if self.ctx.blocks.contains_key(&key4(n)) {
+        if self.ctx.blocks.contains_key(key4(n)) {
             self.write_elem(n, &[], v, line)
         } else {
-            self.ctx.vars.insert(key4(n), v);
+            self.ctx.vars.insert(key4s(n), v);
             Ok(())
         }
     }
