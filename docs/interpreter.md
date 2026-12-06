@@ -235,7 +235,7 @@ WASM: `wasm-bindgen`, API `new Interp(source, opts)`, `step(n)`, `take_output()`
 
 ---
 
-### 4.5. Wiersz poleceń (propozycja)
+### 4.5. Wiersz poleceń
 
 ```
 sako [opcje] kod.sako
@@ -248,7 +248,8 @@ sako -m zam.ini kod.sako
 | `-d`, `--dane PLIK` | Arkusz danych dla `CZYTAJ`. Domyślnie stdin. Program, który ma dane w swoim pliku (po wierszu `DANE`, §4.3), czyta tylko je i nie przyjmuje danych z zewnątrz. |
 | `-b`, `--beben N` | Bęben o pojemności N słów, tylko w pamięci. Znika po zakończeniu programu. Domyślnie 40k. |
 | `-b`, `--beben N:PLIK` | Bęben trwały, który przechowuje dane między uruchomieniami. Na starcie wczytuje zawartość pliku, na końcu ją zapisuje. Plik krótszy niż N jest dopełniany zerami. Z dłuższego widać tylko pierwsze N słów, a reszta pliku zostaje nietknięta. |
-| `-t`, `--tasma S:PLIK` | Stacja taśmowa S (`A`–`H`, czyli TMA–TMH) podłączona do pliku taśmy (§3.6, później). |
+| `--postmortem` | Włącza POST MORTEM po zakończeniu programu (§5.2). |
+| `-t`, `--tasma S:PLIK` | **[plan, nie zaimplementowane]** Stacja taśmowa S (`A`–`H`, czyli TMA–TMH) podłączona do pliku taśmy (§3.6). |
 | `-m`, `--maszyna PLIK` | Plik konfiguracji maszyny (INI). Domyślnie `sako.ini` w bieżącym katalogu, jeśli istnieje. |
 
 Plik konfiguracji opisuje „maszynę i pulpit operatora”, czyli to, co w oryginale ustawiał system albo operator:
@@ -256,14 +257,16 @@ Plik konfiguracji opisuje „maszynę i pulpit operatora”, czyli to, co w oryg
 ```ini
 beben = 40k            ; albo 40k:beben.bin
 klucze = 1,5,7         ; klucze pulpitu dla GDY KLUCZ
-niweluj = nie          ; domyślne NIWELUJ NADMIARY
+postmortem = tak       ; jak --postmortem
 ```
 
+Klucz `niweluj=` (domyślne `NIWELUJ NADMIARY`) jest planem; obecnie działa tylko zdanie czołówki.
+
 - **Pierwszeństwo:** zdania czołówki programu (`KLUCZE`, `NIWELUJ NADMIARY`, `BEBEN`) mają pierwszeństwo przed plikiem konfiguracji, bo to deklaracja samego programu. Opcje wiersza poleceń (`-b`, `-d`) mają pierwszeństwo przed plikiem.
-- **Dialekt:** zawsze ZAM-41. Przełącznik dialektu (§6) istnieje wewnętrznie, ale nie jest wystawiony w CLI.
+- **Dialekt:** zawsze ZAM-41. Przełącznika dialektu (§6) jeszcze nie ma.
 - **Liczby słów:** przyrostek `k` znaczy 1024, tak jak w źródłach (20k = 20480 słów).
 - **Format pliku bębna:** słowa 24-bitowe po 3 bajty, big-endian; słowo o adresie n zajmuje bajty 3n…3n+2.
-- **Taśma** to plik z ciągiem bloków (długość i słowa) oraz rekordami MEP/MEK/MKS/MKZ. Czasu przewijania nie symulujemy.
+- **Taśma [plan]** to plik z ciągiem bloków (długość i słowa) oraz rekordami MEP/MEK/MKS/MKZ. Czasu przewijania nie symulujemy.
 
 ## 5. Czołówka i diagnostyka [10]
 
@@ -332,33 +335,73 @@ Struktura `Config { dialect, … }` ładowana z `--dialect`, z czołówki i z tr
 | `sas_inserts` | błąd/ostrzeżenie (§1.2) | poza zakresem | 13 |
 | `multi_assign`, `F()=` | dozwolone | błąd | 05 |
 
-Plus przełączniki własne interpretera (nie z dialektu): `mem_mode = compat|safe`, `uninit`, `recursion`, `funcs`, `sas`, `mant_round`, `int_overflow_value`, `niweluj`, `out_glyphs`. Zasada [12 §5]: co nie ma w tabeli — jak ZAM-41. ZAM-2 (stały przecinek ze skalą, 18-bitowe całkowite) wymaga **osobnego `Num` backendu** (trait `Arith`), dlatego rdzeń nie zakłada `Flt48` w typach AST — `Expr` jest generyczne po `A: Arith` albo operuje na `enum Value`. **[propozycja]** na start `Value { Int(Int24), Flt(Flt48) }`, a backend ZAM-2 dołożony jako `Value::Fx(...)` (M7), bez refaktoru AST.
+**Stan w kodzie:** struktury `Config { dialect, … }` i przełącznika dialektu jeszcze nie ma. Interpreter działa wyłącznie jako ZAM-41, a odpowiednie rozstrzygnięcia są wpisane na stałe w lekserze, parserze i arytmetyce. Tabela wyżej jest planem trybu ZAM-2 (M7). Zasada [12 §5]: co nie ma w tabeli, działa jak ZAM-41. ZAM-2 (stały przecinek ze skalą, 18-bitowe całkowite) wymaga osobnego backendu liczb, więc rdzeń nie zakłada `Flt48` w typach AST. **[propozycja]** na start `Value { Int(Int24), Flt(Flt48) }` (tak jest w kodzie), a backend ZAM-2 dołożony jako `Value::Fx(...)` bez refaktoru AST.
 
-### 6.2. Decyzje domyślne dla pytań P1 ([PO](sako/pytania-otwarte.md))
+### 6.2. Stałe polityki w kodzie
 
-| Pytanie (PO) | Decyzja domyślna | Jak zmienić, gdy znajdą się dowody |
+Niepewne reguły (`[wniosek]`, `[sprzeczność]`, pytania otwarte) są w kodzie nazwanymi stałymi z komentarzem `// PO x.y`, a nie rozsianymi założeniami. Zmiana decyzji to zmiana jednej stałej i ponowny przebieg testów z książek. Stałe nie leżą w jednym module `policy.rs`, tylko przy kodzie, którego dotyczą. Ścieżki względem `crates/sako/src/`.
+
+**Przełączniki polityki** (wartość domyślna = decyzja przyjęta do czasu dowodów):
+
+| Stała | Plik | Domyślnie | Co robi | PO / rozdział |
+|---|---|---|---|---|
+| `OVERFLOW_POLICY` | `num/int24.rs` | `Wrap24` | wynik całkowity poza ±8 388 607: zawinięcie do 24 bitów i wskaźnik nadmiaru (inne: `Saturate`, `Zero`) | PO 1.2; 03 §2.3, §7.1 |
+| `ROUNDING` | `num/flt48.rs` | `HalfUp` | zaokrąglanie mantysy wyniku działań: do najbliższej, połówka w górę co do modułu (inne: `Truncate`) | PO 1.1; 03 §3 |
+| `NEG_HALF` | `num/flt48.rs` | `AwayFromZero` | ujemna połówka przy przypisaniu ułamkowa → całkowita: −7,5 daje −8 (inne: −7) | PO 1.3; 03 §3 |
+| `SGN_ZERO_GIVES_ZERO` | `interp/mod.rs` | `false` | `SGN(X,Y)` dla `Y = 0` daje `+\|X\|`, a nie 0 (źródła milczą) | brak numeru; 04 §4.2, G 304 |
+| `KONIEC_WITHOUT_STOP_IS_ERROR` | `interp/mod.rs` | `false` | dojście do `KONIEC` bez `STOP` kończy program normalnie; `true` = błąd | PO 3.1; 05 |
+| `STOP_WITHOUT_LABEL_ALLOWED` | `parser.rs` | `false` | `STOP` bez etykiety jest błędem składni (dialekt M22 by go dopuścił) | PO 5.9; 05 |
+| `RECURSION_IS_ERROR` | `interp/units.rs` | `true` | wywołanie aktywnego podprogramu to błąd wykonania; `false` jest niemożliwe w modelu ramek statycznych | PO 6.1; 08 §4.8 |
+| `STRICT_TYPES` | `interp/units.rs` | `true` | niezgodność całkowita/ułamkowa argumentu, wyniku lub funkcji jest błędem (G nie sprawdza, maszyna przenosi bity) | PO 6.2; 08 §11 pkt 8 |
+| `UNSET_VALUE_IS_ERROR` | `interp/units.rs` | `true` | funkcja bez przypisanej wartości przed `WROC` daje błąd (G: wartość nieokreślona) | 08 §11 pkt 9, G 207 |
+| `OUT_OF_POOL_IS_ERROR` | `interp/memory.rs` | `true` | dostęp do słowa poza całą pamięcią programu jest błędem (przyczyna 511); `false` = odczyt 0, zapis pomijany | 06 §10.2, G 70 |
+| `IL_IS_FATAL` | `interp/memory.rs` | `false` | zła liczba danych bloku (`IL`) jest błędem miękkim, program liczy dalej (G 388); `true` = kończy program | 07 §5 |
+| `DRUM_OUT_OF_RANGE_IS_ERROR` | `interp/drum.rs` | `true` | adres bębnowy poza pojemnością to błąd wykonania; `false` = zapis pomijany, odczyt zera | PO 7.4; 09 §1.5 |
+| `DEFAULT_ERROR_CAUSE` | `interp/system.rs` | `511` | przyczyna zakończenia dla błędów bez kodu w Dodatku H („nielegalny rozkaz”) | PO 4.10; 10 §3.3 |
+
+**Limity** (nie są wyborem dialektu, ale mają ustalone wartości):
+
+| Stała | Plik | Wartość | Znaczenie |
+|---|---|---|---|
+| `MAX_SIGNIFICANT` | `source.rs` | 120 | znaki istotne w wierszu; więcej to błąd translacji 1 (PO 9.1: wykładnia „istotnych”) |
+| `MAX_CHAPTERS` | `interp/units.rs` | 50 | rozdziały programu; więcej to błąd translacji 89 [G 381] |
+| `MAX_NESTING` | `parser.rs` | 256 | zagnieżdżenie wyrażeń i zdań (ochrona stosu) |
+| `MAX_POOL_WORDS` | `interp/memory.rs` | 4 Mi słów | rozmiar pola bloków i tablic (błąd translacji 21); źródła granicy nie podają |
+| `DEFAULT_DRUM_WORDS` | `interp/drum.rs` | 40 · 1024 | domyślna pojemność bębna; zmienia ją `-b` / `beben=` |
+| `DEFAULT_MAX_STEPS` | `interp/mod.rs` | 50 000 000 | limit kroków (ochrona przed pętlą nieskończoną); po nim błąd, kod wyjścia 1 |
+| `KEY_COUNT` | `interp/mod.rs` | 24 | klucze pulpitu 0–23 (`GDY KLUCZ`) |
+| `POST_MORTEM_BLOCK_LIMIT` | `interp/system.rs` | 15 | elementów bloku w POST MORTEM [G 290] |
+| `MAX_WIDTH`, `MAX_PARAM` | `interp/format.rs`, `num/decimal.rs` | 50 | największa szerokość pola i parametr `DRUKUJ` |
+
+Pozostałe `// PO` w komentarzach (np. PO 1.4, 1.5, 2.4, 4.5, 4.6, 4.12) opisują zachowanie wpisane na stałe w kodzie, bez przełącznika.
+
+**Zmienne w czasie wykonania** (nie stałe): `NIWELUJ NADMIARY : TAK/NIE` z czołówki (`OverflowMode`, domyślnie `NIE`), klucze (`KLUCZE` w czołówce lub `klucze=` w `sako.ini`), pojemność bębna i `POST MORTEM`.
+
+### 6.3. Decyzje P1: stan wdrożenia
+
+Poprzednia wersja dokumentu zakładała przełączniki o nazwach `mant_round`, `int_overflow_value`, `eval_order`, `uninit`, `mem_mode`, `div0_mode` i podobne oraz moduł `policy.rs`. Ich nie ma. Faktyczny stan:
+
+| Pytanie (PO) | Decyzja domyślna | W kodzie |
 |---|---|---|
-| **1.1** zaokrąglanie/obcinanie mantysy (stałe `E`, `+ − ◊ /`) | zaokrąglenie do najbliższej, połówka od zera; opcja `hw_kw` odtworzy `pao_z` z KO | `Config::mant_round`; porównanie z JL 106–135 (§7.3); jedna funkcja `round_mant(sticky, guard)` |
-| **1.2** wartość po nadmiarze całkowitym | zawinięcie 24-bitowe + flaga | `int_overflow_value`; testy T29 ([03]); jedna funkcja `wrap(Int)` |
-| **1.3** zaokrąglenie ujemnych połówek c←u (−7.5) | symetrycznie od zera (−8) | `frac_to_int_tie = away | up | even`; przykład JL z ujemnym przypisaniem |
-| **1.4** `ENT`, znak `MOD` dla ujemnych | obcięcie ku zeru; reszta z dzielenia obciętego | `ent_mode = trunc|floor`; wydruk JL z `ENT(-x)` |
-| **2.1** wiązanie minusa i `+/-` | reguła G dosłownie | `unary_minus`, `plus_minus_levels` (§6.1); tabela priorytetów w parserze |
-| **2.2** `◊` vs `/` jeden/dwa poziomy | G (dwa poziomy: `A◊B/C◊D = (A◊B)/(C◊D)`) | `mul_div_levels` |
-| **2.3** kolejność obliczania operandów/indeksów | lewa→prawa; indeksy lewej strony po prawej | `eval_order`; tylko funkcje z efektami (`SEL`, `CZD`) to zauważą |
-| **3.1** dojście do `KONIEC` bez `STOP` | jak `STOP` z komunikatem „KONIEC BEZ STOP” | `end_without_stop = stop|error`; po sprawdzeniu Dodatku L (G 396–397) |
-| **3.2** inicjalizacja `i = j` przy wspólnym `* *)` | zewnętrzna pierwsza (rozwinięcie G 91) | kolejność w `lower_powtorz()` |
-| **4.1** zaokrąglanie `DRUKUJ`, cyfry > 12 | 12 cyfr znaczących połówką w górę (dziesiętnie dokładnie), dalsze zera | `print_digits = 12`, `print_tie`; wariant (b) emulator |
-| **5.1** wartość niezainicjowanych | zera | `uninit` (§3.4); porównanie z post mortem JL |
-| **1.5** `/0` ułamkowe, `NIWELUJ` | `ZZ` zawsze; całkowite: nadmiar, wynik 0 | `div0_mode` |
-| **1.6** niedomiar | `NIWELUJ: TAK` → zero; `NIE` → komunikat | `underflow_mode` |
-| **1.7** zero ułamkowe/`−0` | kanoniczne `+0`, ±0 równe w porównaniach | `zero_canon` |
-| **1.10** zakres literału całkowitego | G (8 388 607) | stała |
-| **2.4** `PWK(x<0)`, `ARC`, `SUM`/`ILN` | `AP`; `ARC ∈ [0,2π)`; `ILN` od 1 | tabela funkcji |
-| **4.2–4.4** druk G (błędy składu) | reguła z 07 §8.2; testy sporne oznaczone `xfail` | lista `xfail` w harnessie (§7.2) |
-| **6.1** rekurencja | błąd | `recursion` |
-| **3.3 / 5.3** `SKOCZ WEDLUG` poza zakresem; indeksy | `0..n`, poza = błąd; indeksy bez kontroli (`compat`) | `mem_mode` |
+| **1.1** zaokrąglanie mantysy | do najbliższej, połówka w górę co do modułu | stała `ROUNDING`; wariant `pao_z` z KO nie istnieje |
+| **1.2** wartość po nadmiarze całkowitym | zawinięcie 24-bitowe + wskaźnik | stała `OVERFLOW_POLICY` |
+| **1.3** ujemne połówki c←u | od zera (−8) | stała `NEG_HALF` |
+| **1.4** `ENT`, `MOD` dla ujemnych | obcięcie ku zeru | na stałe, bez przełącznika |
+| **1.5** `/0`, `NIWELUJ` | `ZZ` zawsze; całkowite: nadmiar | na stałe |
+| **1.6** niedomiar | `NIWELUJ: TAK` → zero, `NIE` → komunikat `ZP` | czołówka `NIWELUJ NADMIARY` |
+| **1.7**, **1.10** zero ułamkowe, zakres literału | kanoniczne `+0`; ±8 388 607 | na stałe |
+| **2.1**, **2.2** minus, `◊` i `/` | reguła G dosłownie | na stałe w parserze |
+| **2.3** kolejność obliczania | lewa → prawa | na stałe |
+| **2.4** `PWK(x<0)`, `ARC`, `SUM`/`ILN` | `AP`; `ARC ∈ [0,2π)`; `ILN` od 1 | na stałe (`num/elem.rs`) |
+| **3.1** `KONIEC` bez `STOP` | normalne zakończenie | stała `KONIEC_WITHOUT_STOP_IS_ERROR` |
+| **3.2** inicjalizacja przy wspólnym `* *)` | zewnętrzna pierwsza | na stałe |
+| **3.3** / **5.3** `SKOCZ WEDLUG`, indeksy | `0..n`, poza = błąd; indeks poza pamięcią = błąd | na stałe; `OUT_OF_POOL_IS_ERROR` (nie ma trybów `compat`/`safe`) |
+| **4.1** zaokrąglanie `DRUKUJ` | 12 cyfr znaczących połówką w górę, dokładnie dziesiętnie | na stałe (`num/decimal.rs`) |
+| **4.2–4.4** druk G (błędy składu) | reguła z 07 §8.2 | spór widać w testach z książek jako znane niezgodności (§7.2), mechanizmu `xfail` nie ma |
+| **5.1** niezainicjowane | zera | na stałe |
+| **6.1** rekurencja | błąd | stała `RECURSION_IS_ERROR` |
 
-Każda decyzja jest **jedną stałą/funkcją w module `policy.rs`** z komentarzem odsyłającym do pozycji PO, tak by dowody ze źródeł wymagały zmiany jednego miejsca i ponownego uruchomienia korpusu (zobaczenie różnicy w testach, nie „na oko”).
+Dla odróżnienia od tabeli §6.1 (plan trybu ZAM-2): pozycje „na stałe” można zamienić na przełączniki dopiero wtedy, gdy źródła rozstrzygną dane pytanie.
 
 ---
 
@@ -377,7 +420,7 @@ Każda decyzja jest **jedną stałą/funkcją w module `policy.rs`** z komentarz
 
 ### 7.2. Harness korpusu
 
-`tests/corpus.rs` wczytuje wszystkie `tests/from-books/**/*.sako.md` (format: [tests/from-books/README.md](../tests/from-books/README.md)), uruchamia interpreter dla każdego przypadku i porównuje wydruk według metadanej `porównanie` (`ścisłe` | `spacje-luźne`); `pomiń:` i przyszłe `xfail` w metadanych pliku. Raport: lista zgodnych/niezgodnych z **pierwszą różnicą** i odsyłaczem do pytania otwartego; uruchamiany w CI. Zero fałszywej pewności: test niezgodny wskazujący P1 to *wynik badawczy* (dowód do przełączenia decyzji), nie awaria — stąd `xfail` z numerem PO i skrypt `cargo run --bin corpus -- --sweep policy` uruchamiający korpus dla wszystkich kombinacji przełączników P1 i pokazujący, która kombinacja zgadza się z maszynowymi wydrukami (to realny mechanizm rozstrzygania PO 1.1–1.4).
+`crates/sako/tests/from_books.rs` wczytuje wszystkie `tests/from-books/**/*.sako.md` (format: [tests/from-books/README.md](../tests/from-books/README.md); czytnik plików to crate `sako-testfile`), uruchamia interpreter dla każdego przypadku i porównuje wydruk według metadanej `porównanie` (`ścisłe` | `spacje-luźne`). Raport (`cargo test --test from_books -- --nocapture`) liczy przypadki zgodne, niezgodne (z pierwszą różnicą), z błędem parsera i nieobsługiwane. Znane niezgodności są wpisane w teście jako lista oczekiwanych; test pada, gdy przypadek spoza listy przestanie przechodzić. Niezgodność wskazująca na pytanie otwarte to *wynik badawczy* (dowód do przełączenia decyzji), nie awaria. **[plan]** Skrypt `--sweep policy`, uruchamiający korpus dla kombinacji stałych z §6.2, nie powstał.
 
 ### 7.3. Tolerancje
 
@@ -388,26 +431,34 @@ Każda decyzja jest **jedną stałą/funkcją w module `policy.rs`** z komentarz
 
 ## 8. Struktura repozytorium i kamienie milowe
 
-### 8.1. Układ (workspace Cargo) [propozycja]
+### 8.1. Układ (workspace Cargo)
+
+Faktyczny układ jest prostszy niż pierwotna propozycja (osobne crate'y `sako-num`, `sako-syntax`, `sako-sema`, `sako-vm`, `sako-io`, `sako-config`). Rdzeń to **jeden crate `sako` bez zależności zewnętrznych**, podzielony na moduły; granice dawnych crate'ów odpowiadają modułom:
 
 ```
-sako-rs/
-  Cargo.toml                 # workspace
-  crates/
-    sako-num/                # Int24, Flt48, dużoprecyzyjne, funkcje elementarne, formatowanie liczb (bez I/O) — czysta, testowalna
-    sako-syntax/             # preprocess, KW6, lexer, parser, AST, błędy translacji (Dodatek G)
-    sako-sema/               # tablica symboli, typowanie, etykiety, POWTORZ→lowering, przydział pamięci, rozdziały
-    sako-vm/                 # Machine, pamięć, bęben, taśmy (traity), diagnostyka (Dodatek H/L), POST MORTEM
-    sako-io/                 # Output/Input/Host, formatowanie DRUKUJ, CZYTAJ, kodowania
-    sako-config/             # Config, dialekty, policy (P1)
-    sako-cli/                # bin `sako`: run, check, bundle, exe-mode
-    sako-wasm/               # wasm-bindgen API + playground (web/)
-  tests/
-    corpus.rs, corpus.toml   # harness
-  docs -> ../docs            # symlink lub submoduł do tych dokumentów
+Cargo.toml                   # workspace
+crates/
+  sako/                      # biblioteka: interpreter (bez zależności zewnętrznych)
+    src/
+      source.rs              # przygotowanie wierszy, czołówka, dane po DANE
+      kw6.rs                 # kodowanie znaków KW6
+      lexer.rs, parser.rs, ast.rs
+      num/                   # int24, flt48, decimal (formatowanie i czytanie liczb),
+                             #   octal, elem (funkcje elementarne); bez I/O
+      interp/
+        mod.rs               # Interp: wykonanie zdań, wyrażenia, POWTORZ, błędy
+        memory.rs            # płaska pamięć, bloki, tablice, struktury
+        units.rs             # podprogramy, funkcje, PODSTAW, rozdziały
+        drum.rs              # bęben
+        system.rs            # czołówka, przyczyna zakończenia, POST MORTEM
+        format.rs, io.rs     # DRUKUJ/CZYTAJ; traity Input i Output
+    tests/                   # from_books.rs, robustness.rs, smoke_*.rs
+  sako-cli/                  # program `sako`: main.rs (opcje), ini.rs (sako.ini)
+  sako-testfile/             # czytnik plików tests/from-books/*.sako.md (tylko testy)
+tests/from-books/            # programy z książek z oczekiwanymi wydrukami
 ```
 
-Zależności: `num` ← `syntax` ← `sema` ← `vm`; `io`, `config` przekrojowe; `cli`/`wasm` na szczycie. `sako-num` bez `std` (tylko `alloc`) — dzięki temu WASM mały, a arytmetykę da się później użyć w emulatorze.
+Zależności w rdzeniu: `num` ← `lexer`/`parser` ← `interp`. Moduł `num` nie zależy od reszty, więc można go później wydzielić do osobnego crate'a (np. dla emulatora ZAM-41) bez zmian logiki. Czołówka (`system.rs`), konfiguracja maszyny (`ini.rs` w CLI) i polityki (§6.2) nie mają osobnych crate'ów. Analiza statyczna (tablica symboli, etykiety, `POWTORZ`, przydział pamięci) jest częścią `interp`, nie osobnym przejściem `sema`. Pozostałe komponenty z §2 i §8.3 (bundle, taśmy) są planem.
 
 ### 8.2. Kamienie milowe (S ≈ dni, M ≈ 1–2 tygodnie, L ≈ miesiąc; kolejność nie zakłada zespołu)
 
@@ -422,6 +473,14 @@ Zależności: `num` ← `syntax` ← `sema` ← `vm`; `io`, `config` przekrojowe
 | M7 | tryb ZAM-2 (`Arith` stałoprzecinkowy ze skalą, W2) | przykłady W2 (brak w korpusie — najpierw przygotować) | **L** |
 | M8 | dwuprecyzja `DOD…ABD`, `CZD/DRD` | G 314–319 | **M** |
 | M9 | kompilator SAKO→SAS + asembler + emulator ZAM-41; interpreter jako oracle | testy różnicowe | **L+** (osobny projekt) |
+
+**Stan: M1–M4 zrobione.** Co z zakresu pominięto lub odłożono:
+
+- **M1, M2:** w zakresie. Nie ma osobnego polecenia `run`; CLI to jedno polecenie `sako` (§4.5).
+- **M3:** w zakresie. Funkcje elementarne są liczone dokładnie, bez dostępu do biblioteki ZAM-41, więc ostatnia cyfra wydruków `SIN`, `LN` itd. może się różnić od maszynowych (R2).
+- **M4:** są podprogramy, rozdziały, bęben, POST MORTEM, kody błędów wykonania i błędy translacji. Pominięte: `OPISZ PROGRAM` (zdanie czołówki jest rozpoznawane i pomijane, opis nie jest wypisywany), pozostałe zdania czołówki poza `PROBLEM`, `URUCHAMIANIE`, `KLUCZE`, `NIWELUJ NADMIARY`, `POST MORTEM` (pomijane), format czterolinowy błędów translacji i słownik etykiet w POST MORTEM, adresy zmiennych (kod jest poza pamięcią). Taśmy magnetyczne (`OTWORZ` itd.) kończą się błędem „nieobsługiwane”, kod wyjścia 3 (zakres M6).
+- **Odbiór:** testy z książek: 127 z 152 przypadków zgodnych, 15 z niezgodnym wydrukiem, 10 odrzuconych przez parser (zob. README). Część JL-139…JL-155 wciąż się różni.
+- **M5** (WASM, playground), **M6** (plik wykonywalny, taśmy, wstawki SAS), **M7** (ZAM-2) i **M8** (dwuprecyzja) są w planie.
 
 ### 8.3. Samodzielny plik wykonywalny
 
