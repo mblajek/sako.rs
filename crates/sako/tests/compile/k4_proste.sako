@@ -1,0 +1,27 @@
+CALKOWITE : I, J, K, N, KWA()
+(K) = SUMA (I, J)
+I = 3
+J = 4
+(K) = SUMA (I, J)
+DRUKUJ (5) : K
+LINIA
+N = KWA (7)
+DRUKUJ (5) : N
+LINIA
+N = KWA (3) + KWA (4)
+DRUKUJ (5) : N
+LINIA
+X = POL (2.5)
+DRUKUJ (8.3) : X
+LINIA
+STOP
+PODPROGRAM: (K) = SUMA (I, J)
+K = I + J
+WROC
+PODPROGRAM: KWA (I)
+KWA() = I◊I
+WROC
+PODPROGRAM: POL (Y)
+POL() = Y / 2
+WROC
+KONIEC

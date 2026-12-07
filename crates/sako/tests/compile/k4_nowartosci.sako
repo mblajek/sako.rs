@@ -1,0 +1,6 @@
+X = BEZ (2.)
+STOP 1
+PODPROGRAM : BEZ (Y)
+Z = Y
+WROC
+KONIEC

@@ -1,6 +1,6 @@
 # Kompilator SAKO → ZAM-41: projekt (M9)
 
-Stan: etapy K1 (§8), K2 (§9) i K3 (§10) zrobione, K4–K5 w projekcie. Skróty linków jak w [interpreter.md](interpreter.md): `06`, `08`, `13`, `ARCH` = [zam-41/architektura.md](zam-41/architektura.md), `ROZK` = [zam-41/rozkazy.md](zam-41/rozkazy.md), `PO` = [pytania-otwarte](sako/pytania-otwarte.md).
+Stan: etapy K1 (§8), K2 (§9), K3 (§10) i K4 (§11) zrobione, K5 w projekcie. Skróty linków jak w [interpreter.md](interpreter.md): `06`, `08`, `13`, `ARCH` = [zam-41/architektura.md](zam-41/architektura.md), `ROZK` = [zam-41/rozkazy.md](zam-41/rozkazy.md), `PO` = [pytania-otwarte](sako/pytania-otwarte.md).
 
 ## 1. Cel
 
@@ -82,7 +82,7 @@ Zmienne proste mają w skompilowanym programie stałe adresy, więc wstawki SAS 
 | K1 **[zrobiony, §8]** | szkielet: moduł `compile/`, generator do SAS-owej postaci symbolicznej, konsolidacja i obraz, usługi `RT_n`, `sako -k`, `--sas`; całkowite wyrażenia, przypisanie, `DRUKUJ` całkowite, `TEKST`, `LINIA`, `SPACJA`, `SKOCZ DO`, `GDY`, `STOP`, `KONIEC`; harness różnicowy | pierwsze programy korpusu zgodne |
 | K2 **[zrobiony, §9]** | ułamkowe, konwersje, funkcje standardowe (usługi), `POWTORZ` z gwiazdkami, `GDY BYL NADMIAR`, `GDY KLUCZ` | większość programów bez bloków i podprogramów |
 | K3 **[zrobiony, §10]** | bloki, `TABLICA`, `STRUKTURA`, `CZYTAJ`/`DRUKUJ` bloków, przypisanie wielokrotne, zdania logiczne | JL 2–8 |
-| K4 | podprogramy, funkcje, funkcje formalne, `PODSTAW`, wstawki SAS bez kopiowania | JL 9–11, SB |
+| K4 **[zrobiony, §11]** | podprogramy, funkcje, funkcje formalne, `PODSTAW`, wstawki SAS bez kopiowania, `SUM`/`ILN` | JL 9–11, SB |
 | K5 | rozdziały, bęben, taśmy, `CZYTAJ`, POST MORTEM, plik wykonywalny `-z -k` | cały korpus |
 
 ## 8. Stan K1
@@ -222,3 +222,57 @@ Kod: `compile/gen/blocks.rs` (bloki, `STRUKTURA`, przypisanie wielokrotne, `CZYT
 **Czasy** (`--limit S:0`, release): `b3` (blok 1000, 1 mln przypisań `A(I)=A(I)+I+J`) interpreter 0,10 s, `-k` 0,085 s; `b1` 0,41 s / 0,73 s; `k1` 0,62 s / 0,51 s.
 
 **Najpilniejsze dla K4:** podprogramy i ramki [G 354–356] (7 odmów), bloki jako argumenty (`SKO baza +`, wymiary przez nazwę), funkcje formalne, `SUM`/`ILN` (pętla po elementach), wstawki SAS z adresami zmiennych obrazu; później rozdziały (5) i bęben (3).
+
+## 11. Stan K4
+
+Kod: `compile/gen/calls.rs` (ramki, wywołania, wyniki, funkcje formalne, `PODSTAW`, wstawki SAS, `SUM`/`ILN`), `gen.rs` (jednostki: `gen_unit`, `UnitGen`), `gen/blocks.rs` (bloki formalne), `asm.rs` (`Item::Sas`, `Param::Ind`, stałe-adresy z bitem B), `rt.rs` (makra elementarne, `Struktura` bloku formalnego), `interp/k1.rs` (`k1_views`: po jednym `K1View` na jednostkę rozdziału, `K1Call`, `K1Formal`, `K1Sum`). Interpreter bez zmian zachowania (dodane tylko widoki i eksport `is_dbl_function`, `elem_result`).
+
+**Jednostki i pamięć.** Każda jednostka (program główny, podprogram) ma własne zmienne o stałych adresach (jedna statyczna ramka [08 §4.8]: wartości trwają między wywołaniami jak w interpreterze), własne bloki (pole bloków wspólne, układ z interpretera) i **własne miejsca robocze** (baza `work_base` rośnie po jednostkach), bo wywołanie w środku wyrażenia nie może zniszczyć wartości pośrednich wołającego. Kod jednostek idzie po kolei: program główny, podprogramy w kolejności tekstu; spadnięcie z podprogramu bez `WROC` albo z programu głównego w nagłówek `PODPROGRAM` to błąd wykonania [G 197–198].
+
+**Ramka G 354** leży w kodzie podprogramu, a wołający pisze do niej wprost:
+
+```
+ID')    0                  /* słowo na adres powrotu: SSL ID' zapisuje tu ULR */
+        SKO ID' + 6        /* SKO * + n: omija parametry (2 słowa × (argumenty + wyniki) + 2) */
+        0, 0               /* parametr 0 (argument), potem następne, na końcu wyniki */
+```
+
+Parametr formalny prosty **jest** słowem ramki (nie ma osobnej kopii): wołający zapisuje wartość (1 słowo całkowita, 2 ułamkowa). Blok: słowo 0 pary to `SKO baza +` (bit B, wskaźnik; element `UMB i; UMA ptr *`: bit pośredniości instrukcji, B dodaje słowo-wskaźnik, dla `UAD` podwójnie), a wymiary w osobnych słowach jednostki (rząd = największa liczba indeksów użyta w podprogramie dla bloku, 1…4; wymiary od rzędu w górę wchodzą do wymiaru zerowego, więc `ELM` zostaje iloczynem). Funkcja: słowa `E'` i `E"` (zwykłe adresy `F'` i adres listy wyników `F' + 2 + 2·argumentów`; dla funkcji języka podstawionej przez nazwę dwuwyrazowy adres zastępczy w obrazie). Wartość funkcji: słowa `RV` (2) i znacznik `RF` (0 brak, 1 całkowita, 2 ułamkowa) ustawiane przez `n ( ) = a`; `WROC` ładuje `UAM RV` i robi `WRO F'`, więc wartość wraca w A albo A,M [G 356]. Podprogram z wstawką SAS bez listy wyników zwraca wartość z A/AM bez znacznika (jak interpreter).
+
+**Wywołanie i powrót** (`(R) = ID(X)` z `call.sako`):
+
+```
+        UMA X
+        PZA ID' + 2          /* argument do ramki */
+        SSL ID'              /* ULR → ID', skok na ID' + 1 → SKO za parametry */
+        UMA ID_R_OK          /* wynik prosty: czy ustawiony (G 194) */
+        SZA ERR1             /* nie → błąd */
+        UMA ID' + 4          /* kopia wyniku po powrocie */
+        PZA R
+   ...
+ID')    0 / SKO ID' + 6 / 0 0 0 0
+        UMA K5 / PZA ID_R_OK / PZA ID' + 4   /* wejście: wyniki "bez wartości", zerowane */
+        ...
+        WRO ID'              /* WROC */
+```
+
+**Kontrole (te same kody co interpreter, błędy translatora 20/23/30/98 jako `RtError::translator`).** Rekurencja: tylko jednostki, które graf wywołań (wprost, przez funkcje formalne i `PODSTAW`) prowadzi do nich samych, mają słowo `AKT` (sprawdzane przed zapisem do ramki, ustawiane przed `SSL`, zdejmowane przez `UMB 0; PMB` po powrocie, żeby nie ruszać A i M); reszta nic nie płaci. Niezgodność rodzaju argumentu, bloku i wartości funkcji (`STRICT_TYPES`) znana jest przy kompilacji (błąd wykonania w miejscu wywołania), wartość funkcji sprawdza się po powrocie przez znacznik (`UMB RF; POB k` i dwa skoki na ścieżkę wolną na końcu jednostki, która rozróżnia „brak wartości” i „zły rodzaj”). Wynik prosty bez przypisania: znacznik `*_OK` ustawiany przy każdym zapisie do wyniku (`store_var`, `CZYTAJ`, zdanie logiczne, `SUM`, wstawka SAS z nazwą wyniku).
+
+**Funkcje formalne.** Wywołanie `E(x)` wybiera cel po adresie `E'` (`UMB E'; POB adres`) spośród funkcji przekazywanych gdzieś w programie przez nazwę (podprogramy i funkcje języka; zbiór liczony przy kompilacji), każdy cel ma własny ciąg zapisu argumentów i `SSL`. Brak podstawienia to błąd wykonania. `PODSTAW` i formuła operacyjna to to samo bez `SSL` i z kopiowaniem wyników. Funkcja formalna jako cel formuły/`PODSTAW`, funkcje dwuprecyzyjne, `CHR`/`BTM` i funkcje języka ze zmienną liczbą argumentów podstawione przez nazwę: `Unsupported` albo błąd wykonania w miejscu wywołania.
+
+**Wstawki SAS.** `Item::Sas`: kod wstawki (asembler `sas/`) składany przy konsolidacji pod adresem, który ma w obrazie; nazwy z listy dostają prawdziwe adresy (zmienna obrazu, `Pool + rel` bloku, słowo pary w ramce dla nazw formalnych: `A - 2`, `A - 4` jak w G 356). Nie ma kopiowania do/z komórek, wskaźnik nadmiaru N i klucze to stan procesora. Makra elementarne (`SCT`, `ARS`, `ART`, `EXP`, `LNX`, `PKS`, `PWN`) to usługa gospodarza w `rt::exec_macro` (te same funkcje `num::elem` i `elem_result` co interpreter). Przykład G 356 (SIN) i funkcje w SAS z `tests_sas.rs`: `tests/compile/k4_sas_*.sako`.
+
+**`SUM`/`ILN`.** `s = W(N); pętla: I − 1 … 0` z dwiema kopiami kodu `W` (pierwszy składnik przed pętlą, bo element neutralny zastępuje pierwszy składnik); po wykonaniu `I = 0`, ujemne `N` i zmienna nie całkowita to błąd wykonania.
+
+**Znane różnice względem interpretera** (`KNOWN_DIFF` i dalsze):
+- adres `E'` funkcji SIN w przykładzie G 356: obraz ma własny adres zastępczy (`k4_sas_sin.sako`);
+- blok formalny ma `MAX 4` wymiary widoku, nadmiarowe wchodzą do zerowego; za mało indeksów lub za dużo względem rzędu *aktualnego* bloku nie daje błędu 24, tylko liczy z wymiarem 1 (interpreter zgłasza 24);
+- wyniki proste mają znacznik ustawiany przy zapisach znanych generatorowi; nazwa użyta tylko jako wynik formuły (bez innych użyć w jednostce) dostaje osobne słowo i typ ułamkowy;
+- skok SAS poza wstawkę i wejście do SO nie są przechwytywane jak w interpreterze (maszyna wykonuje to, co tam jest);
+- `STRUKTURA` bloku formalnego: kompilat zapamiętuje wymiary z ostatniego *wykonanego* zdania (jak w §10).
+
+**Wynik harnessu:** ZGODNE 163, RÓŻNE 2 (oba znane: `bloki_ujemny_poza`, `k4_sas_sin`), NIEOBSŁUGIWANE 13 (rozdziały 5, `PISZ NA BEBEN` 3, zdania warunkowe 2, `KONIEC : n` 1, `POWTORZ` ze zmienną niebędącą prostą 1, `PROBLEM` z wieloma wykonaniami 1), POMINIĘTE 23. Własne programy K4: `tests/compile/k4_*.sako` (proste, bloki, wyniki, funkcje formalne i `PODSTAW`, rekurencja, brak wartości, rodzaj wartości, SAS, `SUM`/`ILN`). Korpus `from_books`: 127/15/0/10 bez zmian.
+
+**Czasy** (`--limit S:0`, release, bez narzutu kontenera): `rnd.sako` interpreter 0,067 s, `-k` 0,061 s; `hash.sako` 0,517 s / 0,501 s (dominuje usługa `Logika`); `call.sako` 0,038 s / 0,024 s; `fcall.sako` 0,026 s / 0,024 s.
+
+**Najpilniejsze dla K5:** rozdziały i `IDZ DO ROZDZIALU` (5 odmów, obraz kodu wymieniany przy wejściu), bęben (3), zdania warunkowe, `-z -k` (plik wykonywalny); usługa `Logika` jako kod (`hash.sako`), a poza tym wspólny rząd bloków formalnych bez kompromisu (słowo rzędu u wołającego).

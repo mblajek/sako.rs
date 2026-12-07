@@ -1,0 +1,16 @@
+CALKOWITE : I, J, N
+N = 4
+X = SUM (I, N, I◊I + 1.)
+DRUKUJ (9.3) : X
+LINIA
+J = SUM (I, 3, I + 1)
+DRUKUJ (4) : J, I
+LINIA
+Y = ILN (I, N, I)
+DRUKUJ (9.3) : Y
+LINIA
+Z = SUM (I, 2, SUM (J, 2, I◊J))
+DRUKUJ (9.3) : Z
+LINIA
+STOP 1
+KONIEC

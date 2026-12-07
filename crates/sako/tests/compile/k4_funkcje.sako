@@ -1,0 +1,35 @@
+X = 0.5
+Y = TH(X)
+DRUKUJ (9.5) : Y
+LINIA
+Z = CALKA (1., 2., SIN())
+DRUKUJ (9.5) : Z
+LINIA
+Z = CALKA (1., 2., KW())
+DRUKUJ (9.5) : Z
+LINIA
+PODSTAW : CALKA (., ., KW())
+Z = CALKA (0., 3., .)
+DRUKUJ (9.5) : Z
+LINIA
+STOP 1
+PODPROGRAM : SH(X)
+SH() = (EXP(X) - EXP(-X)) / 2
+WROC
+PODPROGRAM : CH(X)
+CH() = (EXP(X) + EXP(-X)) / 2
+WROC
+PODPROGRAM : TH(X)
+TH() = SH(X)/CH(X)
+WROC
+PODPROGRAM : KW(X)
+KW() = X◊X
+WROC
+PODPROGRAM : CALKA (A, B, F())
+CALKOWITE : I
+S = 0.
+*) S = S + F(A + (B-A)◊I/10.)
+POWTORZ : I = 1(1)10
+CALKA() = S◊(B-A)/10.
+WROC
+KONIEC

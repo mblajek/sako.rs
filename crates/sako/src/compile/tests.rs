@@ -117,6 +117,7 @@ fn runtime_error_service() {
     p.errors.push(RtError {
         message: "zły parametr".into(),
         code: Some(crate::hcode::HCode::Bk),
+        translator: None,
         line: 7,
     });
     p.call(Service::Blad, &[Param::Imm(0)]);
@@ -415,7 +416,7 @@ fn unsupported_msg(body: &str) -> String {
     assert_eq!(e.kind, ErrorKind::Unsupported, "{e}");
     assert!(
         e.message
-            .starts_with("nieobsługiwane przez kompilator (K3): "),
+            .starts_with("nieobsługiwane przez kompilator (K4): "),
         "{e}"
     );
     e.message
@@ -423,7 +424,7 @@ fn unsupported_msg(body: &str) -> String {
 
 #[test]
 fn unsupported_constructs_are_reported() {
-    assert!(unsupported_msg(" a=sum(i,3,i)\n stop 1\n").contains("SUM"));
+    assert!(unsupported_msg(" a=chr(1)\n stop 1\n").contains("CHR"));
 }
 
 #[test]

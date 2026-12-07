@@ -10,7 +10,7 @@
 
 use super::*;
 use crate::ast::{LogItem, MultiIndex, Name};
-use crate::compile::asm::{LogicDesc, PoolBlock, StructDesc, CODE_BASE};
+use crate::compile::asm::{LogicDesc, StructDesc, CODE_BASE};
 use crate::interp::K1Block;
 
 /// Pozycja elementu w bloku (liczona w elementach, nie w słowach).
@@ -27,59 +27,7 @@ const OUT_OF_POOL: &str =
     "dostęp poza pamięć programu (nielegalny rozkaz, przyczyna 511; G 70, 396)";
 
 impl Gen<'_> {
-    /// Pole bloków obrazu: bloki do listingu, dane `TABLICA` i zero kanoniczne bloków
-    /// ułamkowych bez danych [G 72–74, 06 §10.3] oraz słowa wymiarów bloków ze `STRUKTURA`.
-    pub(super) fn setup_blocks(&mut self) {
-        let v = self.view;
-        self.out.pool_len = v.pool_len as u32;
-        let mut rank: Vec<usize> = v.blocks.iter().map(|b| b.dims.len()).collect();
-        for s in &self.ast.sentences[v.start..v.end] {
-            if let Stmt::Struktura { dims, names } = &s.node {
-                for n in names {
-                    if let Some(id) = v.block_id(n) {
-                        rank[id as usize] = rank[id as usize].max(dims.len());
-                    }
-                }
-            }
-        }
-        for (id, b) in v.blocks.iter().enumerate() {
-            // Zmienna prosta o tej samej nazwie (np. na liście `CALKOWITE`) to inna pozycja.
-            let name = if v.var_names.contains(&b.name) {
-                format!("{}_B", b.name)
-            } else {
-                b.name.clone()
-            };
-            self.out.pool_blocks.push(PoolBlock {
-                name,
-                rel: b.rel as u32,
-                words: block_words(b) as u32,
-            });
-            let mut vars = Vec::new();
-            if b.has_struct {
-                for k in 0..rank[id] {
-                    // Wymiary początkowe z `BLOK`, nadmiarowe (po zmianie rangi) 1: ELM = iloczyn.
-                    let d = b.dims.get(k).copied().unwrap_or(1);
-                    let Sym::Var(i) = self.out.add_var(format!("{}_{}", b.name, k + 1)) else {
-                        unreachable!("add_var daje zmienną")
-                    };
-                    self.out
-                        .init_var(Sym::Var(i), vec![Int24::from_i64(d as i64).0.to_word()]);
-                    vars.push(i);
-                }
-            }
-            self.dim_vars.push(vars);
-        }
-        for (rel, words) in &v.tables {
-            self.out.pool_init.push((*rel as u32, words.clone()));
-        }
-        let (z1, z2) = Flt48::ZERO.to_words();
-        for &(rel, n) in &v.zero_flt {
-            let words = (0..n).map(|i| if i % 2 == 0 { z1 } else { z2 }).collect();
-            self.out.pool_init.push((rel as u32, words));
-        }
-    }
-
-    fn block(&self, id: u32) -> &K1Block {
+    pub(super) fn block(&self, id: u32) -> &K1Block {
         &self.view.blocks[id as usize]
     }
 
@@ -94,8 +42,8 @@ impl Gen<'_> {
     /// Liczba wymiarów (największa liczba z `BLOK` i `STRUKTURA`).
     fn rank(&self, id: u32) -> usize {
         let b = self.block(id);
-        if b.has_struct {
-            self.dim_vars[id as usize].len()
+        if b.has_struct || b.formal {
+            self.ug[self.cur].dim_ops[id as usize].len()
         } else {
             b.dims.len()
         }
@@ -103,10 +51,45 @@ impl Gen<'_> {
 
     /// Wymiar `k` bloku: stała albo słowo pamięci (blok ze `STRUKTURA`).
     fn dim_val(&self, id: u32, k: usize) -> Val {
-        if self.block(id).has_struct {
-            Val::int(Loc::Var(self.dim_vars[id as usize][k]))
+        if self.dyn_dims(id) {
+            Val::int(Loc::Mem(self.ug[self.cur].dim_ops[id as usize][k]))
         } else {
             Val::int_const(Int24::from_i64(self.block(id).dims[k] as i64).0.to_word())
+        }
+    }
+
+    /// Wymiary bloku leżą w słowach pamięci (`STRUKTURA` albo blok formalny).
+    pub(super) fn dyn_dims(&self, id: u32) -> bool {
+        let b = self.block(id);
+        b.has_struct || b.formal
+    }
+
+    /// Parametr usługi z adresem elementu zerowego: blok formalny przez wskaźnik (B = 0).
+    fn block_param(&mut self, id: u32) -> Param {
+        match self.ug[self.cur].block_ptr[id as usize] {
+            Some(p) => {
+                self.out.ins("UEB", Operand::new(Sym::Abs(0)));
+                Param::Ind(p)
+            }
+            None => Param::Addr(Self::pool_operand(self.block(id).rel as i32)),
+        }
+    }
+
+    /// Operand bazy elementów i bit adresowania pośredniego (blok formalny: `baza *`).
+    fn base_of(&self, id: u32) -> (Operand, bool) {
+        match self.ug[self.cur].block_ptr[id as usize] {
+            Some(p) => (p, true),
+            None => (Self::pool_operand(self.block(id).rel as i32), false),
+        }
+    }
+
+    /// Pozycja stała bloku formalnego idzie przez B jak zmienna.
+    fn pos_for(&self, id: u32, pos: Pos) -> Pos {
+        match pos {
+            Pos::Const(p) if self.block(id).formal => {
+                Pos::Val(Val::int_const(Int24::from_i64(p).0.to_word()))
+            }
+            x => x,
         }
     }
 
@@ -124,7 +107,7 @@ impl Gen<'_> {
     }
 
     /// Wartość wyrażenia indeksowego (całkowita); ułamkowy indeks to błąd analizy w interpreterze.
-    fn index_vals(&mut self, es: &[Expr]) -> Result<Vec<Val>, RunError> {
+    pub(super) fn index_vals(&mut self, es: &[Expr]) -> Result<Vec<Val>, RunError> {
         for e in es {
             self.expr(e)?;
             let v = self.pop();
@@ -139,7 +122,7 @@ impl Gen<'_> {
     }
 
     /// `l · r` bez nadmiaru (do pozycji elementu): `M := l`, `MNM r`, wynik z M do A.
-    fn raw_mul(&mut self, l: Val, r: Val) -> Val {
+    pub(super) fn raw_mul(&mut self, l: Val, r: Val) -> Val {
         if l.is_acc() {
             self.out.ins("ZAM", Operand::new(Sym::Abs(0)));
         } else {
@@ -173,7 +156,7 @@ impl Gen<'_> {
             })
             .collect();
         if let Some(c) = all_const {
-            if n == 1 || !self.block(id).has_struct {
+            if n == 1 || !self.dyn_dims(id) {
                 let mut pos = c[0];
                 for (k, &ck) in c.iter().enumerate().skip(1) {
                     pos = pos
@@ -230,7 +213,8 @@ impl Gen<'_> {
     /// Odczyt elementu `A(idx…)`: stała pozycja to operand w pamięci, inaczej `UMA`/`UAD baza +`.
     pub(super) fn elem_read(&mut self, id: u32, idx: Vec<Val>) -> Result<Val, RunError> {
         let flt = !self.block(id).int;
-        match self.index_pos(id, idx)? {
+        let pos = self.index_pos(id, idx)?;
+        match self.pos_for(id, pos) {
             Pos::Const(p) => match self.fixed(id, p) {
                 Some(rel) => Ok(Val {
                     loc: Loc::Pool(rel),
@@ -248,9 +232,9 @@ impl Gen<'_> {
             Pos::Val(pv) => {
                 self.spill();
                 self.load_b(pv);
-                let base = Self::pool_operand(self.block(id).rel as i32);
+                let (base, ind) = self.base_of(id);
                 self.out
-                    .ins_mod(if flt { "UAD" } else { "UMA" }, base, true, false);
+                    .ins_mod(if flt { "UAD" } else { "UMA" }, base, !ind, ind);
                 Ok(Val { loc: Loc::Acc, flt })
             }
         }
@@ -259,6 +243,7 @@ impl Gen<'_> {
     /// Zapis `v` do elementu o pozycji `pos` (z konwersją typu [03 §6.3]).
     pub(super) fn store_elem(&mut self, id: u32, pos: Pos, v: Val) {
         let int_t = self.block(id).int;
+        let pos = self.pos_for(id, pos);
         match pos {
             Pos::Const(p) => match self.fixed(id, p) {
                 Some(rel) => self.store_to(Self::pool_operand(rel), int_t, v),
@@ -286,9 +271,9 @@ impl Gen<'_> {
                 } else {
                     self.load_am(cv);
                 }
-                let base = Self::pool_operand(self.block(id).rel as i32);
+                let (base, ind) = self.base_of(id);
                 self.out
-                    .ins_mod(if int_t { "PZA" } else { "PAD" }, base, true, false);
+                    .ins_mod(if int_t { "PZA" } else { "PAD" }, base, !ind, ind);
             }
         }
     }
@@ -357,7 +342,7 @@ impl Gen<'_> {
     pub(super) fn op_elm(&mut self, id: u32) {
         self.pop();
         let b = self.block(id);
-        if !b.has_struct {
+        if !b.has_struct && !b.formal {
             let n: i64 = b.dims.iter().product::<usize>() as i64;
             self.stack
                 .push(Val::int_const(Int24::from_i64(n).0.to_word()));
@@ -375,6 +360,15 @@ impl Gen<'_> {
     /// `ADR(A)`: adres elementu zerowego bloku [G 309] (bezwzględny w obrazie).
     pub(super) fn op_adr(&mut self, id: u32) {
         self.pop();
+        if let Some(p) = self.ug[self.cur].block_ptr[id as usize] {
+            // Adres bazy: słowo-wskaźnik bez bitu modyfikacji (15 bitów adresu).
+            let m = self.constant(0x7FFF);
+            self.spill();
+            self.out.ins("UMA", p);
+            self.out.ins("MNL", m);
+            self.stack.push(Val::int(Loc::Acc));
+            return;
+        }
         let o = Self::pool_operand(self.block(id).rel as i32);
         let Sym::AddrConst(i) = self.out.addr_constant(o) else {
             unreachable!("addr_constant")
@@ -396,7 +390,7 @@ impl Gen<'_> {
                 .view
                 .block_id(name)
                 .ok_or_else(|| unsupported(self.line, "STRUKTURA: nie blok"))?;
-            let m = self.dim_vars[id as usize].len();
+            let m = self.ug[self.cur].dim_ops[id as usize].len();
             let b = self.block(id).clone();
             let limit = if b.rel < self.view.pool_top {
                 self.view.pool_top
@@ -407,16 +401,25 @@ impl Gen<'_> {
             self.out.structs.push(StructDesc {
                 name: b.name.clone(),
                 int: b.int,
-                base: b.rel as u32,
-                limit: limit as u32,
+                base: if b.formal { 0 } else { b.rel as u32 },
+                limit: if b.formal {
+                    self.view.pool_top as u32
+                } else {
+                    limit as u32
+                },
+                formal: b.formal,
             });
-            let mut params = vec![Param::Imm((n | m << 8) as u32), Param::Imm(idx)];
+            let fbit = if b.formal { 1 << 16 } else { 0 };
+            let mut params = vec![Param::Imm((n | m << 8 | fbit) as u32), Param::Imm(idx)];
             for &v in &vals {
                 let a = self.addr(v);
                 params.push(Param::Addr(a));
             }
-            for &d in &self.dim_vars[id as usize].clone() {
-                params.push(Param::Addr(Operand::new(Sym::Var(d))));
+            for &d in &self.ug[self.cur].dim_ops[id as usize].clone() {
+                params.push(Param::Addr(d));
+            }
+            if b.formal {
+                params.push(self.block_param(id));
             }
             self.out.call(Service::Struktura, &params);
         }
@@ -454,14 +457,14 @@ impl Gen<'_> {
         }
         let mut idx: Vec<Option<Val>> = vec![None; indices.len()];
         for &(p, slot) in &ctrl {
-            idx[p] = Some(Val::int(Loc::Var(slot)));
+            idx[p] = Some(Val::int(Loc::Mem(self.slot_op(slot))));
         }
         let mut held = Vec::new();
         self.multi_level(id, &ctrl, &exprs, value, 0, &mut idx, &mut held)?;
         for v in held {
             if let Loc::Work(i) = v.loc {
                 self.pinned.retain(|&p| p != i);
-                self.work_used[i as usize] = false;
+                self.work_used[(i - self.work_base) as usize] = false;
             }
         }
         Ok(())
@@ -505,7 +508,7 @@ impl Gen<'_> {
             return self.assign_elem(id, vals, value);
         }
         let (p, slot) = ctrl[k];
-        let var = Operand::new(Sym::Var(slot));
+        let var = self.slot_op(slot);
         // Zmienna := wymiar − 1.
         let one = self.constant(Int24::ONE.to_word());
         match self.dim_val(id, p).loc {
@@ -545,20 +548,14 @@ impl Gen<'_> {
         match it {
             ReadItem::Var(LValue::Var(name)) => {
                 if let Some(id) = self.view.block_id(name) {
-                    let b = self.block(id);
-                    let (rel, int) = (b.rel as i32, b.int);
-                    self.out.call(
-                        Service::Czytaj,
-                        &[Param::Imm(flags(int)), Param::Addr(Self::pool_operand(rel))],
-                    );
+                    let int = self.block(id).int;
+                    let p = self.block_param(id);
+                    self.out.call(Service::Czytaj, &[Param::Imm(flags(int)), p]);
                 } else if let Some((slot, int)) = self.view.simple_var(name) {
-                    self.out.call(
-                        Service::Czytaj,
-                        &[
-                            Param::Imm(flags(int)),
-                            Param::Addr(Operand::new(Sym::Var(slot))),
-                        ],
-                    );
+                    let o = self.slot_op(slot);
+                    self.out
+                        .call(Service::Czytaj, &[Param::Imm(flags(int)), Param::Addr(o)]);
+                    self.mark_set(slot);
                 } else {
                     return Err(unsupported(self.line, "CZYTAJ: nieznana zmienna"));
                 }
@@ -570,7 +567,8 @@ impl Gen<'_> {
                     .ok_or_else(|| unsupported(self.line, "CZYTAJ: nieznany blok"))?;
                 let int = self.block(id).int;
                 let idx = self.index_vals(indices)?;
-                match self.index_pos(id, idx)? {
+                let pos = self.index_pos(id, idx)?;
+                match self.pos_for(id, pos) {
                     Pos::Const(p) => match self.fixed(id, p) {
                         Some(rel) => self.out.call(
                             Service::Czytaj,
@@ -590,10 +588,10 @@ impl Gen<'_> {
                         );
                         self.load_b(pv);
                         let tmp = Operand::new(Sym::Work(w));
-                        let base = Self::pool_operand(self.block(id).rel as i32);
+                        let (base, ind) = self.base_of(id);
                         self.out.ins(if int { "UMA" } else { "UAM" }, tmp);
                         self.out
-                            .ins_mod(if int { "PZA" } else { "PAD" }, base, true, false);
+                            .ins_mod(if int { "PZA" } else { "PAD" }, base, !ind, ind);
                         self.release(Val {
                             loc: Loc::Work(w),
                             flt: false,
@@ -606,13 +604,10 @@ impl Gen<'_> {
                     .view
                     .block_id(name)
                     .ok_or_else(|| unsupported(self.line, "CZYTAJ: nieznany blok"))?;
-                let b = self.block(id);
-                let (rel, int) = (b.rel as i32, b.int);
+                let int = self.block(id).int;
                 let n = self.rank(id);
-                let mut params = vec![
-                    Param::Imm(flags(int) | (n as u32) << 8),
-                    Param::Addr(Self::pool_operand(rel)),
-                ];
+                let bp = self.block_param(id);
+                let mut params = vec![Param::Imm(flags(int) | (n as u32) << 8), bp];
                 for k in 0..n {
                     let d = self.dim_val(id, k);
                     params.push(Param::Addr(self.addr(d)));
@@ -630,13 +625,13 @@ impl Gen<'_> {
                 .view
                 .block_id(n)
                 .ok_or_else(|| unsupported(self.line, "WIERSZ: nie blok"))?;
-            let a = Self::pool_operand(self.block(id).rel as i32);
+            let a = self.block_param(id);
             let svc = if read {
                 Service::CzytajWiersz
             } else {
                 Service::DrukujWiersz
             };
-            self.out.call(svc, &[Param::Addr(a)]);
+            self.out.call(svc, &[a]);
         }
         Ok(())
     }
@@ -661,10 +656,13 @@ impl Gen<'_> {
     fn logic_var(&self, n: &Name) -> Result<(Operand, bool), RunError> {
         if let Some(id) = self.view.block_id(n) {
             let b = self.block(id);
+            if b.formal {
+                return Err(unsupported(self.line, "zdanie logiczne na bloku formalnym"));
+            }
             return Ok((Self::pool_operand(b.rel as i32), !b.int));
         }
         match self.view.simple_var(n) {
-            Some((slot, int)) => Ok((Operand::new(Sym::Var(slot)), !int)),
+            Some((slot, int)) => Ok((self.slot_op(slot), !int)),
             None => Err(unsupported(self.line, "zdanie logiczne: nieznana zmienna")),
         }
     }
@@ -690,7 +688,7 @@ impl Gen<'_> {
                         return Err(unsupported(self.line, "przesunięcie o element bloku"));
                     };
                     flt.push(!int);
-                    addrs.push(Param::Addr(Operand::new(Sym::Var(slot))));
+                    addrs.push(Param::Addr(self.slot_op(slot)));
                 }
                 _ => {}
             }
@@ -706,11 +704,14 @@ impl Gen<'_> {
         ];
         params.extend(addrs);
         self.out.call(Service::Logika, &params);
+        if let Some((slot, _)) = self.view.simple_var(target) {
+            self.mark_set(slot);
+        }
         Ok(())
     }
 }
 
 /// Liczba słów bloku (iloczyn wymiarów razy 1 albo 2).
-fn block_words(b: &K1Block) -> usize {
+pub(super) fn block_words(b: &K1Block) -> usize {
     b.dims.iter().product::<usize>() * if b.int { 1 } else { 2 }
 }

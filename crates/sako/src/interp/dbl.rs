@@ -9,7 +9,7 @@ use crate::num::decimal::{format_dbl, parse_dbl_literal, LiteralError};
 use std::collections::VecDeque;
 
 /// Funkcje dwuprecyzyjne po kluczu 3 znaków.
-pub(super) fn is_dbl_function(key: &str) -> bool {
+pub(crate) fn is_dbl_function(key: &str) -> bool {
     matches!(
         key,
         "DOD" | "ODD" | "MND" | "DZD" | "IKD" | "IDK" | "ABD" | "CZD" | "DRD"

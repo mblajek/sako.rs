@@ -392,7 +392,9 @@ fn exec(
                         let h = imm(m, first).map_err(|s| stop_error(s, at_line))?;
                         match svc {
                             Service::Std | Service::CzytajBlok => 2 + ((h >> 8) & 0xFF),
-                            Service::Struktura => 2 + (h & 0xFF) + ((h >> 8) & 0xFF),
+                            Service::Struktura => {
+                                2 + (h & 0xFF) + ((h >> 8) & 0xFF) + ((h >> 16) & 1)
+                            }
                             _ => {
                                 let d =
                                     img.logics.get((h & 0x7F_FFFF) as usize).ok_or_else(|| {
@@ -414,9 +416,98 @@ fn exec(
         match m.cpu.step(&mut m.mem) {
             Ok(()) => {}
             Err(Stop::Sto(x)) if x <= 399 => return Ok(Termination::Sto(x)),
+            // Znacznik makrorozkazu wstawki SAS wykonuje gospodarza [13 §2.10, §4].
+            Err(Stop::Illegal { addr, word })
+                if img
+                    .macros
+                    .get(&addr)
+                    .is_some_and(|mac| mac.marker() == word) =>
+            {
+                let mac = img.macros[&addr];
+                exec_macro(img, m, mac, addr, img.line_at(addr))?;
+            }
             Err(st) => return Err(stop_error(st, img.line_at(pc))),
         }
     }
+}
+
+/// Makro elementarne wstawki: wynik do `WYNIK` i LR := `addr + 1 + n`; przy błędzie dziedziny
+/// z parametrem `Q` LR := `Q` [wniosek, PO 10.9]. Te same funkcje `num::elem` co w interpreterze
+/// (`interp/sas_macros.rs`).
+fn exec_macro(
+    img: &Image,
+    m: &mut Machine,
+    mac: crate::sas::Macro,
+    addr: u32,
+    line: u32,
+) -> Result<(), RunError> {
+    use crate::num::elem::{self, ElemError};
+    use crate::sas::Macro;
+    let st = |s: Stop| stop_error(s, line);
+    let p = |m: &Machine, i: u32| param_addr(m, addr + 1 + i).map_err(st);
+    let (arg, res, q, k) = match mac {
+        Macro::Sct | Macro::Exp => (p(m, 0)?, p(m, 1)?, None, Some(p(m, 2)?)),
+        Macro::Ars => (p(m, 0)?, p(m, 1)?, Some(p(m, 2)?), None),
+        Macro::Art => (p(m, 0)?, p(m, 1)?, None, None),
+        Macro::Lnx => (p(m, 0)?, p(m, 2)?, Some(p(m, 1)?), None),
+        Macro::Pks => (p(m, 0)?, p(m, 1)?, Some(p(m, 2)?), Some(p(m, 3)?)),
+        Macro::Pwn => (p(m, 0)?, p(m, 1)?, Some(p(m, 3)?), Some(p(m, 2)?)),
+    };
+    let rd = |m: &Machine, a: u32| imm(m, a).map_err(st);
+    let x = Flt48::from_words(rd(m, arg)?, rd(m, arg + 1)?);
+    let k = match k {
+        Some(a) => Some(Int24::from_word(rd(m, a)?).to_i32()),
+        None => None,
+    };
+    let bad_k = |what: &str, k: i32| {
+        run_error(
+            line,
+            format!("makrorozkaz {}: nieznana wartość {what} = {k}", mac.name()),
+        )
+    };
+    let r = match (mac, k) {
+        (Macro::Sct, Some(0)) => elem::sin(x),
+        (Macro::Sct, Some(4)) => elem::cos(x),
+        (Macro::Sct, Some(10)) => elem::tg(x),
+        (Macro::Sct, Some(16)) => elem::ctg(x),
+        (Macro::Exp, Some(0)) => elem::exp(x),
+        (Macro::Exp, Some(4)) => elem::exp2(x),
+        (Macro::Pks, Some(0)) => elem::root(x, 2),
+        (Macro::Pks, Some(4)) => elem::root(x, 3),
+        (Macro::Pwn, Some(n)) if n >= 1 => elem::root(x, n as u32),
+        (Macro::Pwn, Some(n)) => return Err(bad_k("N (stopień pierwiastka ≥ 1)", n)),
+        (Macro::Sct | Macro::Exp | Macro::Pks, Some(k)) => return Err(bad_k("K", k)),
+        (Macro::Ars, _) => elem::asn(x),
+        (Macro::Art, _) => elem::atg(x),
+        (Macro::Lnx, _) => elem::ln(x),
+        (_, None) => unreachable!("makro z K ma parametr K"),
+    };
+    if let (Err(e), Some(qa)) = (&r, q) {
+        if e.value().is_some() && !matches!(e, ElemError::Ex { .. }) {
+            if qa >= 1 << 15 {
+                return Err(run_error(
+                    line,
+                    format!("makrorozkaz: adres błędu Q poza zakresem ({qa})"),
+                ));
+            }
+            m.cpu.lr = qa;
+            return Ok(());
+        }
+    }
+    let mut ovf = OverflowFlag::new();
+    let mut env = Env {
+        mode: img.mode,
+        overflow: &mut ovf,
+        soft: &mut m.soft,
+    };
+    let Value::Flt(v) = crate::interp::arith_elem_result(&mut env, r, line)? else {
+        unreachable!("funkcje elementarne dają liczbę ułamkową")
+    };
+    let (w1, w2) = v.to_words();
+    put(m, res, w1).map_err(st)?;
+    put(m, res + 1, w2).map_err(st)?;
+    m.cpu.lr = addr + 1 + mac.arity() as u32;
+    Ok(())
 }
 
 /// Parametr natychmiastowy (słowo bez zmian).
@@ -528,6 +619,7 @@ fn service(
                 .ok_or_else(|| run_error(line, format!("błąd wykonania {i}")))?;
             let mut err = run_error(if e.line != 0 { e.line } else { line }, e.message.clone());
             err.code = e.code;
+            err.translator_code = e.translator;
             return Err(err);
         }
         Service::Itof => {
@@ -637,6 +729,7 @@ fn service(
         Service::Struktura => {
             let h = imm(m, first).map_err(st)?;
             let (n, mw) = (h & 0xFF, (h >> 8) & 0xFF);
+            let formal = (h >> 16) & 1 != 0;
             let idx = imm(m, first + 1).map_err(st)? as usize;
             let desc = img
                 .structs
@@ -653,7 +746,20 @@ fn service(
             // Nowy rozmiar nie może wyjść poza pole [G 82, 06 §5.5].
             let elems = dims.iter().try_fold(1usize, |a, &x| a.checked_mul(x));
             let words = elems.and_then(|e| e.checked_mul(if desc.int { 1 } else { 2 }));
-            if words.is_none_or(|w| desc.base as usize + w > desc.limit as usize) {
+            let (base, limit) = if formal {
+                let b = param_addr(m, first + 2 + n + mw).map_err(st)?;
+                (
+                    b,
+                    if b < desc.limit {
+                        desc.limit
+                    } else {
+                        img.layout.end
+                    },
+                )
+            } else {
+                (desc.base, desc.limit)
+            };
+            if words.is_none_or(|w| base as usize + w > limit as usize) {
                 return Err(run_error(
                     line,
                     format!(

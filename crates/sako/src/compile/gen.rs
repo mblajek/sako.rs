@@ -11,13 +11,15 @@
 //! gospodarza ([`Service`]).
 
 mod blocks;
+mod calls;
 
 use super::asm::{LabelId, Operand, Param, Program, RtError, Sym};
 use super::rt::{std_code, Service, STD_MAX_ARGS, STD_POW};
 use crate::ast::{BinOp, Expr, LValue, Labeled, Program as Ast, ReadItem, Rel, Stmt, Target};
+use crate::ast::{FormalKind, Item};
 use crate::interp::{
-    stmt_label, tekst_of, tekst_wierszy_of, ErrorKind, K1Op, K1Tgt, K1View, RunError, StdFnId,
-    JUMP_INTO_LOOP_IS_ERROR,
+    stmt_label, tekst_of, tekst_wierszy_of, ErrorKind, K1Op, K1Target, K1Tgt, K1View, RunError,
+    StdFnId, JUMP_INTO_LOOP_IS_ERROR,
 };
 use crate::num::flt48::Flt48;
 use crate::num::int24::Int24;
@@ -34,8 +36,8 @@ const MAG_MASK: u32 = 0x7F_FFFF;
 enum Loc {
     /// Stała: słowo (całkowita) albo para słów (ułamkowa).
     Const(u32, u32),
-    /// Zmienna prosta (slot).
-    Var(u32),
+    /// Zmienna prosta, słowo ramki albo wymiaru bloku (operand w pamięci).
+    Mem(Operand),
     /// Miejsce robocze (dwa słowa).
     Work(u32),
     /// Wartość w A (całkowita) albo AM (ułamkowa).
@@ -84,13 +86,42 @@ fn unsupported(line: u32, what: impl std::fmt::Display) -> RunError {
         translator_code: None,
         cause: None,
         line,
-        message: format!("nieobsługiwane przez kompilator (K3): {what}"),
+        message: format!("nieobsługiwane przez kompilator (K4): {what}"),
     }
+}
+
+/// Dane jednostki (programu głównego albo podprogramu) potrzebne generatorowi przed i w trakcie
+/// generowania kodu: miejsca zmiennych, ramka G 354 i blok formalny.
+struct UnitGen {
+    /// Etykieta `F'` ramki (słowo adresu powrotu); program główny jej nie używa.
+    frame: LabelId,
+    /// Operand zmiennej po slocie: zmienna obrazu albo słowo ramki (formalna prosta).
+    slot_ops: Vec<Operand>,
+    /// Słowa wymiarów po numerze bloku (bloki ze `STRUKTURA` i formalne), inaczej puste.
+    dim_ops: Vec<Vec<Operand>>,
+    /// Słowo-wskaźnik `SKO baza +` bloku formalnego (słowo 0 pary w ramce).
+    block_ptr: Vec<Option<Operand>>,
+    /// Wartość funkcji (2 słowa) i znacznik jej ustawienia (0 brak, 1 całkowita, 2 ułamkowa).
+    ret_val: Operand,
+    ret_flag: Operand,
+    /// Czy jednostka ma zdania `n ( ) = a`.
+    has_value: bool,
+    /// Czy ciało ma wstawkę SAS: wartość funkcji bez wyniku listowego wraca w A / A,M (`WRO F'`)
+    /// bez znacznika [13 §5.2, G 356].
+    has_sas: bool,
+    /// Znaczniki „wynik prosty ma wartość” po slocie (wyniki proste jednostki).
+    res_flags: Vec<(u32, Operand)>,
+    /// Znacznik aktywności (tylko jednostki mogące wywołać same siebie: kontrola rekurencji).
+    active: Option<Operand>,
 }
 
 struct Gen<'a> {
     ast: &'a Ast,
+    views: &'a [K1View],
+    /// Widok bieżącej jednostki.
     view: &'a K1View,
+    cur: usize,
+    ug: Vec<UnitGen>,
     out: Program,
     /// Etykieta wejścia „przez przejście” na początek zdania `start..=end` (indeks − `start`)
     /// i wejścia „przez skok na etykietę” (za inicjalizacjami zasięgów przed etykietą).
@@ -99,32 +130,55 @@ struct Gen<'a> {
     /// Zdanie `POWTORZ` → etykieta powrotu pętli: tuż za jego `i = j` w zdaniu z gwiazdką.
     back: std::collections::HashMap<usize, LabelId>,
     stack: Vec<Val>,
-    /// Zajęte miejsca robocze.
+    /// Zajęte miejsca robocze bieżącej jednostki (od `work_base`; każda jednostka ma własne,
+    /// bo wywołanie w środku wyrażenia nie może zniszczyć wartości pośrednich wołającego).
     work_used: Vec<bool>,
+    work_base: u32,
     /// Miejsca robocze, których `release` nie zwalnia (indeksy przypisania wielokrotnego).
     pinned: Vec<u32>,
-    /// Słowa wymiarów bloków ze zdaniem `STRUKTURA` (numery zmiennych), puste dla pozostałych.
-    dim_vars: Vec<Vec<u32>>,
     /// Wejścia na końcowe wywołania błędów (skoki do wnętrza zasięgu, zły numer w `SKOCZ WEDLUG`).
     stubs: Vec<(LabelId, u32)>,
+    /// Ścieżki wolne sprawdzenia wartości funkcji: etykieta, znacznik, błędy (brak, rodzaj).
+    slow: Vec<(LabelId, Operand, LabelId, LabelId)>,
+    /// Jednostki, które mogą (pośrednio) wywołać same siebie.
+    cyclic: Vec<bool>,
+    /// Funkcje przekazywane przez nazwę w programie: możliwe cele wywołań funkcji formalnych.
+    func_cands: Vec<FuncCand>,
+    /// Adresy zastępcze funkcji języka (słowa `E'`, `E"`), etykiety po kluczu.
+    std_sur: Vec<(String, LabelId)>,
     line: u32,
     seq: u32,
 }
 
-/// Generuje program symboliczny dla programu głównego pierwszego rozdziału.
-pub(super) fn generate(ast: &Ast, view: &K1View) -> Result<Program, RunError> {
+/// Cel wywołania przez funkcję formalną.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FuncCand {
+    Unit(usize),
+    Std(String),
+}
+
+/// Generuje program symboliczny dla pierwszego rozdziału (program główny i podprogramy).
+pub(super) fn generate(ast: &Ast, views: &[K1View]) -> Result<Program, RunError> {
+    let view = &views[0];
     let mut g = Gen {
         ast,
+        views,
         view,
+        cur: 0,
+        ug: Vec::new(),
         out: Program::new(),
         fall: Vec::new(),
         jump: Vec::new(),
         back: Default::default(),
         stack: Vec::new(),
         work_used: Vec::new(),
+        work_base: 0,
         pinned: Vec::new(),
-        dim_vars: Vec::new(),
         stubs: Vec::new(),
+        slow: Vec::new(),
+        cyclic: Vec::new(),
+        func_cands: Vec::new(),
+        std_sur: Vec::new(),
         line: 0,
         seq: 0,
     };
@@ -143,9 +197,6 @@ impl Gen<'_> {
                 "rozdziały (program ma więcej niż jeden rozdział)",
             ));
         }
-        if v.units > 1 {
-            return Err(unsupported(0, "podprogramy"));
-        }
         if v.programs > 1 {
             return Err(unsupported(0, "PROBLEM z wieloma wykonaniami programu"));
         }
@@ -154,12 +205,34 @@ impl Gen<'_> {
                 return Err(unsupported(0, format!("KONIEC : {n} (rozdział startowy)")));
             }
         }
-        // Zmienne proste: wszystkie sloty jednostki (stałe adresy), indeks = slot.
-        for (name, &int) in v.var_names.iter().zip(&v.var_int) {
-            self.out
-                .add_var_words(name.clone(), if int { 1 } else { 2 });
+        self.analyze_calls();
+        for u in 0..self.views.len() {
+            self.alloc_unit(u);
         }
-        self.setup_blocks();
+        for u in 0..self.views.len() {
+            self.gen_unit(u)?;
+        }
+        self.emit_surrogates();
+        Ok(())
+    }
+
+    /// Przełącza generator na jednostkę `u` (stan wyrażeń i miejsc roboczych od nowa).
+    fn enter_unit(&mut self, u: usize) {
+        self.cur = u;
+        self.view = &self.views[u];
+        self.stack.clear();
+        self.work_used.clear();
+        self.pinned.clear();
+        self.fall.clear();
+        self.jump.clear();
+        self.back.clear();
+    }
+
+    /// Kod jednostki: ramka (podprogram), zdania, koniec.
+    fn gen_unit(&mut self, u: usize) -> Result<(), RunError> {
+        self.enter_unit(u);
+        let v = self.view;
+        let main = u == 0;
         // Etykiety zdań. Nazwa ze źródła (jeśli jest), inaczej numer zdania. Zdanie z inicjalizacjami
         // zasięgów `*)` ma dwa wejścia: przez przejście i przez skok.
         for i in v.start..=v.end {
@@ -191,6 +264,11 @@ impl Gen<'_> {
                 self.back.insert(p, id);
             }
         }
+        if main {
+            self.line = self.ast.sentences.get(v.start).map_or(0, |s| s.line);
+        } else {
+            self.unit_head()?;
+        }
         for i in v.start..v.end {
             let s = &self.ast.sentences[i];
             self.line = s.line;
@@ -199,22 +277,38 @@ impl Gen<'_> {
             self.statement(i, s)?;
             debug_assert!(self.stack.is_empty());
         }
-        // Koniec programu głównego: `KONIEC` tuż za zakresem albo koniec tekstu [exec: end_of_unit].
+        // Koniec jednostki: `KONIEC` tuż za zakresem albo koniec tekstu [exec: end_of_unit];
+        // spadnięcie z podprogramu albo do następnego podprogramu to błąd [G 197–198].
         let last = v.end - v.start;
         self.out.place(self.fall[last]);
         if self.jump[last] != self.fall[last] {
             self.out.place(self.jump[last]);
         }
-        let svc = match self.ast.sentences.get(v.end).map(|s| &s.node) {
-            Some(Stmt::Koniec(_)) => Service::Koniec,
-            _ => Service::KoniecTekstu,
-        };
-        self.out.call(svc, &[]);
+        let next = self.ast.sentences.get(v.end).map(|s| &s.node);
+        let empty_main = main && v.start >= v.end;
+        if !empty_main && (!main || matches!(next, Some(Stmt::Podprogram { .. }))) {
+            self.line = self
+                .ast
+                .sentences
+                .get(v.end.wrapping_sub(1))
+                .map_or(0, |s| s.line);
+            self.runtime_error(
+                "wykonanie spadło poza koniec jednostki: brak WROC lub STOP przed następnym podprogramem (G 197–198)",
+            );
+        } else {
+            let svc = match next {
+                Some(Stmt::Koniec(_)) => Service::Koniec,
+                _ => Service::KoniecTekstu,
+            };
+            self.out.call(svc, &[]);
+        }
+        self.emit_slow();
         // Wywołania błędów, do których skaczą zdania.
         for (l, idx) in std::mem::take(&mut self.stubs) {
             self.out.place(l);
             self.out.call(Service::Blad, &[Param::Imm(idx)]);
         }
+        self.work_base += self.work_used.len() as u32;
         Ok(())
     }
 
@@ -293,6 +387,9 @@ impl Gen<'_> {
                     self.expr(value)?;
                     let v = self.pop();
                     self.store_var(slot, int, v);
+                }
+                K1Tgt::Block { id } if self.view.blocks[*id as usize].formal => {
+                    self.assign_elem(*id, vec![Val::int_const(0)], value)?;
                 }
                 K1Tgt::Block { id } => {
                     let id = *id;
@@ -421,6 +518,11 @@ impl Gen<'_> {
                 self.out.call(Service::Stop, &[Param::Imm(idx)]);
             }
             Stmt::Koniec(_) => self.out.call(Service::Koniec, &[]),
+            Stmt::Wroc => self.wroc(),
+            Stmt::Sas { raw, .. } => self.sas(pc, raw)?,
+            Stmt::FuncValue { value, .. } => self.func_value(value)?,
+            Stmt::Operacyjna { results, call } => self.formula(results, call)?,
+            Stmt::Podstaw { call } => self.podstaw(call)?,
             other => return Err(unsupported(line, format!("zdanie {}", stmt_label(other)))),
         }
         Ok(())
@@ -462,6 +564,7 @@ impl Gen<'_> {
         self.out.errors.push(RtError {
             message: msg.to_string(),
             code: None,
+            translator: None,
             line,
         });
         self.seq += 1;
@@ -476,7 +579,8 @@ impl Gen<'_> {
         self.out.errors.push(RtError {
             message: msg.to_string(),
             code: None,
-            line: 0,
+            translator: None,
+            line: self.line,
         });
         self.out.call(Service::Blad, &[Param::Imm(idx)]);
     }
@@ -610,7 +714,7 @@ impl Gen<'_> {
         let exit = self.fall[pc + 1 - self.view.start];
         let cont = self.fresh_label("PS");
         let var = Val {
-            loc: Loc::Var(slot),
+            loc: Loc::Mem(self.slot_op(slot)),
             flt: !int,
         };
         self.stack.push(var);
@@ -876,14 +980,15 @@ impl Gen<'_> {
             }
         };
         self.work_used[i] = true;
-        self.out.reserve_work(self.work_used.len() as u32);
-        i as u32
+        self.out
+            .reserve_work(self.work_base + self.work_used.len() as u32);
+        self.work_base + i as u32
     }
 
     fn release(&mut self, v: Val) {
         if let Loc::Work(i) = v.loc {
             if !self.pinned.contains(&i) {
-                self.work_used[i as usize] = false;
+                self.work_used[(i - self.work_base) as usize] = false;
             }
         }
     }
@@ -893,6 +998,9 @@ impl Gen<'_> {
         if let Loc::Pool(r) = v.loc {
             return Operand::new(Sym::Pool(0)).plus(r);
         }
+        if let Loc::Mem(o) = v.loc {
+            return o;
+        }
         Operand::new(match v.loc {
             Loc::Const(a, b) => {
                 if v.flt {
@@ -901,7 +1009,7 @@ impl Gen<'_> {
                     self.out.constant(a)
                 }
             }
-            Loc::Var(s) => Sym::Var(s),
+            Loc::Mem(_) => unreachable!("operand w pamięci"),
             Loc::Work(i) => Sym::Work(i),
             Loc::AddrConst(i) => Sym::AddrConst(i),
             Loc::Pool(_) | Loc::Acc => unreachable!("operand bez adresu symbolicznego"),
@@ -996,7 +1104,9 @@ impl Gen<'_> {
 
     /// Przypisanie do zmiennej prostej z konwersją typu [03 §6.3, G 61–62; exec: `convert`].
     fn store_var(&mut self, slot: u32, int_target: bool, v: Val) {
-        self.store_to(Operand::new(Sym::Var(slot)), int_target, v);
+        let dst = self.slot_op(slot);
+        self.store_to(dst, int_target, v);
+        self.mark_set(slot);
     }
 
     /// Zapis do słowa (dwóch słów) pod adresem stałym `dst` z konwersją typu.
@@ -1049,8 +1159,12 @@ impl Gen<'_> {
 
     fn expr(&mut self, e: &Expr) -> Result<(), RunError> {
         let ops = self.view.exprs[e.id as usize].clone();
+        self.expr_ops(&ops)
+    }
+
+    fn expr_ops(&mut self, ops: &[K1Op]) -> Result<(), RunError> {
         let line = self.line;
-        for op in &ops {
+        for op in ops {
             match op {
                 K1Op::Const(i) => self.stack.push(Val::int_const(i.to_word())),
                 K1Op::ConstOvf(i) => {
@@ -1059,12 +1173,18 @@ impl Gen<'_> {
                     self.stack.push(Val::int_const(i.to_word()));
                 }
                 K1Op::FConst(f) => self.stack.push(Val::flt_const(*f)),
-                K1Op::Var { slot, int } => self.stack.push(Val {
-                    loc: Loc::Var(*slot),
-                    flt: !int,
-                }),
+                K1Op::Var { slot, int } => {
+                    let loc = Loc::Mem(self.slot_op(*slot));
+                    self.stack.push(Val { loc, flt: !int })
+                }
+                K1Op::Call(c) => self.op_call(c)?,
+                K1Op::Sum(sp) => self.op_sum(sp)?,
                 K1Op::Block0(id) => {
-                    let v = self.block0(*id);
+                    let v = if self.block(*id).formal {
+                        self.elem_read(*id, vec![Val::int_const(0)])?
+                    } else {
+                        self.block0(*id)
+                    };
                     self.stack.push(v);
                 }
                 K1Op::Elem { id, argc } => self.op_elem(*id, *argc)?,

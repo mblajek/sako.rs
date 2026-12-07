@@ -88,8 +88,14 @@ pub enum Item {
     /// Słowo parametru usługi z adresem: ma postać słowa `SKO adres` (jak parametry ramki
     /// podprogramu [G 355]), czyli same bity adresu.
     AddrWord(Operand),
+    /// Słowo parametru usługi z adresem pośrednim (bit P): wskazuje słowo-wskaźnik `SKO baza +`
+    /// (blok formalny podprogramu); przy B = 0 daje adres bazy.
+    AddrWordInd(Operand),
     /// Słowo danych (parametr natychmiastowy usługi).
     Word(u32),
+    /// Wstawka SAS wklejona w miejscu zdania (indeks w [`Program::inserts`]); zajmuje tyle słów,
+    /// ile ma wstawka.
+    Sas(usize),
 }
 
 /// Błąd wykonania zgłaszany przez usługę `BLAD` (parametr: indeks w [`Program::errors`]).
@@ -97,6 +103,8 @@ pub enum Item {
 pub struct RtError {
     pub message: String,
     pub code: Option<HCode>,
+    /// Numer błędu translatora (np. 20, 23, 30, 98): błąd wykonania zgłaszany jak w interpreterze.
+    pub translator: Option<u32>,
     pub line: u32,
 }
 
@@ -117,6 +125,9 @@ pub struct StructDesc {
     /// Adres pierwszego słowa bloku i pierwszy adres za dozwolonym obszarem.
     pub base: u32,
     pub limit: u32,
+    /// Blok formalny: adres bazy czyta usługa ze słowa-wskaźnika, `limit` to wierzchołek bloków
+    /// programu głównego (nad nim granicą jest koniec obrazu).
+    pub formal: bool,
 }
 
 /// Wyrażenie logiczne usługi `Logika`: pozycje i typ (ułamkowa = dwa słowa) każdej zmiennej
@@ -135,7 +146,7 @@ pub struct Program {
     labels: Vec<(String, bool)>,
     consts: Vec<u32>,
     /// Stałe-adresy (np. `ADR(A)`): leżą w puli tuż za stałymi.
-    addr_consts: Vec<Operand>,
+    addr_consts: Vec<(Operand, bool)>,
     /// Liczba miejsc roboczych; każde ma dwa słowa (liczba ułamkowa), `Sym::Work(i)` to `W + 2i`.
     work: u32,
     /// Zmienne proste: nazwa i liczba słów (1 całkowita, 2 ułamkowa).
@@ -159,6 +170,8 @@ pub struct Program {
     /// Operand, którego wartość leży w B po ostatnim `UMB` (powtórny `UMB` tego samego operandu
     /// bez zmiany B i operandu jest pomijany); czyszczone na etykiecie i po usłudze.
     b_cache: Option<Operand>,
+    /// Wstawki SAS: kod i adresy nazw z listy `JEZYK SAS` (nazwa → operand w obrazie).
+    inserts: Vec<(crate::sas::Insert, Vec<(String, Operand)>)>,
 }
 
 /// Podział pamięci obrazu.
@@ -195,6 +208,8 @@ pub struct Image {
     pub vars: Vec<(String, u32)>,
     /// Listing SAS programu.
     pub listing: String,
+    /// Makrorozkazy wstawek SAS: adres znacznika → makro (usługa gospodarza).
+    pub macros: std::collections::HashMap<u32, crate::sas::Macro>,
 }
 
 impl Image {
@@ -305,10 +320,19 @@ impl Program {
 
     /// Stała, której wartością jest adres (np. `ADR(A)`); bez powtórzeń.
     pub fn addr_constant(&mut self, o: Operand) -> Sym {
-        let i = match self.addr_consts.iter().position(|&c| c == o) {
+        self.addr_constant_mod(o, false)
+    }
+
+    /// Stała-adres z bitem modyfikacji B: słowo `SKO adres +` (wskaźnik na blok [13 §5.2]).
+    pub fn addr_constant_b(&mut self, o: Operand) -> Sym {
+        self.addr_constant_mod(o, true)
+    }
+
+    fn addr_constant_mod(&mut self, o: Operand, b: bool) -> Sym {
+        let i = match self.addr_consts.iter().position(|&c| c == (o, b)) {
             Some(i) => i,
             None => {
-                self.addr_consts.push(o);
+                self.addr_consts.push((o, b));
                 self.addr_consts.len() - 1
             }
         };
@@ -351,9 +375,17 @@ impl Program {
         for p in params {
             self.items.push(match *p {
                 Param::Addr(o) => Item::AddrWord(o),
+                Param::Ind(o) => Item::AddrWordInd(o),
                 Param::Imm(v) => Item::Word(v),
             });
         }
+    }
+
+    /// Wkleja wstawkę SAS; `names` wiąże nazwy z listy z adresami w obrazie [13 §1.4, §2.8].
+    pub fn add_insert(&mut self, insert: crate::sas::Insert, names: Vec<(String, Operand)>) {
+        self.inserts.push((insert, names));
+        let i = self.inserts.len() - 1;
+        self.push(Item::Sas(i));
     }
 
     /// Rozkazy i dane programu (do testów generatora).
@@ -364,8 +396,12 @@ impl Program {
     fn words(&self) -> u32 {
         self.items
             .iter()
-            .filter(|i| matches!(i, Item::Ins { .. } | Item::AddrWord(_) | Item::Word(_)))
-            .count() as u32
+            .map(|i| match i {
+                Item::Ins { .. } | Item::AddrWord(_) | Item::AddrWordInd(_) | Item::Word(_) => 1,
+                Item::Sas(k) => self.inserts[*k].0.len() as u32,
+                _ => 0,
+            })
+            .sum()
     }
 
     /// Konsolidacja: układ [kod][stałe][miejsca robocze][zmienne] od [`CODE_BASE`], podstawienie
@@ -394,7 +430,7 @@ impl Program {
         if layout.end as usize > ADDR_LIMIT {
             // Adres i B mają 15 bitów: większy obraz nie daje się zaadresować (K3).
             let mut e = link_error(format!(
-                "nieobsługiwane przez kompilator (K3): obraz programu ({} słów) przekracza pamięć adresowalną ({ADDR_LIMIT} słów)",
+                "nieobsługiwane przez kompilator (K4): obraz programu ({} słów) przekracza pamięć adresowalną ({ADDR_LIMIT} słów)",
                 layout.end
             ));
             e.kind = ErrorKind::Unsupported;
@@ -407,6 +443,7 @@ impl Program {
             match it {
                 Item::Label(l) => label_addr[*l as usize] = Some(at),
                 Item::Line(_) => {}
+                Item::Sas(k) => at += self.inserts[*k].0.len() as u32,
                 _ => at += 1,
             }
         }
@@ -447,6 +484,7 @@ impl Program {
             mem[s.entry() as usize + 1] = w("STO", 508);
         }
         let mut lines: Vec<(u32, u32)> = Vec::new();
+        let mut macros = std::collections::HashMap::new();
         let mut at = CODE_BASE;
         for it in &self.items {
             match it {
@@ -472,9 +510,37 @@ impl Program {
                     mem[at as usize] = resolve(*o)?;
                     at += 1;
                 }
+                Item::AddrWordInd(o) => {
+                    mem[at as usize] = resolve(*o)? | BIT_IND;
+                    at += 1;
+                }
                 Item::Word(v) => {
                     mem[at as usize] = v & WORD;
                     at += 1;
+                }
+                Item::Sas(k) => {
+                    let (ins, names) = &self.inserts[*k];
+                    let err: std::cell::RefCell<Option<RunError>> = Default::default();
+                    let words = ins.assemble(at, &|n| {
+                        let o = names.iter().find(|(x, _)| x == n)?.1;
+                        match resolve(o) {
+                            Ok(a) => Some(a),
+                            Err(e) => {
+                                *err.borrow_mut() = Some(e);
+                                None
+                            }
+                        }
+                    });
+                    let words = words.map_err(|e| {
+                        err.borrow_mut()
+                            .take()
+                            .unwrap_or_else(|| link_error(format!("wstawka SAS: {}", e.message)))
+                    })?;
+                    for (a, m) in ins.macro_sites(at) {
+                        macros.insert(a, m);
+                    }
+                    mem[at as usize..at as usize + words.len()].copy_from_slice(&words);
+                    at += words.len() as u32;
                 }
             }
         }
@@ -482,7 +548,8 @@ impl Program {
             mem[layout.const_base as usize + i] = *c;
         }
         for (i, o) in self.addr_consts.iter().enumerate() {
-            mem[layout.const_base as usize + self.consts.len() + i] = resolve(*o)?;
+            mem[layout.const_base as usize + self.consts.len() + i] =
+                resolve(o.0)? | if o.1 { BIT_B } else { 0 };
         }
         for (v, words) in &self.var_inits {
             let at = var_addr[*v as usize] as usize;
@@ -519,6 +586,7 @@ impl Program {
                 .map(|((n, _), &a)| (n.clone(), a))
                 .collect(),
             listing: self.listing(),
+            macros,
         })
     }
 
@@ -565,7 +633,7 @@ impl Program {
         for it in &self.items {
             let ops: &[Operand] = match it {
                 Item::Ins { arg, .. } => std::slice::from_ref(arg),
-                Item::AddrWord(o) => std::slice::from_ref(o),
+                Item::AddrWord(o) | Item::AddrWordInd(o) => std::slice::from_ref(o),
                 _ => &[],
             };
             for o in ops {
@@ -644,8 +712,21 @@ impl Program {
                     let t = format!("SKO {}", self.sym_name(*o));
                     emit(&mut s, &mut pending, t, None);
                 }
+                Item::AddrWordInd(o) => {
+                    let t = format!("SKO {} *", self.sym_name(*o));
+                    emit(&mut s, &mut pending, t, None);
+                }
                 Item::Word(v) => {
                     emit(&mut s, &mut pending, word_text(*v), None);
+                }
+                Item::Sas(k) => {
+                    let n = self.inserts[*k].0.len();
+                    emit(
+                        &mut s,
+                        &mut pending,
+                        format!("REZE {n}"),
+                        Some("wstawka SAS (kod w obrazie)".into()),
+                    );
                 }
             }
         }
@@ -670,7 +751,7 @@ impl Program {
                 tail(
                     &mut s,
                     format!("K{}", self.consts.len() + i + 1),
-                    self.sym_name(*o),
+                    format!("SKO {}{}", self.sym_name(o.0), if o.1 { " +" } else { "" }),
                 );
             }
         }
@@ -740,6 +821,8 @@ fn word_text(w: u32) -> String {
 pub enum Param {
     /// Adres wartości (w słowie bity B i P działają jak w rozkazie).
     Addr(Operand),
+    /// Adres pośredni: słowo wskazuje słowo-wskaźnik (blok formalny); usługa czyta adres przy B = 0.
+    Ind(Operand),
     /// Liczba wprost (indeks tekstu itp.).
     Imm(u32),
 }

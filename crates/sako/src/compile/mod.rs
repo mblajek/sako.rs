@@ -23,8 +23,8 @@ use crate::interp::{Interp, RunError};
 /// w interpreterze, a zdanie lub działanie spoza K1 daje `ErrorKind::Unsupported`.
 pub fn compile(prog: &Ast) -> Result<Image, RunError> {
     let interp = Interp::new(prog)?;
-    let view = interp.k1_view();
-    gen::generate(prog, &view)?.link()
+    let views = interp.k1_views();
+    gen::generate(prog, &views)?.link()
 }
 
 #[cfg(test)]

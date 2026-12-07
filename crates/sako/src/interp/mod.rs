@@ -38,16 +38,21 @@ mod memory;
 mod units;
 
 pub(crate) use arith::{
-    binary as arith_binary, convert as arith_convert, std_check_args, std_eval, Env,
+    binary as arith_binary, convert as arith_convert, elem_result as arith_elem_result,
+    std_check_args, std_eval, Env,
 };
 pub(crate) use code::StdFn as StdFnId;
 pub(crate) use error::{flt_error, program_error};
 pub(crate) use format::fmt_int;
 pub use io::{Input, Output, StringInput};
 pub(crate) use io_stmts::{print_value as print_value_fn, read_number as read_number_value};
-pub(crate) use k1::{stmt_label, tekst_of, tekst_wierszy_of, K1Block, K1Op, K1Tgt, K1View};
+pub(crate) use k1::{
+    stmt_label, tekst_of, tekst_wierszy_of, K1Block, K1Call, K1Formal, K1Op, K1Sum, K1Target,
+    K1Tgt, K1View,
+};
 pub(crate) use memory::{logic_eval, read_block_values};
 mod dbl;
+pub(crate) use dbl::is_dbl_function;
 mod drum;
 mod system;
 mod tape;

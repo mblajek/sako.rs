@@ -350,12 +350,12 @@ fn compile_option_and_sas_listing() {
     assert_eq!((code, &out), (0, &plain), "{err}");
     let l = std::fs::read_to_string(&sas).unwrap();
     assert!(l.contains("MNM") && l.contains("SSL"), "{l}");
-    // Poza zakresem K3: SUM (K4).
-    std::fs::write(&p, "CALKOWITE : I\nA=SUM(I,3,I)\nKONIEC\n").unwrap();
+    // Poza zakresem K4: rozdziały (K5).
+    std::fs::write(&p, "ROZDZIAL 1\nA=1\nROZDZIAL 2\nB=1\nKONIEC\n").unwrap();
     let (_, err, code) = run(Command::new(SAKO).arg("-k").arg(&p), b"");
     assert_eq!(code, 3, "{err}");
     assert!(
-        err.contains("nieobsługiwane przez kompilator (K3)"),
+        err.contains("nieobsługiwane przez kompilator (K4)"),
         "{err}"
     );
 }

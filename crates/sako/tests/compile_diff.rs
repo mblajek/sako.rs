@@ -22,6 +22,11 @@ use std::path::{Path, PathBuf};
 
 /// Znane RÓŻNE: (`plik#numer`, przyczyna). Każdy wpis musi mieć opis przyczyny.
 const KNOWN_DIFF: &[(&str, &str)] = &[
+    (
+        "tests/compile/k4_sas_sin.sako#1",
+        "przykład G 356: wypisuje adres `E'` funkcji SIN; kompilat daje prawdziwy adres zastępczego \
+         słowa w obrazie, interpreter adres z własnej tablicy zastępczych (K4: E'/E\" z prawdziwymi adresami)",
+    ),
     // PO 1.2 (nadmiar całkowity) rozstrzygnięty: interpreter obcina moduł jak maszyna.
     (
         "tests/compile/bloki_ujemny_poza.sako#1",
@@ -31,7 +36,7 @@ const KNOWN_DIFF: &[(&str, &str)] = &[
 ];
 
 /// Najmniejsza liczba ZGODNYCH (osiągnięty wynik; zmniejszenie oznacza regresję kompilatora).
-const MIN_AGREE: usize = 145;
+const MIN_AGREE: usize = 163;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Class {
@@ -210,7 +215,7 @@ fn compiler_agrees_with_interpreter() {
             Class::Unsupported => {
                 eprintln!("ODMOWA {name}: {msg}");
                 let reason = msg
-                    .trim_start_matches("nieobsługiwane przez kompilator (K3): ")
+                    .trim_start_matches("nieobsługiwane przez kompilator (K4): ")
                     .to_string();
                 *unsupported_reasons.entry(reason).or_default() += 1;
             }

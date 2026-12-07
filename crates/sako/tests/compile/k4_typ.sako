@@ -1,0 +1,7 @@
+CALKOWITE : N, FT()
+N = FT (3.)
+STOP 1
+PODPROGRAM : FT (Y)
+FT() = Y / 2
+WROC
+KONIEC
