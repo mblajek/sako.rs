@@ -141,6 +141,8 @@ struct Gen<'a> {
     /// bo wywołanie w środku wyrażenia nie może zniszczyć wartości pośrednich wołającego).
     work_used: Vec<bool>,
     work_base: u32,
+    /// Indeks bieżącego rozdziału.
+    chap: u32,
     /// Miejsca robocze, których `release` nie zwalnia (indeksy przypisania wielokrotnego).
     pinned: Vec<u32>,
     /// Wejścia na końcowe wywołania błędów (skoki do wnętrza zasięgu, zły numer w `SKOCZ WEDLUG`).
@@ -199,6 +201,7 @@ pub(super) fn generate(
         stack: Vec::new(),
         work_used: Vec::new(),
         work_base: 0,
+        chap: 0,
         pinned: Vec::new(),
         stubs: Vec::new(),
         slow: Vec::new(),
@@ -237,7 +240,6 @@ impl Gen<'_> {
         for ci in 0..self.chapters.len() {
             self.chapter(ci)?;
         }
-        self.emit_surrogates();
         Ok(())
     }
 
@@ -246,6 +248,10 @@ impl Gen<'_> {
     fn chapter(&mut self, ci: usize) -> Result<(), RunError> {
         self.views = &self.chapters[ci];
         self.view = &self.views[0];
+        self.chap = ci as u32;
+        // Rozdziały nakładają się w pamięci: stałe, miejsca robocze i bloki liczą się od zera.
+        self.out.begin_chapter();
+        self.work_base = 0;
         self.ug.clear();
         self.cyclic.clear();
         self.func_cands.clear();
@@ -264,7 +270,7 @@ impl Gen<'_> {
         for (rel, words) in &v.tables {
             tables.push((*rel as u32, words.clone()));
         }
-        self.out.pool_len = v.pool_len as u32;
+        self.out.pool_top = v.pool_top as u32;
         let mut entry = None;
         for u in 0..self.views.len() {
             self.gen_unit(u)?;
@@ -272,6 +278,7 @@ impl Gen<'_> {
                 entry = Some(self.main_entry);
             }
         }
+        self.emit_surrogates();
         self.out.place(end);
         let v = self.view;
         let mut zero_flt = Vec::new();
@@ -297,6 +304,8 @@ impl Gen<'_> {
             zero_flt,
             pm_vars,
             pm_blocks,
+            ranges: self.out.chapter_ranges(),
+            pool_len: v.chapter_len as u32,
         });
         Ok(())
     }

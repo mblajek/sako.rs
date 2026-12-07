@@ -26,7 +26,9 @@ pub fn compile(prog: &Ast) -> Result<Image, RunError> {
     let interp = Interp::new(prog)?;
     let views = interp.k1_views();
     let start = interp.k1_start_chapter();
-    let mut img = gen::generate(prog, &views, start, interp.k1_start_number())?.link()?;
+    let mut sym = gen::generate(prog, &views, start, interp.k1_start_number())?;
+    sym.top = header_pao(prog);
+    let mut img = sym.link()?;
     img.data = prog.data.clone();
     Ok(img)
 }
@@ -38,6 +40,26 @@ pub fn listing(prog: &Ast) -> Result<String, RunError> {
     let views = interp.k1_views();
     let start = interp.k1_start_chapter();
     Ok(gen::generate(prog, &views, start, interp.k1_start_number())?.listing())
+}
+
+/// Pierwsze niedostępne słowo pamięci programu: `PAO : n` z czołówki [G 243, 10 §2.4, JL 47],
+/// inaczej 0 (= granica adresu 15-bitowego, 32 768). Interpreter nie ogranicza pamięci, więc
+/// czołówka `PAO` działa tylko w kompilatorze.
+fn header_pao(prog: &Ast) -> u32 {
+    for h in &prog.header {
+        let t: String = h
+            .text
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_uppercase();
+        if let Some(n) = t.strip_prefix("PAO:") {
+            if let Ok(n) = n.trim_end_matches('.').parse::<u32>() {
+                return n;
+            }
+        }
+    }
+    0
 }
 
 #[cfg(test)]

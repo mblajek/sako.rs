@@ -35,10 +35,13 @@ Jak w interpreterze (§3.7 [interpreter.md](interpreter.md)), bo to ta sama pami
 | Adresy | Zawartość |
 |---|---|
 | 0–855 | obszar SO: wektory 4/5, wejścia P06–P31, pułapki gospodarza; obszar biblioteki `RT_n` |
-| od 856 | kod rozdziału: kolejne jednostki (program główny, podprogramy z ramkami [13 §5.1]), stałe, miejsca robocze |
-| od góry pola w dół | zmienne proste, bloki, tablice (algorytm [06 §6.3]) |
+| od 856 w górę | kod rozdziału (program główny, podprogramy z ramkami [13 §5.1]), potem stałe, miejsca robocze, zmienne proste |
+| od góry w dół | bloki programu głównego (algorytm [06 §6.3]: pierwszy zadeklarowany najwyżej), pod nimi tablice i bloki podprogramów rozdziału |
+| góra | `PAO : n` z czołówki (pierwsze miejsce niedostępne [G 243, JL 47]), inaczej 32 768 (granica adresu 15-bitowego) |
 
-Rozdział jest osobnym obrazem kodu ładowanym na to samo miejsce przy `IDZ DO ROZDZIALU` (regeneracja [G 215]). Pole bloków jest wspólne dla rozdziałów [G 216].
+Tak jest w G 244–245 (kod od dołu, dane od końca obszaru) i tak się **nakładają rozdziały**: każdy zaczyna kod pod tym samym adresem 856 (przy `-k` bez rozdziału startowego dochodzi kilka słów wejścia RN przed nimi), a pole danych kończy się na tej samej górze. Przy wejściu (`KONIEC : n`, `IDZ DO ROZDZIALU`) gospodarza kopiuje obraz rozdziału (kod, stałe, miejsca robocze, zmienne w stanie początkowym) pod 856 i wpisuje tablice rozdziału, jak `enter_chapter` w interpreterze [G 215]. Bloków programu głównego nie rusza: te same deklaracje w kolejności dają te same adresy w każdym rozdziale, więc wartości przechodzą [G 216, 06 §6.5]. Wielkość części wspólnej (`pool_top`) to największy zestaw bloków programu głównego wśród rozdziałów, jak w interpreterze; tablice i bloki podprogramów danego rozdziału leżą tuż pod nią. Pozostałe różnice względem interpretera: adresy bezwzględne (`ADR(x)-ADR(y)` w obrębie bloku się zgadza) i odległość między blokiem programu głównego a blokiem podprogramu.
+
+**Kontrola rozmiaru jest dla każdego rozdziału osobno**: koniec jego zmiennych (856 + kod + stałe + miejsca robocze + zmienne) musi być nie wyżej niż początek jego pola danych (bloki programu głównego + własne tablice i bloki). Przekroczenie w którymkolwiek rozdziale to błąd translacji 99 „program nie zmieści się w zadanej PAO” [G 379] z podziałem dla *każdego* rozdziału: kod, stałe, miejsca robocze, zmienne, bloki (program główny + rozdział), razem z dostępnych i `wolne`/`BRAK`. Suma rozdziałów nie ma znaczenia. Listing `--sas` jest podzielony na rozdziały (nagłówek `===== rozdział n`), też przy odmowie. W `SAKOEXE2` każdy rozdział ma własny obraz (`SKIM` v2).
 
 Zmienne proste mają w skompilowanym programie stałe adresy, więc wstawki SAS dostają je bez kopiowania. To ich naturalne środowisko [13 §1.4].
 
@@ -281,7 +284,7 @@ ID')    0 / SKO ID' + 6 / 0 0 0 0
 
 Kod: `compile/gen/host.rs` (bęben, taśmy, `CHR`/`BTM`, `IDZ DO ROZDZIALU`), `gen/logic.rs` (zdania logiczne), `gen.rs` (`chapter`, rozdziały po kolei), `rt.rs` (`Host`, `run_host`, usługi), `image_io.rs` (obraz ↔ bajty), `interp/tape.rs` (`ReelSet`, wspólny z interpreterem). Interpreter bez zmian zachowania (korpus `from_books` 127/15/0/10).
 
-**Rozdziały.** Wszystkie rozdziały leżą w jednym obrazie (kod każdego po kolei, wspólne pole bloków na końcu). `Image::chapters` opisuje zakres kodu, zmiennych i dane `TABLICA`/zero ułamkowe rozdziału. Wejście (start, `IDZ DO ROZDZIALU`) odtwarza kod i zmienne rozdziału z obrazu początkowego (regeneracja [G 215]), wpisuje tablice, pole bloków zostaje [G 216]. Brak rozdziału o danym numerze to błąd `RN` (także `KONIEC : n`). Zmienna ułamkowa bez wartości ma w obrazie zero kanoniczne (bęben i taśma dostają te same słowa co z interpretera).
+**Rozdziały.** Nakładają się w pamięci (§3): `Image::chapters` ma dla każdego obraz (`base`, `image`: kod, stałe, miejsca robocze, zmienne), tablicę wierszy i makra wstawek SAS oraz dane `TABLICA`/zero ułamkowe. Wejście (start, `IDZ DO ROZDZIALU`) kopiuje obraz pod `base` (regeneracja [G 215]), wpisuje tablice; bloki programu głównego zostają [G 216]. Brak rozdziału o danym numerze to błąd `RN` (także `KONIEC : n`). Zmienna ułamkowa bez wartości ma w obrazie zero kanoniczne (bęben i taśma dostają te same słowa co z interpretera).
 
 **`Host`** (`rt.rs`): bęben (`Vec<u32>`), `ReelSet` (taśmy i magazyn szpul), konsola, bieżący rozdział, kursor bębna. `run_host` wykonuje wszystkie wykonania `PROGRAM` (pamięć od nowa, bęben i taśmy zostają), rozdziały i POST MORTEM (`RunConfig::postmortem`; zmienna bez przypisania w programie głównym jest pomijana, przybliżenie statyczne). `runner::run_image` to wspólna ścieżka `-k` i `SAKOEXE2`: bęben w pliku z blokadą, taśmy i klucze ustawia CLI jak dla interpretera. Harness porównuje też końcowy bęben i kody błędów miękkich.
 
@@ -289,7 +292,7 @@ Kod: `compile/gen/host.rs` (bęben, taśmy, `CHR`/`BTM`, `IDZ DO ROZDZIALU`), `g
 
 **Pozostałe.** Zdania warunkowe: pomijane bez `URUCHAMIANIE` (etykiety zostają). `POWTORZ` ze zmienną sterującą będącą zerowym elementem bloku. Formuła operacyjna i `PODSTAW` przez funkcję formalną (wybór celu po `E'` jak przy wywołaniu w wyrażeniu). `CHR`/`BTM` w wyrażeniach.
 
-**Wynik harnessu:** ZGODNE 189, RÓŻNE 2 (znane: `bloki_ujemny_poza`, `k4_sas_sin`), NIEOBSŁUGIWANE 0. Własne programy: `tests/compile/k5_*.sako`.
+**Wynik harnessu:** ZGODNE 190, RÓŻNE 1 (znane: `k4_sas_sin`; `bloki_ujemny_poza` zgadza się od nakładania rozdziałów), NIEOBSŁUGIWANE 0. Własne programy: `tests/compile/k5_*.sako`.
 
 ## 13. Plik wykonywalny `-z -k` (`SAKOEXE2`)
 
@@ -303,9 +306,9 @@ Kod: `compile/gen/host.rs` (bęben, taśmy, `CHR`/`BTM`, `IDZ DO ROZDZIALU`), `g
 
 ## 15. Odbiór: framework laravel
 
-`make -s test SAKO="$PWD/sako-k"` i `make build` **nie przechodzą**: kompilator odmawia, bo obraz nie mieści się w pamięci adresowalnej ZAM-41 (adres i B mają 15 bitów, 32768 słów). `build.sako`: 244 186 słów (kod 167 482, pole bloków 72 662, zmienne 2 247); `build-dev.sako`: 303 276 (kod 209 051, pole bloków 89 641). Więc `./req.sh` nie ma czego mierzyć; interpreter: 19 passed.
+`make -s test SAKO="$PWD/sako-k"` i `make build` **nie przechodzą**: kompilator odmawia, bo jedyny rozdział `laravel.sako` nie mieści się w pamięci adresowalnej ZAM-41 (adres i B mają 15 bitów, 32768 słów; kontrola jest per rozdział, §3). `build.sako`: jeden rozdział, 243 330 słów (kod 167 482, stałe 483, miejsca robocze 456, zmienne 2 247, bloki 72 662 z czego program główny 4 457); `build-dev.sako` jeszcze więcej. Więc `./req.sh` nie ma czego mierzyć; interpreter: 19 passed. Komunikat odmowy wypisuje podział dla każdego rozdziału (jedna linia na rozdział).
 
 Czego brakuje (lista):
-1. Pole bloków (72–90 tys. słów statycznych bloków podprogramów) przekracza pamięć samo, bez kodu; to ograniczenie architektury, nie kompilatora. Wymagałoby przeróbki programu (rozdziały, bęben) albo rozszerzenia maszyny (poza specyfikacją).
+1. Pole bloków (72–90 tys. słów statycznych bloków podprogramów) przekracza pamięć samo, bez kodu. Rozdziały się nakładają, więc podział programu na rozdziały (każdy z własnym kodem i blokami) to właściwy sposób; w jednym rozdziale limit zostaje.
 2. Kod: ok. 10,7 tys. gałęzi rozdzielacza funkcji formalnych (`FN…`, każde wywołanie przez funkcję formalną powtarza podstawienie argumentów dla każdego kandydata, ~200 tys. słów) oraz ok. 20,7 tys. wywołań błędów `SSL RT7` (2 słowa każde, w tym nieosiągalne niezgodności rodzajów). Zmniejszenie wymaga wspólnego podstawienia przez B (`PZA 2+2k +` względem `E'`) z kontrolą rodzaju w czasie wykonania i współdzielenia stubów błędów; nawet wtedy 1. blokuje.
-3. Diagnostyka: `sako -k --sas plik.sas` zapisuje listing także dla zbyt dużego obrazu, a komunikat odmowy podaje podział (kod/stałe/miejsca robocze/zmienne/pole).
+3. Diagnostyka: `sako -k --sas plik.sas` zapisuje listing także dla zbyt dużego obrazu, a komunikat odmowy podaje podział dla każdego rozdziału (kod/stałe/miejsca robocze/zmienne/bloki).

@@ -408,6 +408,7 @@ impl Gen<'_> {
                     limit as u32
                 },
                 formal: b.formal,
+                chapter: self.chap,
             });
             let fbit = if b.formal { 1 << 16 } else { 0 };
             let mut params = vec![Param::Imm((n | m << 8 | fbit) as u32), Param::Imm(idx)];

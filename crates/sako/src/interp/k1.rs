@@ -150,6 +150,9 @@ pub(crate) struct K1View {
     /// danych (zero kanoniczne) jako `(adres względny, słowa)`.
     pub blocks: Vec<K1Block>,
     pub pool_len: usize,
+    /// Długość pola danych tego rozdziału (bloki programu głównego do `pool_top`, nad nimi tablice
+    /// i bloki podprogramów), bez części innych rozdziałów.
+    pub chapter_len: usize,
     pub pool_top: usize,
     pub tables: Vec<(usize, Vec<u32>)>,
     pub zero_flt: Vec<(usize, usize)>,
@@ -342,7 +345,7 @@ impl Interp<'_> {
             .map(|&(a, n)| (a - shift, n))
             .collect();
         let by_name = Rc::new(ch.by_name.clone());
-        let mut views = Vec::new();
+        let mut views: Vec<K1View> = Vec::new();
         for unit in &ch.units {
             let syms = &unit.proto.syms;
             let blocks: Vec<K1Block> = (0..unit.proto.blocks.len() as u32)
@@ -480,6 +483,7 @@ impl Interp<'_> {
                 has_func_value,
                 blocks,
                 pool_len: self.mem.len() - shift,
+                chapter_len: 0,
                 pool_top: self.pool_top - shift,
                 tables: tables.clone(),
                 zero_flt: zero_flt.clone(),
@@ -517,6 +521,24 @@ impl Interp<'_> {
                     .collect(),
                 labels: unit.proto.labels.clone(),
             });
+        }
+        // Pole danych rozdziału: do wierzchołka bloków programu głównego, nad nim tablice i bloki
+        // podprogramów (`ChapterPlan::place`).
+        let mut len = self.pool_top - shift;
+        for v in &views {
+            for b in v.blocks.iter().filter(|b| !b.formal) {
+                let w = b.dims.iter().product::<usize>() * if b.int { 1 } else { 2 };
+                len = len.max(b.rel + w);
+            }
+        }
+        for (a, w) in &tables {
+            len = len.max(a + w.len());
+        }
+        for &(a, n) in &zero_flt {
+            len = len.max(a + n);
+        }
+        for v in &mut views {
+            v.chapter_len = len;
         }
         views
     }

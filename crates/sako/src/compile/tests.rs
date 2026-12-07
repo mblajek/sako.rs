@@ -174,6 +174,7 @@ fn illegal_and_memory_stops_are_errors() {
     // słowo 0 SO to `SKO 0`: pętla do limitu, więc ustawiamy mały limit.
     let _ = r;
     let mut p = Program::new();
+    p.top = 1000; // pamięć programu kończy się na 1000: skok poza nią to błąd 511
     p.ins_mod("SKO", Operand::new(Sym::Abs(0x7FFF)), false, false);
     let img = p.link().unwrap();
     let mut out = String::new();
@@ -200,10 +201,7 @@ fn layout_and_symbols() {
     let img = p.link().unwrap();
     let l = img.layout;
     assert_eq!(l.code_base, 856);
-    assert_eq!(l.const_base, 859);
-    assert_eq!(l.work_base, 860);
-    assert_eq!(l.var_base, 864);
-    assert_eq!(l.end, 866);
+    assert_eq!(l.end, 32768);
     assert_eq!(img.var_addr("Y"), Some(865));
     let at = |i: u32| img.mem[(856 + i) as usize];
     assert_eq!(at(0), (37 << 15) | 859);
@@ -587,7 +585,7 @@ fn tablica_data_is_in_image() {
     let (img, m) = run_src(" calkowite:b,s\n tablica(1,1):b\n1 2\n3 4\n*\n s=b(1,1)\n stop 1\n");
     assert_eq!(m.int_var(&img, "S"), Some(4));
     // Dane tablic wpisuje wykonanie przy wejściu do rozdziału [G 215].
-    assert_eq!(m.mem[img.layout.pool_base as usize + 2], 3);
+    assert_eq!(m.mem[img.chapters[0].tables[0].0 as usize + 2], 3);
 }
 
 /// K5: obraz zapisany do bajtów i odczytany wykonuje się tak samo (plik `SAKOEXE2`); ucięty albo
@@ -671,4 +669,70 @@ fn problem_with_many_programs_keeps_drum() {
     assert_eq!(r, Ok(Termination::Stop(Some("1".into()))));
     assert_eq!(out, "   1\n   2\n");
     assert_eq!(host.drum[0], 2);
+}
+
+/// Program z dwoma rozdziałami, w każdym `lines` zdań `i=i+1` (kod) i własny blok programu
+/// głównego `words` słów; identyczny blok `V` na początku obu przenosi wartość [G 216].
+fn two_chapters(lines: usize, words: usize, lines1: usize) -> String {
+    let body = |n: usize| " i=i+1\n".repeat(n);
+    format!(
+        "p:sako,program,zako;\nt:x.\ntranslacja\nrozdzial:0\ncalkowite:i,v,p\n blok(3):v\n \
+         blok({w}):p\n v(2)=5\n p({w})=3\n{b0} v(0)=i\n idz do rozdzialu:1\n\
+         rozdzial:1\ncalkowite:i,q,v\n blok(3):v\n blok({w}):q\n q({w})=4\n{b1} \
+         drukuj(6):v(0),v(2),i\n linia\n stop 1\nkoniec:0\n",
+        w = words - 1,
+        b0 = body(lines),
+        b1 = body(lines1)
+    )
+}
+
+/// K5, G 215, 216, 244: rozdziały nakładają się w pamięci; każdy z osobna się mieści, razem
+/// zajęłyby ponad 32 768 słów. Blok programu głównego przenosi wartości, zmienne proste nie.
+#[test]
+fn chapters_overlap_and_blocks_carry() {
+    let src = two_chapters(5000, 6000, 5000);
+    let (o1, r1) = run_source(&src, "");
+    let img = compile(&parse_program(&src).unwrap()).unwrap();
+    // Gdyby rozdziały leżały jeden za drugim: kod obu i blok (6000 słów) nie mieściłyby się.
+    let stacked: usize = img.chapters.iter().map(|c| c.image.len()).sum::<usize>() + 6000;
+    assert!(stacked > 32_768, "{stacked}");
+    let mut o2 = String::new();
+    let r2 = run(
+        &img,
+        &mut StringInput::new(""),
+        &mut o2,
+        &RunConfig::default(),
+    );
+    assert_eq!(o2, o1);
+    assert_eq!(r2.map(|_| ()), r1.map(|_| ()));
+    assert!(o2.contains("5000"), "{o2}");
+    // Oba rozdziały zaczynają się pod tym samym adresem, bloki programu głównego pod tym samym.
+    assert_eq!(img.chapters[0].base, img.chapters[1].base);
+}
+
+/// K5: rozdział za duży to błąd translacji 99 z podziałem dla każdego rozdziału.
+#[test]
+fn oversized_chapter_reports_every_chapter() {
+    let src = two_chapters(100, 100, 12_000);
+    let e = compile(&parse_program(&src).unwrap()).unwrap_err();
+    assert_eq!(e.translator_code, Some(99), "{e}");
+    assert!(e.message.contains("rozdział 0: kod "), "{e}");
+    assert!(e.message.contains("rozdział 1: kod "), "{e}");
+    assert!(e.message.contains("BRAK"), "{e}");
+    assert!(e.message.contains("wolne"), "{e}");
+}
+
+/// K5: `PAO : n` z czołówki ogranicza pamięć programu [G 243].
+#[test]
+fn header_pao_limits_memory() {
+    let src = two_chapters(100, 100, 100);
+    let ok = compile(&parse_program(&src).unwrap()).unwrap();
+    assert_eq!(ok.layout.end, 32768);
+    let small = src.replacen("translacja\n", "pao:600\ntranslacja\n", 1);
+    assert!(compile(&parse_program(&small).unwrap()).is_err());
+    let mid = src.replacen("translacja\n", "pao:4096\ntranslacja\n", 1);
+    assert_eq!(
+        compile(&parse_program(&mid).unwrap()).unwrap().layout.end,
+        4096
+    );
 }

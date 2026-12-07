@@ -10,7 +10,7 @@ use crate::sas::Macro;
 use std::collections::HashMap;
 
 const MAGIC: &[u8; 4] = b"SKIM";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const NONE: u32 = u32::MAX;
 
 struct W(Vec<u8>);
@@ -104,14 +104,7 @@ impl Image {
         w.u32(VERSION);
         w.u32(self.entry);
         let l = &self.layout;
-        for v in [
-            l.code_base,
-            l.const_base,
-            l.work_base,
-            l.var_base,
-            l.pool_base,
-            l.end,
-        ] {
+        for v in [l.code_base, l.pool_base, l.end] {
             w.u32(v);
         }
         w.u32(self.programs as u32);
@@ -121,7 +114,9 @@ impl Image {
         });
         w.u32(opt(self.header_keys));
         w.u32(opt(self.start_chapter.map(|c| c as u32)));
-        w.words(&self.mem);
+        // Pamięć bez zer na końcu (pole danych jest puste): długość wynika z układu.
+        let used = self.mem.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
+        w.words(&self.mem[..used]);
         w.u32(self.texts.len() as u32);
         for t in &self.texts {
             w.str(t);
@@ -148,8 +143,19 @@ impl Image {
         for c in &self.chapters {
             w.u32(c.number);
             w.u32(c.entry);
-            for v in [c.code.0, c.code.1, c.vars.0, c.vars.1] {
-                w.u32(v);
+            w.u32(c.base);
+            w.words(&c.image);
+            w.u32(c.lines.len() as u32);
+            for &(a, n) in &c.lines {
+                w.u32(a);
+                w.u32(n);
+            }
+            let mut macros: Vec<_> = c.macros.iter().collect();
+            macros.sort_by_key(|(a, _)| **a);
+            w.u32(macros.len() as u32);
+            for (a, m) in macros {
+                w.u32(*a);
+                w.u8(Macro::ALL.iter().position(|x| x == m).expect("makro") as u8);
             }
             w.u32(c.tables.len() as u32);
             for (a, words) in &c.tables {
@@ -175,22 +181,10 @@ impl Image {
                 w.u32(*elems);
             }
         }
-        w.u32(self.lines.len() as u32);
-        for &(a, n) in &self.lines {
-            w.u32(a);
-            w.u32(n);
-        }
         w.u32(self.vars.len() as u32);
         for (n, a) in &self.vars {
             w.str(n);
             w.u32(*a);
-        }
-        let mut macros: Vec<_> = self.macros.iter().collect();
-        macros.sort_by_key(|(a, _)| **a);
-        w.u32(macros.len() as u32);
-        for (a, m) in macros {
-            w.u32(*a);
-            w.u8(Macro::ALL.iter().position(|x| x == m).expect("makro") as u8);
         }
         match &self.data {
             Some(d) => {
@@ -215,9 +209,6 @@ impl Image {
         let entry = r.u32()?;
         let layout = Layout {
             code_base: r.u32()?,
-            const_base: r.u32()?,
-            work_base: r.u32()?,
-            var_base: r.u32()?,
             pool_base: r.u32()?,
             end: r.u32()?,
         };
@@ -229,10 +220,11 @@ impl Image {
         };
         let header_keys = r.opt()?;
         let start_chapter = r.opt()?.map(|c| c as usize);
-        let mem = r.words()?;
-        if mem.len() != layout.end as usize || mem.len() > crate::zam41::ADDR_LIMIT {
+        let mut mem = r.words()?;
+        if mem.len() > layout.end as usize || layout.end as usize > crate::zam41::ADDR_LIMIT {
             return Err("obraz: długość pamięci niezgodna z układem".into());
         }
+        mem.resize(layout.end as usize, 0);
         let mut texts = Vec::new();
         for _ in 0..r.count()? {
             texts.push(r.str()?);
@@ -267,14 +259,27 @@ impl Image {
                 formal: f & 2 != 0,
                 base: r.u32()?,
                 limit: r.u32()?,
+                chapter: 0,
             });
         }
         let mut chapters = Vec::new();
         for _ in 0..r.count()? {
             let number = r.u32()?;
             let entry = r.u32()?;
-            let code = (r.u32()?, r.u32()?);
-            let vars = (r.u32()?, r.u32()?);
+            let base = r.u32()?;
+            let image = r.words()?;
+            let mut lines = Vec::new();
+            for _ in 0..r.count()? {
+                lines.push((r.u32()?, r.u32()?));
+            }
+            let mut macros = HashMap::new();
+            for _ in 0..r.count()? {
+                let a = r.u32()?;
+                let m = *Macro::ALL
+                    .get(r.u8()? as usize)
+                    .ok_or("obraz: zły makrorozkaz")?;
+                macros.insert(a, m);
+            }
             let mut tables = Vec::new();
             for _ in 0..r.count()? {
                 tables.push((r.u32()?, r.words()?));
@@ -295,12 +300,9 @@ impl Image {
                 let name = r.str()?;
                 pm_blocks.push((name, r.u32()?, r.u8()? != 0, r.u32()?));
             }
-            // Zakresy muszą mieścić się w obrazie (wykonanie kopiuje je z `mem`).
+            // Obraz rozdziału i dane muszą mieścić się w pamięci (wykonanie kopiuje je do niej).
             let end = layout.end;
-            let ok = code.0 <= code.1
-                && code.1 <= end
-                && vars.0 <= vars.1
-                && vars.1 <= end
+            let ok = (base as usize) + image.len() <= end as usize
                 && entry < end
                 && tables
                     .iter()
@@ -314,29 +316,19 @@ impl Image {
             chapters.push(ChapterInfo {
                 number,
                 entry,
-                code,
-                vars,
+                base,
+                image,
+                lines,
+                macros,
                 tables,
                 zero_flt,
                 pm_vars,
                 pm_blocks,
             });
         }
-        let mut lines = Vec::new();
-        for _ in 0..r.count()? {
-            lines.push((r.u32()?, r.u32()?));
-        }
         let mut vars = Vec::new();
         for _ in 0..r.count()? {
             vars.push((r.str()?, r.u32()?));
-        }
-        let mut macros = HashMap::new();
-        for _ in 0..r.count()? {
-            let a = r.u32()?;
-            let m = *Macro::ALL
-                .get(r.u8()? as usize)
-                .ok_or("obraz: zły makrorozkaz")?;
-            macros.insert(a, m);
         }
         let data = match r.u8()? {
             0 => None,
@@ -362,10 +354,8 @@ impl Image {
             data,
             start_chapter,
             programs,
-            lines,
             vars,
             listing: String::new(),
-            macros,
         })
     }
 }

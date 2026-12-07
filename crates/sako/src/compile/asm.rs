@@ -128,6 +128,19 @@ pub struct StructDesc {
     /// Blok formalny: adres bazy czyta usługa ze słowa-wskaźnika, `limit` to wierzchołek bloków
     /// programu głównego (nad nim granicą jest koniec obrazu).
     pub formal: bool,
+    /// Rozdział, w którym leży zdanie (adresy względne zależą od rozdziału).
+    pub chapter: u32,
+}
+
+/// Zakresy puli stałych, miejsc roboczych i pola bloków należące do jednego rozdziału: każdy
+/// rozdział ma własne (nakładają się w pamięci, docs/kompilator.md §3).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ChapterRanges {
+    pub consts: (u32, u32),
+    pub addr_consts: (u32, u32),
+    pub work: u32,
+    pub pool_blocks: (u32, u32),
+    pub pool_init: (u32, u32),
 }
 
 /// Rozdział w programie symbolicznym (K5): zakres kodu i zmiennych, który regeneruje się przy
@@ -149,6 +162,10 @@ pub struct ChapterMeta {
     /// gdziekolwiek w programie głównym (zmienna bez przypisania nie ma wartości [G 58]).
     pub pm_vars: Vec<PmVar>,
     pub pm_blocks: Vec<PmBlock>,
+    /// Zakresy stałych, miejsc roboczych i bloków oraz długość pola danych rozdziału (bloki
+    /// programu głównego, tablice i bloki podprogramów) w słowach względnych.
+    pub ranges: ChapterRanges,
+    pub pool_len: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -172,9 +189,13 @@ pub struct PmBlock {
 pub struct ChapterInfo {
     pub number: u32,
     pub entry: u32,
-    /// Zakresy `[od, do)` odtwarzane z obrazu początkowego przy wejściu: kod i zmienne.
-    pub code: (u32, u32),
-    pub vars: (u32, u32),
+    /// Obraz rozdziału (kod, stałe, miejsca robocze, zmienne w obrazie początkowym) ładowany pod
+    /// adres `base` przy każdym wejściu: regeneracja [G 215]. Rozdziały nakładają się na siebie.
+    pub base: u32,
+    pub image: Vec<u32>,
+    /// `(adres, wiersz źródła)` rosnąco po adresie i makrorozkazy wstawek SAS (adres → makro).
+    pub lines: Vec<(u32, u32)>,
+    pub macros: std::collections::HashMap<u32, crate::sas::Macro>,
     pub tables: Vec<(u32, Vec<u32>)>,
     pub zero_flt: Vec<(u32, u32)>,
     /// POST MORTEM: zmienne (nazwa, adres, całkowita, przypisywana) i bloki (nazwa, adres, całkowity,
@@ -210,8 +231,13 @@ pub struct Program {
     /// Etykiety `STOP` (parametr usługi `STOP` to indeks + 1, 0 = bez etykiety).
     pub stop_labels: Vec<String>,
     pub errors: Vec<RtError>,
-    /// Pole bloków: długość w słowach, bloki (do listingu) i dane początkowe `(adres względny, słowa)`.
-    pub pool_len: u32,
+    /// Wierzchołek bloków programu głównego (słowa): ten sam w każdym rozdziale, więc bloki
+    /// programu głównego mają te same adresy [G 216]. Bloki (do listingu) i dane początkowe
+    /// `(adres względny, słowa)` wszystkich rozdziałów; zakresy rozdziału w [`ChapterMeta`].
+    pub pool_top: u32,
+    /// Pierwsze niedostępne słowo pamięci (`PAO : n` z czołówki), 0 = [`ADDR_LIMIT`].
+    pub top: u32,
+    floors: ChapterRanges,
     pub pool_blocks: Vec<PoolBlock>,
     pub pool_init: Vec<(u32, Vec<u32>)>,
     /// Dane początkowe zmiennych (indeks zmiennej, słowa); reszta zmiennych to zera.
@@ -224,16 +250,15 @@ pub struct Program {
     inserts: Vec<(crate::sas::Insert, Vec<(String, Operand)>)>,
 }
 
-/// Podział pamięci obrazu.
+/// Podział pamięci obrazu: kod każdego rozdziału od `code_base` w górę, bloki programu głównego
+/// od `pool_base` do `end` (pierwsze niedostępne słowo), pole danych rozdziału tuż pod nimi
+/// (docs/kompilator.md §3, [G 244]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
     pub code_base: u32,
-    pub const_base: u32,
-    pub work_base: u32,
-    pub var_base: u32,
-    /// Początek pola bloków (`Sym::Pool(0)`).
+    /// Początek bloków programu głównego (wspólny dla rozdziałów).
     pub pool_base: u32,
-    /// Pierwszy wolny adres (długość obrazu).
+    /// Pierwszy niedostępny adres (długość pamięci).
     pub end: u32,
 }
 
@@ -259,14 +284,10 @@ pub struct Image {
     pub start_chapter: Option<usize>,
     /// Liczba wykonań programu (`PROGRAM` w `PROBLEM`) [10 §1.1].
     pub programs: usize,
-    /// `(adres, wiersz źródła)` rosnąco po adresie.
-    pub lines: Vec<(u32, u32)>,
-    /// Zmienne proste: nazwa i adres.
+    /// Zmienne proste: nazwa i adres (w rozdziale, w którym leżą).
     pub vars: Vec<(String, u32)>,
     /// Listing SAS programu.
     pub listing: String,
-    /// Makrorozkazy wstawek SAS: adres znacznika → makro (usługa gospodarza).
-    pub macros: std::collections::HashMap<u32, crate::sas::Macro>,
 }
 
 impl Image {
@@ -275,13 +296,16 @@ impl Image {
         self.vars.iter().find(|(n, _)| n == name).map(|&(_, a)| a)
     }
 
-    /// Wiersz źródła rozkazu pod adresem (ostatni znacznik nie dalej niż adres).
-    pub fn line_at(&self, addr: u32) -> u32 {
-        let i = self.lines.partition_point(|&(a, _)| a <= addr);
+    /// Wiersz źródła rozkazu pod adresem w rozdziale `ch` (ostatni znacznik nie dalej niż adres).
+    pub fn line_at(&self, ch: usize, addr: u32) -> u32 {
+        let Some(c) = self.chapters.get(ch) else {
+            return 0;
+        };
+        let i = c.lines.partition_point(|&(a, _)| a <= addr);
         if i == 0 {
             0
         } else {
-            self.lines[i - 1].1
+            c.lines[i - 1].1
         }
     }
 }
@@ -295,6 +319,84 @@ fn link_error(msg: impl Into<String>) -> RunError {
         line: 0,
         message: msg.into(),
     }
+}
+
+/// Zajętość pamięci przez jeden rozdział (kontrola rozmiaru i komunikat).
+struct Fit {
+    number: u32,
+    code: u32,
+    consts: u32,
+    work: u32,
+    vars: u32,
+    /// Bloki programu głównego (wspólne) i własne pole rozdziału (tablice, bloki podprogramów).
+    main: u32,
+    own: u32,
+    /// Początek kodu rozdziału i początek jego pola danych.
+    base: u32,
+    data_base: i64,
+}
+
+impl Fit {
+    fn var_base(&self) -> u32 {
+        self.base + self.code + self.consts + self.work
+    }
+
+    /// Słowa od początku kodu do końca zmiennych.
+    fn used(&self) -> u32 {
+        self.code + self.consts + self.work + self.vars
+    }
+
+    fn fits(&self) -> bool {
+        i64::from(self.base + self.used()) <= self.data_base
+    }
+}
+
+/// Układ symboli rozdziału przy konsolidacji.
+#[derive(Default)]
+struct Ctx {
+    const_base: u32,
+    const_lo: u32,
+    n_consts: u32,
+    addr_lo: u32,
+    work_base: u32,
+    pool_top: i64,
+    main_base: i64,
+    data_base: i64,
+}
+
+impl Ctx {
+    /// Adres słowa pola bloków o adresie względnym `rel`: bloki programu głównego (`rel` poniżej
+    /// `pool_top`) pod samą górą pamięci, reszta (tablice i bloki podprogramów) pod nimi.
+    fn pool(&self, rel: i64) -> i64 {
+        if rel < self.pool_top {
+            self.main_base + rel
+        } else {
+            self.data_base + rel - self.pool_top
+        }
+    }
+}
+
+/// Błąd 21/99 [G 379]: program nie mieści się w PAO, z podziałem dla każdego rozdziału.
+fn fit_error(fits: &[Fit], top: u32) -> RunError {
+    let mut msg = format!(
+        "błąd translacji 99: rozdział nie mieści się w pamięci programu (od {CODE_BASE} do {top}; kod od dołu, bloki i zmienne od góry, rozdziały nakładają się)"
+    );
+    for f in fits {
+        let avail = i64::from(top) - i64::from(f.base);
+        let need = i64::from(f.used()) + i64::from(f.main) + i64::from(f.own);
+        let rest = if need <= avail {
+            format!("wolne {}", avail - need)
+        } else {
+            format!("BRAK {}", need - avail)
+        };
+        msg.push_str(&format!(
+            "\n  rozdział {}: kod {}, stałe {}, miejsca robocze {}, zmienne {}, bloki {} (program główny {}, rozdział {}); razem {need} z {avail}: {rest}",
+            f.number, f.code, f.consts, f.work, f.vars, f.main + f.own, f.main, f.own
+        ));
+    }
+    let mut e = link_error(msg);
+    e.translator_code = Some(99);
+    e
 }
 
 impl Program {
@@ -354,8 +456,9 @@ impl Program {
     /// Stała w puli (bez powtórzeń); zwraca symbol.
     pub fn constant(&mut self, word: u32) -> Sym {
         let word = word & WORD;
-        let i = match self.consts.iter().position(|&c| c == word) {
-            Some(i) => i,
+        let lo = self.floors.consts.0 as usize;
+        let i = match self.consts[lo..].iter().position(|&c| c == word) {
+            Some(i) => lo + i,
             None => {
                 self.consts.push(word);
                 self.consts.len() - 1
@@ -391,8 +494,9 @@ impl Program {
     }
 
     fn addr_constant_mod(&mut self, o: Operand, b: bool) -> Sym {
-        let i = match self.addr_consts.iter().position(|&c| c == (o, b)) {
-            Some(i) => i,
+        let lo = self.floors.addr_consts.0 as usize;
+        let i = match self.addr_consts[lo..].iter().position(|&c| c == (o, b)) {
+            Some(i) => lo + i,
             None => {
                 self.addr_consts.push((o, b));
                 self.addr_consts.len() - 1
@@ -404,12 +508,12 @@ impl Program {
     /// Stała dwusłowowa (liczba ułamkowa) w puli: dwa kolejne słowa, bez powtórzeń.
     pub fn constant2(&mut self, w1: u32, w2: u32) -> Sym {
         let (w1, w2) = (w1 & WORD, w2 & WORD);
-        let i = match self
-            .consts
+        let lo = self.floors.consts.0 as usize;
+        let i = match self.consts[lo..]
             .windows(2)
             .position(|w| w[0] == w1 && w[1] == w2)
         {
-            Some(i) => i,
+            Some(i) => lo + i,
             None => {
                 self.consts.push(w1);
                 self.consts.push(w2);
@@ -417,6 +521,31 @@ impl Program {
             }
         };
         Sym::Const(i as u32)
+    }
+
+    /// Początek rozdziału: stałe, miejsca robocze i bloki liczą się od zera dla każdego rozdziału
+    /// (rozdziały nakładają się w pamięci), a stałe nie są współdzielone między nimi.
+    pub fn begin_chapter(&mut self) {
+        self.floors = ChapterRanges {
+            consts: (self.consts.len() as u32, 0),
+            addr_consts: (self.addr_consts.len() as u32, 0),
+            work: 0,
+            pool_blocks: (self.pool_blocks.len() as u32, 0),
+            pool_init: (self.pool_init.len() as u32, 0),
+        };
+        self.work = 0;
+    }
+
+    /// Zakresy bieżącego rozdziału (od [`Program::begin_chapter`]).
+    pub fn chapter_ranges(&self) -> ChapterRanges {
+        let f = self.floors;
+        ChapterRanges {
+            consts: (f.consts.0, self.consts.len() as u32),
+            addr_consts: (f.addr_consts.0, self.addr_consts.len() as u32),
+            work: self.work,
+            pool_blocks: (f.pool_blocks.0, self.pool_blocks.len() as u32),
+            pool_init: (f.pool_init.0, self.pool_init.len() as u32),
+        }
     }
 
     /// Zapewnia co najmniej `n` miejsc roboczych.
@@ -455,83 +584,102 @@ impl Program {
         &self.items
     }
 
-    fn words(&self) -> u32 {
-        self.items
-            .iter()
-            .map(|i| match i {
-                Item::Ins { .. } | Item::AddrWord(_) | Item::AddrWordInd(_) | Item::Word(_) => 1,
-                Item::Sas(k) => self.inserts[*k].0.len() as u32,
-                _ => 0,
-            })
-            .sum()
-    }
-
-    /// Konsolidacja: układ [kod][stałe][miejsca robocze][zmienne] od [`CODE_BASE`], podstawienie
-    /// adresów, obszar SO (wejścia usług). Brak obszaru bloków w K1 (docs/kompilator.md §3).
+    /// Konsolidacja z nakładaniem rozdziałów [G 215, 216, 244]. Kod każdego rozdziału leży od
+    /// wspólnego adresu (za obszarem SO) w górę: `[kod][stałe][miejsca robocze][zmienne]`.
+    /// Dane leżą od góry pamięci (`top`, `PAO : n`) w dół: bloki programu głównego (te same
+    /// adresy w każdym rozdziale), pod nimi tablice i bloki podprogramów rozdziału. Rozmiar
+    /// sprawdza się dla każdego rozdziału osobno (błąd translacji 99).
     pub fn link(&self) -> Result<Image, RunError> {
-        let code = self.words();
-        let var_words: u32 = self.vars.iter().map(|v| v.1).sum();
-        let work_words = 2 * self.work;
-        let n_const = (self.consts.len() + self.addr_consts.len()) as u32;
-        let pool_base = CODE_BASE + code + n_const + work_words + var_words;
-        let layout = Layout {
-            code_base: CODE_BASE,
-            const_base: CODE_BASE + code,
-            work_base: CODE_BASE + code + n_const,
-            var_base: CODE_BASE + code + n_const + work_words,
-            pool_base,
-            end: pool_base + self.pool_len,
+        if self.chapters.is_empty() && self.entry_label.is_none() {
+            return self.as_one_chapter().link();
+        }
+        let top = match self.top {
+            0 => ADDR_LIMIT as u32,
+            n => n.min(ADDR_LIMIT as u32),
         };
-        // Adres pierwszego słowa każdej zmiennej.
-        let mut var_addr: Vec<u32> = Vec::with_capacity(self.vars.len());
-        let mut next = layout.var_base;
-        for v in &self.vars {
-            var_addr.push(next);
-            next += v.1;
+        let pool_top = i64::from(self.pool_top);
+        let main_base = i64::from(top) - pool_top;
+        let mut label_item: Vec<Option<usize>> = vec![None; self.labels.len()];
+        for (i, it) in self.items.iter().enumerate() {
+            if let Item::Label(l) = it {
+                label_item[*l as usize] = Some(i);
+            }
         }
-        if layout.end as usize > ADDR_LIMIT {
-            // Adres i B mają 15 bitów: większy obraz nie daje się zaadresować (K3).
-            let mut e = link_error(format!(
-                "nieobsługiwane przez kompilator (K5): obraz programu ({} słów: kod {code}, stałe {n_const}, miejsca robocze {work_words}, zmienne {var_words}, pole bloków {}) przekracza pamięć adresowalną ({ADDR_LIMIT} słów)",
-                layout.end, self.pool_len
-            ));
-            e.kind = ErrorKind::Unsupported;
-            return Err(e);
+        let span = |c: &ChapterMeta| {
+            let s = label_item[c.start as usize].expect("początek rozdziału");
+            let e = label_item[c.end as usize].expect("koniec rozdziału");
+            s..e + 1
+        };
+        let first = self
+            .chapters
+            .first()
+            .map_or(self.items.len(), |c| span(c).start);
+        let words_in = |r: std::ops::Range<usize>| -> u32 {
+            self.items[r]
+                .iter()
+                .map(|i| match i {
+                    Item::Ins { .. } | Item::AddrWord(_) | Item::AddrWordInd(_) | Item::Word(_) => {
+                        1
+                    }
+                    Item::Sas(k) => self.inserts[*k].0.len() as u32,
+                    _ => 0,
+                })
+                .sum()
+        };
+        let chap_base = CODE_BASE + words_in(0..first);
+        // Układ i zajętość każdego rozdziału.
+        let mut fits: Vec<Fit> = Vec::new();
+        for c in &self.chapters {
+            let r = &c.ranges;
+            let code = words_in(span(c));
+            let consts = (r.consts.1 - r.consts.0) + (r.addr_consts.1 - r.addr_consts.0);
+            let work = 2 * r.work;
+            let vars: u32 = self.vars[c.vars.0 as usize..c.vars.1 as usize]
+                .iter()
+                .map(|v| v.1)
+                .sum();
+            let chapter_data = i64::from(c.pool_len) - pool_top;
+            fits.push(Fit {
+                number: c.number,
+                code,
+                consts,
+                work,
+                vars,
+                main: self.pool_top,
+                own: chapter_data.max(0) as u32,
+                base: chap_base,
+                data_base: main_base - chapter_data.max(0),
+            });
         }
-        // Adresy etykiet.
+        if fits.iter().any(|f| !f.fits()) {
+            return Err(fit_error(&fits, top));
+        }
+        // Adresy etykiet i zmiennych.
         let mut label_addr: Vec<Option<u32>> = vec![None; self.labels.len()];
-        let mut at = CODE_BASE;
-        for it in &self.items {
-            match it {
-                Item::Label(l) => label_addr[*l as usize] = Some(at),
-                Item::Line(_) => {}
-                Item::Sas(k) => at += self.inserts[*k].0.len() as u32,
-                _ => at += 1,
+        let mut var_addr: Vec<u32> = vec![0; self.vars.len()];
+        let mut place_labels = |r: std::ops::Range<usize>, base: u32| {
+            let mut at = base;
+            for it in &self.items[r] {
+                match it {
+                    Item::Label(l) => label_addr[*l as usize] = Some(at),
+                    Item::Line(_) => {}
+                    Item::Sas(k) => at += self.inserts[*k].0.len() as u32,
+                    _ => at += 1,
+                }
+            }
+        };
+        place_labels(0..first, CODE_BASE);
+        for c in &self.chapters {
+            place_labels(span(c), chap_base);
+        }
+        for (c, f) in self.chapters.iter().zip(&fits) {
+            let mut next = f.var_base();
+            for i in c.vars.0..c.vars.1 {
+                var_addr[i as usize] = next;
+                next += self.vars[i as usize].1;
             }
         }
-        let resolve = |o: Operand| -> Result<u32, RunError> {
-            let base = match o.sym {
-                Sym::Abs(a) => i64::from(a),
-                Sym::Label(l) => i64::from(label_addr[l as usize].ok_or_else(|| {
-                    link_error(format!(
-                        "etykieta {} nie ma miejsca",
-                        self.labels[l as usize].0
-                    ))
-                })?),
-                Sym::Var(i) => i64::from(var_addr[i as usize]),
-                Sym::Const(i) => i64::from(layout.const_base + i),
-                Sym::AddrConst(i) => i64::from(layout.const_base + self.consts.len() as u32 + i),
-                Sym::Work(i) => i64::from(layout.work_base + 2 * i),
-                Sym::Rt(s) => i64::from(s.entry()),
-                Sym::Pool(r) => i64::from(layout.pool_base + r),
-            };
-            let v = base + i64::from(o.offset);
-            if !(0..ADDR_LIMIT as i64).contains(&v) {
-                return Err(link_error(format!("adres {v} poza pamięcią adresowalną")));
-            }
-            Ok(v as u32)
-        };
-        let mut mem = vec![0u32; layout.end as usize];
+        let mut mem = vec![0u32; top as usize];
         // Obszar SO jak w interpreterze (`init_so_area`). Wektory 4 i 5 (błąd zmiennoprzecinkowy,
         // dzielenie przez zero) przechwytuje gospodarz (`rt`: LR = 4 albo 5 daje błąd `ZN`/`ZP`/`ZZ`
         // jak w interpreterze); słowa `STO 504/505` zostają na wypadek wejścia bez gospodarza.
@@ -545,10 +693,229 @@ impl Program {
         for s in Service::ALL {
             mem[s.entry() as usize + 1] = w("STO", 508);
         }
+        // Wejście bez rozdziału startowego (błąd RN): kod przed rozdziałami.
+        let none = Ctx::default();
+        let (pre, _, _) = self.build(0..first, CODE_BASE, &none, &label_addr, &var_addr)?;
+        mem[CODE_BASE as usize..CODE_BASE as usize + pre.len()].copy_from_slice(&pre);
+        let label = |l: LabelId| label_addr[l as usize].unwrap_or(0);
+        let mut chapters: Vec<ChapterInfo> = Vec::new();
+        for (c, f) in self.chapters.iter().zip(&fits) {
+            let r = &c.ranges;
+            let ctx = Ctx {
+                const_base: f.base + f.code,
+                const_lo: r.consts.0,
+                n_consts: r.consts.1 - r.consts.0,
+                addr_lo: r.addr_consts.0,
+                work_base: f.base + f.code + f.consts,
+                pool_top,
+                main_base,
+                data_base: f.data_base,
+            };
+            let (mut image, lines, macros) =
+                self.build(span(c), f.base, &ctx, &label_addr, &var_addr)?;
+            let resolve = |o: Operand| self.resolve(&ctx, &label_addr, &var_addr, o);
+            image.resize(f.used() as usize, 0);
+            let cb = f.code as usize;
+            for (i, k) in self.consts[r.consts.0 as usize..r.consts.1 as usize]
+                .iter()
+                .enumerate()
+            {
+                image[cb + i] = *k;
+            }
+            let ab = cb + ctx.n_consts as usize;
+            for (i, o) in self.addr_consts[r.addr_consts.0 as usize..r.addr_consts.1 as usize]
+                .iter()
+                .enumerate()
+            {
+                image[ab + i] = resolve(o.0)? | if o.1 { BIT_B } else { 0 };
+            }
+            for (v, words) in &self.var_inits {
+                if (c.vars.0..c.vars.1).contains(v) {
+                    let at = (var_addr[*v as usize] - f.base) as usize;
+                    image[at..at + words.len()].copy_from_slice(words);
+                }
+            }
+            // Dane `TABLICA` i zero ułamkowe wpisuje wykonanie przy wejściu do rozdziału [G 215].
+            let abs = |r: u32| ctx.pool(i64::from(r)) as u32;
+            chapters.push(ChapterInfo {
+                number: c.number,
+                entry: label(c.entry),
+                base: f.base,
+                image,
+                lines,
+                macros,
+                tables: c.tables.iter().map(|(r, w)| (abs(*r), w.clone())).collect(),
+                zero_flt: c.zero_flt.iter().map(|&(r, n)| (abs(r), n)).collect(),
+                pm_vars: c
+                    .pm_vars
+                    .iter()
+                    .filter_map(|v| match v.sym {
+                        Sym::Var(i) => {
+                            Some((v.name.clone(), var_addr[i as usize], v.int, v.assigned))
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                pm_blocks: c
+                    .pm_blocks
+                    .iter()
+                    .map(|b| (b.name.clone(), abs(b.rel), b.int, b.elems))
+                    .collect(),
+            });
+        }
+        let start_chapter =
+            (self.entry_label.is_none() && !self.chapters.is_empty()).then_some(self.start_chapter);
+        if let Some(c) = start_chapter.and_then(|c| chapters.get(c)) {
+            let at = c.base as usize;
+            mem[at..at + c.image.len()].copy_from_slice(&c.image);
+        }
+        let entry = match self.entry_label {
+            Some(l) => label(l),
+            None => chapters
+                .get(self.start_chapter)
+                .map_or(CODE_BASE, |c| c.entry),
+        };
+        let layout = Layout {
+            code_base: CODE_BASE,
+            pool_base: main_base as u32,
+            end: top,
+        };
+        let structs = self
+            .structs
+            .iter()
+            .map(|d| {
+                let f = &fits[(d.chapter as usize).min(fits.len().saturating_sub(1))];
+                let main = d.formal || i64::from(d.base) < pool_top;
+                let ctx = Ctx {
+                    pool_top,
+                    main_base,
+                    data_base: f.data_base,
+                    ..Ctx::default()
+                };
+                StructDesc {
+                    base: if d.formal {
+                        0
+                    } else {
+                        ctx.pool(i64::from(d.base)) as u32
+                    },
+                    // Wierzchołek bloków programu głównego albo początek tych bloków (nad polem
+                    // rozdziału) [G 82].
+                    limit: if main { top } else { main_base as u32 },
+                    ..d.clone()
+                }
+            })
+            .collect();
+        Ok(Image {
+            chapters,
+            data: None,
+            start_chapter,
+            programs: self.programs.max(1),
+            structs,
+            mem,
+            entry,
+            layout,
+            texts: self.texts.clone(),
+            stop_labels: self.stop_labels.clone(),
+            errors: self.errors.clone(),
+            mode: self.mode,
+            header_keys: self.header_keys,
+            vars: self
+                .vars
+                .iter()
+                .zip(&var_addr)
+                .map(|((n, _), &a)| (n.clone(), a))
+                .collect(),
+            listing: self.listing(),
+        })
+    }
+
+    /// Program zbudowany ręcznie (bez rozdziałów, testy) jako jeden rozdział.
+    fn as_one_chapter(&self) -> Program {
+        let mut p = self.clone();
+        let start = p.new_label("CH0", true);
+        let end = p.new_label("CH0E", false);
+        p.items.insert(0, Item::Label(start));
+        p.items.push(Item::Label(end));
+        p.chapters.push(ChapterMeta {
+            number: 0,
+            start,
+            end,
+            entry: start,
+            vars: (0, p.vars.len() as u32),
+            tables: Vec::new(),
+            zero_flt: Vec::new(),
+            pm_vars: Vec::new(),
+            pm_blocks: Vec::new(),
+            ranges: ChapterRanges {
+                consts: (0, p.consts.len() as u32),
+                addr_consts: (0, p.addr_consts.len() as u32),
+                work: p.work,
+                pool_blocks: (0, p.pool_blocks.len() as u32),
+                pool_init: (0, p.pool_init.len() as u32),
+            },
+            pool_len: p.pool_top,
+        });
+        p
+    }
+
+    /// Adres symbolu w układzie rozdziału.
+    fn resolve(
+        &self,
+        ctx: &Ctx,
+        label_addr: &[Option<u32>],
+        var_addr: &[u32],
+        o: Operand,
+    ) -> Result<u32, RunError> {
+        let base = match o.sym {
+            Sym::Abs(a) => i64::from(a),
+            Sym::Label(l) => i64::from(label_addr[l as usize].ok_or_else(|| {
+                link_error(format!(
+                    "etykieta {} nie ma miejsca",
+                    self.labels[l as usize].0
+                ))
+            })?),
+            Sym::Var(i) => i64::from(var_addr[i as usize]),
+            Sym::Const(i) => i64::from(ctx.const_base + i - ctx.const_lo),
+            Sym::AddrConst(i) => i64::from(ctx.const_base + ctx.n_consts + i - ctx.addr_lo),
+            Sym::Work(i) => i64::from(ctx.work_base + 2 * i),
+            Sym::Rt(s) => i64::from(s.entry()),
+            // Pole bloków: przesunięcie to adres względny (`Pool(0) + rel`), mapowany jako całość.
+            Sym::Pool(r) => ctx.pool(i64::from(r) + i64::from(o.offset)),
+        };
+        let v = if matches!(o.sym, Sym::Pool(_)) {
+            base
+        } else {
+            base + i64::from(o.offset)
+        };
+        if !(0..ADDR_LIMIT as i64).contains(&v) {
+            return Err(link_error(format!("adres {v} poza pamięcią adresowalną")));
+        }
+        Ok(v as u32)
+    }
+
+    /// Słowa kodu pozycji `range` od adresu `base`, tablica wierszy i makra wstawek SAS.
+    #[allow(clippy::type_complexity)]
+    fn build(
+        &self,
+        range: std::ops::Range<usize>,
+        base: u32,
+        ctx: &Ctx,
+        label_addr: &[Option<u32>],
+        var_addr: &[u32],
+    ) -> Result<
+        (
+            Vec<u32>,
+            Vec<(u32, u32)>,
+            std::collections::HashMap<u32, crate::sas::Macro>,
+        ),
+        RunError,
+    > {
+        let resolve = |o: Operand| self.resolve(ctx, label_addr, var_addr, o);
+        let mut buf: Vec<u32> = Vec::new();
         let mut lines: Vec<(u32, u32)> = Vec::new();
         let mut macros = std::collections::HashMap::new();
-        let mut at = CODE_BASE;
-        for it in &self.items {
+        for it in &self.items[range] {
+            let at = base + buf.len() as u32;
             match it {
                 Item::Label(_) => {}
                 Item::Line(n) => {
@@ -564,22 +931,13 @@ impl Program {
                         Kind::Ext => v & 0xFF,
                         _ => v,
                     };
-                    mem[at as usize] =
-                        o.word | part | if *b { BIT_B } else { 0 } | if *p { BIT_IND } else { 0 };
-                    at += 1;
+                    buf.push(
+                        o.word | part | if *b { BIT_B } else { 0 } | if *p { BIT_IND } else { 0 },
+                    );
                 }
-                Item::AddrWord(o) => {
-                    mem[at as usize] = resolve(*o)?;
-                    at += 1;
-                }
-                Item::AddrWordInd(o) => {
-                    mem[at as usize] = resolve(*o)? | BIT_IND;
-                    at += 1;
-                }
-                Item::Word(v) => {
-                    mem[at as usize] = v & WORD;
-                    at += 1;
-                }
+                Item::AddrWord(o) => buf.push(resolve(*o)?),
+                Item::AddrWordInd(o) => buf.push(resolve(*o)? | BIT_IND),
+                Item::Word(v) => buf.push(v & WORD),
                 Item::Sas(k) => {
                     let (ins, names) = &self.inserts[*k];
                     let err: std::cell::RefCell<Option<RunError>> = Default::default();
@@ -601,100 +959,14 @@ impl Program {
                     for (a, m) in ins.macro_sites(at) {
                         macros.insert(a, m);
                     }
-                    mem[at as usize..at as usize + words.len()].copy_from_slice(&words);
-                    at += words.len() as u32;
+                    buf.extend_from_slice(&words);
                 }
             }
         }
-        for (i, c) in self.consts.iter().enumerate() {
-            mem[layout.const_base as usize + i] = *c;
-        }
-        for (i, o) in self.addr_consts.iter().enumerate() {
-            mem[layout.const_base as usize + self.consts.len() + i] =
-                resolve(o.0)? | if o.1 { BIT_B } else { 0 };
-        }
-        for (v, words) in &self.var_inits {
-            let at = var_addr[*v as usize] as usize;
-            mem[at..at + words.len()].copy_from_slice(words);
-        }
-        // Dane `TABLICA` i zero ułamkowe wpisuje wykonanie przy wejściu do rozdziału [G 215].
-        let var_start = |i: u32| {
-            var_addr
-                .get(i as usize)
-                .copied()
-                .unwrap_or(layout.pool_base)
-        };
-        let label = |l: LabelId| label_addr[l as usize].unwrap_or(0);
-        let abs = |r: u32| layout.pool_base + r;
-        let chapters: Vec<ChapterInfo> = self
-            .chapters
-            .iter()
-            .map(|c| ChapterInfo {
-                number: c.number,
-                entry: label(c.entry),
-                code: (label(c.start), label(c.end)),
-                vars: (var_start(c.vars.0), var_start(c.vars.1)),
-                tables: c.tables.iter().map(|(r, w)| (abs(*r), w.clone())).collect(),
-                zero_flt: c.zero_flt.iter().map(|&(r, n)| (abs(r), n)).collect(),
-                pm_vars: c
-                    .pm_vars
-                    .iter()
-                    .filter_map(|v| match v.sym {
-                        Sym::Var(i) => {
-                            Some((v.name.clone(), var_addr[i as usize], v.int, v.assigned))
-                        }
-                        _ => None,
-                    })
-                    .collect(),
-                pm_blocks: c
-                    .pm_blocks
-                    .iter()
-                    .map(|b| (b.name.clone(), abs(b.rel), b.int, b.elems))
-                    .collect(),
-            })
-            .collect();
-        let entry = match self.entry_label {
-            Some(l) => label(l),
-            None => chapters
-                .get(self.start_chapter)
-                .map_or(CODE_BASE, |c| c.entry),
-        };
-        Ok(Image {
-            chapters,
-            data: None,
-            start_chapter: (self.entry_label.is_none() && !self.chapters.is_empty())
-                .then_some(self.start_chapter),
-            programs: self.programs.max(1),
-            structs: self
-                .structs
-                .iter()
-                .map(|d| StructDesc {
-                    base: layout.pool_base + d.base,
-                    limit: layout.pool_base + d.limit,
-                    ..d.clone()
-                })
-                .collect(),
-            mem,
-            entry,
-            layout,
-            texts: self.texts.clone(),
-            stop_labels: self.stop_labels.clone(),
-            errors: self.errors.clone(),
-            mode: self.mode,
-            header_keys: self.header_keys,
-            lines,
-            vars: self
-                .vars
-                .iter()
-                .zip(&var_addr)
-                .map(|((n, _), &a)| (n.clone(), a))
-                .collect(),
-            listing: self.listing(),
-            macros,
-        })
+        Ok((buf, lines, macros))
     }
 
-    fn sym_name(&self, o: Operand) -> String {
+    fn sym_name(&self, o: Operand, pb: (u32, u32)) -> String {
         let base = match o.sym {
             Sym::Abs(a) => a.to_string(),
             Sym::Label(l) => self.labels[l as usize].0.clone(),
@@ -704,15 +976,14 @@ impl Program {
             Sym::Work(0) => "W".to_string(),
             Sym::Work(i) => return plus_text("W", 2 * i64::from(i) + i64::from(o.offset)),
             Sym::Rt(s) => s.name().to_string(),
-            Sym::Pool(r) => return self.pool_name(i64::from(r) + i64::from(o.offset)),
+            Sym::Pool(r) => return self.pool_name(i64::from(r) + i64::from(o.offset), pb),
         };
         plus_text(&base, i64::from(o.offset))
     }
 
     /// Adres w polu bloków jako `NAZWA + k` (blok, w którym leży) albo `POLE + k`.
-    fn pool_name(&self, rel: i64) -> String {
-        match self
-            .pool_blocks
+    fn pool_name(&self, rel: i64, pb: (u32, u32)) -> String {
+        match self.pool_blocks[pb.0 as usize..pb.1 as usize]
             .iter()
             .find(|b| (i64::from(b.rel)..i64::from(b.rel + b.words)).contains(&rel))
         {
@@ -756,6 +1027,49 @@ impl Program {
                 svc.describe()
             ));
         }
+        let mut label_item: Vec<usize> = vec![0; self.labels.len()];
+        for (i, it) in self.items.iter().enumerate() {
+            if let Item::Label(l) = it {
+                label_item[*l as usize] = i;
+            }
+        }
+        let first = self
+            .chapters
+            .first()
+            .map_or(self.items.len(), |c| label_item[c.start as usize]);
+        if first > 0 {
+            self.listing_section(
+                &mut s,
+                &used,
+                0..first,
+                &ChapterRanges::default(),
+                (0, 0),
+                0,
+            );
+        }
+        for c in &self.chapters {
+            s.push_str(&format!(
+                "/* ===== rozdział {}: nakłada się na inne od adresu {CODE_BASE}; bloki programu głównego {} słów, pole rozdziału {} ===== */\n",
+                c.number,
+                self.pool_top,
+                i64::from(c.pool_len) - i64::from(self.pool_top)
+            ));
+            let r = label_item[c.start as usize]..label_item[c.end as usize] + 1;
+            self.listing_section(&mut s, &used, r, &c.ranges, c.vars, c.pool_len);
+        }
+        s
+    }
+
+    /// Kod, stałe, miejsca robocze, zmienne i pole bloków jednego rozdziału.
+    fn listing_section(
+        &self,
+        s: &mut String,
+        used: &[bool],
+        items: std::ops::Range<usize>,
+        r: &ChapterRanges,
+        vars: (u32, u32),
+        pool_len: u32,
+    ) {
         let mut pending: Vec<String> = Vec::new();
         let mut line_note: Option<u32> = None;
         let emit =
@@ -783,7 +1097,7 @@ impl Program {
                 s.push_str(row.trim_end());
                 s.push('\n');
             };
-        for it in &self.items {
+        for it in &self.items[items] {
             match it {
                 Item::Label(l) => {
                     let (name, pinned) = &self.labels[*l as usize];
@@ -797,7 +1111,7 @@ impl Program {
                     let o = opcodes::by_name(op).expect("rozkaz");
                     if o.kind == Kind::Ext || *arg != Operand::new(Sym::Abs(0)) {
                         t.push(' ');
-                        t.push_str(&self.sym_name(*arg));
+                        t.push_str(&self.sym_name(*arg, r.pool_blocks));
                     }
                     if *b {
                         t.push_str(" +");
@@ -805,28 +1119,23 @@ impl Program {
                     if *p {
                         t.push_str(" *");
                     }
-                    emit(
-                        &mut s,
-                        &mut pending,
-                        t,
-                        line_note.take().map(|n| n.to_string()),
-                    );
+                    emit(s, &mut pending, t, line_note.take().map(|n| n.to_string()));
                 }
                 Item::AddrWord(o) => {
-                    let t = format!("SKO {}", self.sym_name(*o));
-                    emit(&mut s, &mut pending, t, None);
+                    let t = format!("SKO {}", self.sym_name(*o, r.pool_blocks));
+                    emit(s, &mut pending, t, None);
                 }
                 Item::AddrWordInd(o) => {
-                    let t = format!("SKO {} *", self.sym_name(*o));
-                    emit(&mut s, &mut pending, t, None);
+                    let t = format!("SKO {} *", self.sym_name(*o, r.pool_blocks));
+                    emit(s, &mut pending, t, None);
                 }
                 Item::Word(v) => {
-                    emit(&mut s, &mut pending, word_text(*v), None);
+                    emit(s, &mut pending, word_text(*v), None);
                 }
                 Item::Sas(k) => {
                     let n = self.inserts[*k].0.len();
                     emit(
-                        &mut s,
+                        s,
                         &mut pending,
                         format!("REZE {n}"),
                         Some("wstawka SAS (kod w obrazie)".into()),
@@ -846,43 +1155,50 @@ impl Program {
         for l in pending.drain(..) {
             s.push_str(&format!("{l})\n"));
         }
-        if !self.consts.is_empty() || !self.addr_consts.is_empty() {
+        if r.consts.0 < r.consts.1 || r.addr_consts.0 < r.addr_consts.1 {
             s.push_str("/* stałe */\n");
-            for (i, c) in self.consts.iter().enumerate() {
-                tail(&mut s, format!("K{}", i + 1), word_text(*c));
+            for i in r.consts.0..r.consts.1 {
+                tail(s, format!("K{}", i + 1), word_text(self.consts[i as usize]));
             }
-            for (i, o) in self.addr_consts.iter().enumerate() {
+            for i in r.addr_consts.0..r.addr_consts.1 {
+                let o = &self.addr_consts[i as usize];
+                let i = i as usize;
                 tail(
-                    &mut s,
+                    s,
                     format!("K{}", self.consts.len() + i + 1),
-                    format!("SKO {}{}", self.sym_name(o.0), if o.1 { " +" } else { "" }),
+                    format!(
+                        "SKO {}{}",
+                        self.sym_name(o.0, r.pool_blocks),
+                        if o.1 { " +" } else { "" }
+                    ),
                 );
             }
         }
-        if self.work > 0 {
+        if r.work > 0 {
             s.push_str("/* miejsca robocze */\n");
-            tail(&mut s, "W".into(), format!("REZE {}", 2 * self.work));
+            tail(s, "W".into(), format!("REZE {}", 2 * r.work));
         }
-        if !self.vars.is_empty() {
+        if vars.0 < vars.1 {
             s.push_str("/* zmienne proste */\n");
-            for (i, (n, words)) in self.vars.iter().enumerate() {
+            for i in vars.0 as usize..vars.1 as usize {
+                let (n, words) = &self.vars[i];
                 let init = self
                     .var_inits
                     .iter()
                     .find(|(v, _)| *v as usize == i)
                     .map(|(_, w)| w.as_slice());
                 let word = |k: u32| init.and_then(|w| w.get(k as usize)).map_or(0, |&x| x);
-                tail(&mut s, n.clone(), word_text(word(0)));
+                tail(s, n.clone(), word_text(word(0)));
                 for k in 1..*words {
-                    tail(&mut s, String::new(), word_text(word(k)));
+                    tail(s, String::new(), word_text(word(k)));
                 }
             }
         }
-        if self.pool_len > 0 {
+        if pool_len > 0 {
             s.push_str("/* pole bloków (dane: TABLICA, zero ułamkowe; reszta zera) */\n");
-            for b in &self.pool_blocks {
+            for b in &self.pool_blocks[r.pool_blocks.0 as usize..r.pool_blocks.1 as usize] {
                 let mut data: Vec<String> = Vec::new();
-                for (rel, w) in &self.pool_init {
+                for (rel, w) in &self.pool_init[r.pool_init.0 as usize..r.pool_init.1 as usize] {
                     if (b.rel..b.rel + b.words).contains(rel) {
                         data = w.iter().take(8).map(|&x| word_text(x)).collect();
                         if w.len() > 8 {
@@ -895,10 +1211,9 @@ impl Program {
                 } else {
                     format!(" /* dane: {} */", data.join(" "))
                 };
-                tail(&mut s, b.name.clone(), format!("REZE {}{note}", b.words));
+                tail(s, b.name.clone(), format!("REZE {}{note}", b.words));
             }
         }
-        s
     }
 }
 

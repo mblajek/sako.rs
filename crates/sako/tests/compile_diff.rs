@@ -27,16 +27,10 @@ const KNOWN_DIFF: &[(&str, &str)] = &[
         "przykład G 356: wypisuje adres `E'` funkcji SIN; kompilat daje prawdziwy adres zastępczego \
          słowa w obrazie, interpreter adres z własnej tablicy zastępczych (K4: E'/E\" z prawdziwymi adresami)",
     ),
-    // PO 1.2 (nadmiar całkowity) rozstrzygnięty: interpreter obcina moduł jak maszyna.
-    (
-        "tests/compile/bloki_ujemny_poza.sako#1",
-        "indeks ujemny poza pole bloków: kompilat czyta słowo pod polem (zmienne proste obrazu), \
-         interpreter słowo obszaru SO; kod nie sprawdza zakresów jak maszyna [G 70, K3]",
-    ),
 ];
 
 /// Najmniejsza liczba ZGODNYCH (osiągnięty wynik; zmniejszenie oznacza regresję kompilatora).
-const MIN_AGREE: usize = 187;
+const MIN_AGREE: usize = 190;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Class {

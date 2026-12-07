@@ -423,10 +423,10 @@ fn fresh_machine(img: &Image, cfg: &RunConfig) -> Machine {
 /// dane `TABLICA` i zero ułamkowe są wpisywane, pole bloków poza tym zostaje [G 216].
 fn enter_chapter(img: &Image, m: &mut Machine, host: &mut Host, ci: usize) {
     let c = &img.chapters[ci];
-    for (a, b) in [c.code, c.vars] {
-        let (a, b) = (a as usize, b as usize);
-        m.mem[a..b].copy_from_slice(&img.mem[a..b]);
-    }
+    // Kod i zmienne rozdziału wracają na swoje miejsce (rozdziały nakładają się); bloki programu
+    // głównego zostają nietknięte [G 216].
+    let a = c.base as usize;
+    m.mem[a..a + c.image.len()].copy_from_slice(&c.image);
     for (addr, words) in &c.tables {
         let a = *addr as usize;
         m.mem[a..a + words.len()].copy_from_slice(words);
@@ -546,7 +546,7 @@ fn exec(
                 code: None,
                 translator_code: None,
                 cause: None,
-                line: img.line_at(pc),
+                line: img.line_at(host.chapter, pc),
                 message: format!("przekroczono limit {} kroków", cfg.max_steps),
             });
         }
@@ -558,7 +558,7 @@ fn exec(
                         code: None,
                         translator_code: None,
                         cause: None,
-                        line: img.line_at(pc),
+                        line: img.line_at(host.chapter, pc),
                         message,
                     });
                 }
@@ -573,13 +573,13 @@ fn exec(
                 } else {
                     FltError::Underflow
                 });
-                return Err(flt_error(e, img.line_at(last_pc)));
+                return Err(flt_error(e, img.line_at(host.chapter, last_pc)));
             }
             if let Some(svc) = Service::from_trap(pc) {
                 // ULR zapisane przez SSL: bity 9–23 = adres rozkazu SSL.
                 let ssl = m.mem[svc.entry() as usize] & 0x7FFF;
                 let first = ssl + 1;
-                let at_line = img.line_at(ssl);
+                let at_line = img.line_at(host.chapter, ssl);
                 let n = match svc.params() {
                     Some(n) => n as u32,
                     None => {
@@ -610,14 +610,15 @@ fn exec(
             // Znacznik makrorozkazu wstawki SAS wykonuje gospodarza [13 §2.10, §4].
             Err(Stop::Illegal { addr, word })
                 if img
-                    .macros
-                    .get(&addr)
+                    .chapters
+                    .get(host.chapter)
+                    .and_then(|c| c.macros.get(&addr))
                     .is_some_and(|mac| mac.marker() == word) =>
             {
-                let mac = img.macros[&addr];
-                exec_macro(img, m, mac, addr, img.line_at(addr))?;
+                let mac = img.chapters[host.chapter].macros[&addr];
+                exec_macro(img, m, mac, addr, img.line_at(host.chapter, addr))?;
             }
-            Err(st) => return Err(stop_error(st, img.line_at(pc))),
+            Err(st) => return Err(stop_error(st, img.line_at(host.chapter, pc))),
         }
     }
 }

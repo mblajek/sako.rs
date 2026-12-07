@@ -281,3 +281,30 @@ fn compiled_bundle_reports_translation_errors() {
     );
     assert!(!ok && !out.exists());
 }
+
+/// `-z -k` z rozdziałami, które razem nie zmieściłyby się w pamięci (każdy osobno tak): obrazy
+/// rozdziałów osobno w ładunku, blok programu głównego przenosi wartość [G 216, 244].
+#[test]
+fn compiled_bundle_overlays_chapters() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/bundle-test-k3");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lines = " I=I+1\n".repeat(5000);
+    let code = format!(
+        "CALKOWITE : I, V\nBLOK (3) : V\nBLOK (5999) : P\nV(2) = 5\n{lines}V(0) = I\n\
+         IDZ DO ROZDZIALU : 1\nROZDZIAL : 1\nCALKOWITE : I, V\nBLOK (3) : V\nBLOK (5999) : Q\n\
+         {lines}DRUKUJ (6) : V(0), V(2), I\nLINIA\nSTOP 1\nKONIEC\n"
+    );
+    let src = dir.join("ch.sako");
+    std::fs::write(&src, &code).unwrap();
+    let out = dir.join("ch");
+    let (msg, ok) = run(
+        Command::new(SAKO).arg("-z").arg(&out).arg("-k").arg(&src),
+        "",
+    );
+    assert!(ok, "{msg}");
+    std::fs::remove_file(&src).unwrap();
+    let (got, ok) = run(&mut Command::new(&out), "");
+    assert!(ok, "{got}");
+    assert_eq!(got.trim(), "5000      5   5000");
+}
