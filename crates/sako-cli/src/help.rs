@@ -22,7 +22,7 @@ pub const SECTIONS: &[Section] = &[
   błędów. Kod wyjścia: 0 = program zakończony, 1 = błąd programu (składnia, translacja,
   wykonanie, limit), 2 = błąd wywołania lub pliku, 3 = program używa czegoś, czego
   kompilator lub interpreter nie obsługuje.
-  Opcje: --pomoc [TEMAT] (ta pomoc), --help (po angielsku), --wersja (numer wersji).
+  Opcje: --pomoc [TEMAT] (ta pomoc), --help (help in English), --wersja (numer wersji).
 
   Przykład:
     sako obliczenia.sako",
@@ -324,7 +324,7 @@ pub fn polish(topic: Option<&str>) -> (String, bool) {
 
 /// Krótka informacja bez argumentów i przy błędzie wywołania.
 pub const SHORT: &str =
-    "użycie: sako [opcje] program.sako\nPomoc: sako --pomoc (po angielsku: sako --help)";
+    "użycie: sako [opcje] program.sako\nPomoc: sako --pomoc\nHelp in English: sako --help";
 
 #[cfg(test)]
 mod tests {
