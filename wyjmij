@@ -1,0 +1,16 @@
+#!/bin/sh
+# Wyjmuje program `sako` z kontenera na dysk: ./wyjmij [ŚCIEŻKA]   (domyślnie ./sako)
+# Buduje statyczny plik (musl), więc działa na każdym Linuksie x86_64, niezależnie od wersji glibc.
+# Nie wymaga działającej usługi: używa `docker compose run` na tych samych wolumenach (cache cargo).
+set -e
+cd "$(dirname "$0")"
+cel="${1:-sako}"
+tmp=".wyjmij.$$"
+docker compose build -q sako
+docker compose run --rm -T -e WLASCICIEL="$(id -u):$(id -g)" -e TMP="$tmp" sako sh -c '
+  cargo build -q --release --target x86_64-unknown-linux-musl -p sako-cli &&
+  cp target/x86_64-unknown-linux-musl/release/sako "/work/$TMP" &&
+  chown "$WLASCICIEL" "/work/$TMP"'
+if [ -d "$cel" ]; then cel="$cel/sako"; fi
+mv -f "$tmp" "$cel"
+echo "sako -> $cel"

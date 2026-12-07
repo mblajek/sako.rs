@@ -1,8 +1,9 @@
-# Środowisko sako.rs: Rust, formatowanie, lint, cel WebAssembly, serwer stron (python3).
+# Środowisko sako.rs: Rust, formatowanie, lint, cele WebAssembly i musl (statyczny `sako` dla hosta, ./wyjmij),
+# serwer stron (python3).
 FROM rust:1-trixie
 
 RUN rustup component add rustfmt clippy \
- && rustup target add wasm32-unknown-unknown \
+ && rustup target add wasm32-unknown-unknown x86_64-unknown-linux-musl \
  && apt-get update && apt-get install -y --no-install-recommends bash python3 \
  && rm -rf /var/lib/apt/lists/*
 

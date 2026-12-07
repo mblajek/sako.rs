@@ -37,6 +37,12 @@ docker compose exec sako przebuduj    # po zmianie kodu: ponownie sako i WASM
 docker compose down                   # zatrzymanie (wolumeny z cache zostają)
 ```
 
+Program `sako` na dysk hosta (statyczny, musl, działa na każdym Linuksie x86_64; usługa nie musi działać):
+
+```bash
+./wyjmij ../sako                      # albo ./wyjmij (do ./sako), albo ./wyjmij ~/bin
+```
+
 Pierwszy start trwa kilka minut; błąd budowania trafia do logów, a kontener żyje dalej. Alternatywa bez usługi: `docker compose run --rm sako cargo test`.
 
 ## Użycie

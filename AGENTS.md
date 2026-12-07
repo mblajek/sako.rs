@@ -21,6 +21,7 @@ docker compose exec sako cargo clippy --all-targets
 docker compose exec sako przebuduj            # po zmianie kodu: ponownie `sako` i web/sako.wasm
 docker compose exec sako bash                 # powłoka; /work = repozytorium (bind mount), target na wolumenie
 docker compose down                           # (bez -v, żeby zachować cache)
+./wyjmij ../sako                              # statyczny `sako` (musl) z kontenera na dysk hosta
 ```
 
 Alternatywa bez usługi: `docker compose run --rm sako cargo test`. `target/` jest na wolumenie, więc pliki tymczasowe z hosta trzymaj poza nim. Skrypty: `docker/start.sh`, `docker/rebuild.sh`.
