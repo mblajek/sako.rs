@@ -134,7 +134,14 @@ impl Gen<'_> {
                 Some(k) => param(k),
                 None => {
                     let words = if v.var_int[slot] { 1 } else { 2 };
-                    Operand::new(self.out.add_var_words(pre(name), words))
+                    let s = self.out.add_var_words(pre(name), words);
+                    // Zmienna ułamkowa bez wartości to kanoniczne zero (jak w interpreterze:
+                    // bęben i taśma dostają te same słowa) [G 58].
+                    if words == 2 {
+                        let (z1, z2) = Flt48::ZERO.to_words();
+                        self.out.init_var(s, vec![z1, z2]);
+                    }
+                    Operand::new(s)
                 }
             });
         }
@@ -217,18 +224,6 @@ impl Gen<'_> {
             res_flags,
             active,
         });
-        if u == 0 {
-            let v = self.view;
-            self.out.pool_len = v.pool_len as u32;
-            for (rel, words) in &v.tables {
-                self.out.pool_init.push((*rel as u32, words.clone()));
-            }
-            let (z1, z2) = Flt48::ZERO.to_words();
-            for &(rel, n) in &v.zero_flt {
-                let words = (0..n).map(|i| if i % 2 == 0 { z1 } else { z2 }).collect();
-                self.out.pool_init.push((rel as u32, words));
-            }
-        }
     }
 
     /// Liczba słów wymiarów bloku ze `STRUKTURA` (największa liczba wymiarów z `BLOK` i `STRUKTURA`).
@@ -289,7 +284,7 @@ impl Gen<'_> {
     // --- Błędy -------------------------------------------------------------------------------
 
     /// Błąd wykonania w tym miejscu; `translator` to numer błędu translatora (np. 30).
-    fn rt_error(&mut self, translator: Option<u32>, msg: &str) {
+    pub(super) fn rt_error(&mut self, translator: Option<u32>, msg: &str) {
         let idx = self.out.errors.len() as u32;
         self.out.errors.push(RtError {
             message: msg.to_string(),
@@ -994,17 +989,95 @@ impl Gen<'_> {
     /// `PODSTAW : n (a1,…)`: podstawienie bez wykonania [G 189, 08 §3.3].
     pub(super) fn podstaw(&mut self, call: &Expr) -> Result<(), RunError> {
         let (name, specs) = Self::call_parts(call);
+        if self.view.formal_funcs.contains(&name.key3()) {
+            return self.formal_target(&name, &specs, call, None);
+        }
         let u = self.unit_target(&name)?;
         let acts = self.call_args(call, &specs)?;
         self.bind_and_call(u, &acts, false);
         Ok(())
     }
 
+    /// Formuła operacyjna albo `PODSTAW` przez funkcję formalną: cel wybierany po adresie `E'`
+    /// spośród podprogramów przekazywanych w programie przez nazwę [08 §4.7, G 195]; każdy cel ma
+    /// własny ciąg podstawienia (i kopiowania wyników).
+    fn formal_target(
+        &mut self,
+        name: &Name,
+        specs: &[ArgSpec],
+        call: &Expr,
+        results: Option<&[Formal]>,
+    ) -> Result<(), RunError> {
+        let k3 = name.key3();
+        let pos = self
+            .view
+            .args
+            .iter()
+            .position(|f| f.kind == FormalKind::Func && f.name.key3() == k3);
+        let acts = self.call_args(call, specs)?;
+        let Some(pos) = pos else {
+            self.release_acts(&acts);
+            self.rt_error(
+                Some(98),
+                &tr_msg(98, &format!("brak deklaracji BLOK lub PODPROGRAM {name}")),
+            );
+            return Ok(());
+        };
+        let slot0 = self.param_op(self.cur, pos);
+        let mut pinned = Vec::new();
+        for a in &acts {
+            if let Act::Val(Val {
+                loc: Loc::Work(i), ..
+            }) = a
+            {
+                self.pinned.push(*i);
+                pinned.push(*i);
+            }
+        }
+        let done = self.fresh_label("FD");
+        for cand in self.func_cands.clone() {
+            let FuncCand::Unit(u) = cand else { continue };
+            let next = self.fresh_label("FN");
+            let k = self
+                .out
+                .addr_constant(Operand::new(Sym::Label(self.ug[u].frame)));
+            self.out.ins("UMB", slot0);
+            self.out.ins("POB", k);
+            self.out.ins("SKO", Sym::Label(next));
+            self.out.ins("SKO", Sym::Label(next));
+            match results {
+                Some(r) => self.formula_unit(u, r, acts.clone()),
+                None => self.bind_and_call(u, &acts, false),
+            }
+            self.out.ins("SKO", Sym::Label(done));
+            self.out.place(next);
+        }
+        self.rt_error(
+            None,
+            &format!("funkcja formalna {name} nie ma podstawienia (G 195)"),
+        );
+        self.out.place(done);
+        for i in pinned {
+            self.pinned.retain(|&p| p != i);
+        }
+        self.release_acts(&acts);
+        Ok(())
+    }
+
     /// Formuła operacyjna `([w1,…]) = n (a1,…)` [G 180–184, 08 §3.2].
     pub(super) fn formula(&mut self, results: &[Formal], call: &Expr) -> Result<(), RunError> {
         let (name, specs) = Self::call_parts(call);
+        if self.view.formal_funcs.contains(&name.key3()) {
+            return self.formal_target(&name, &specs, call, Some(results));
+        }
         let u = self.unit_target(&name)?;
-        let mut acts = self.call_args(call, &specs)?;
+        let acts = self.call_args(call, &specs)?;
+        self.formula_unit(u, results, acts);
+        Ok(())
+    }
+
+    /// Podstawienie, wywołanie i pobranie wyników formuły operacyjnej dla podprogramu `u`.
+    fn formula_unit(&mut self, u: usize, results: &[Formal], mut acts: Vec<Act>) {
         let (nargs, fres) = {
             let cv = &self.views[u];
             (cv.args.len(), cv.results.clone())
@@ -1023,7 +1096,7 @@ impl Gen<'_> {
                     ),
                 ),
             );
-            return Ok(());
+            return;
         }
         for (i, (r, f)) in results.iter().zip(&fres).enumerate() {
             if r.kind != f.kind {
@@ -1035,7 +1108,7 @@ impl Gen<'_> {
                         &format!("niezgodność rodzajów wyniku {} [G 183, 186]", r.name),
                     ),
                 );
-                return Ok(());
+                return;
             }
             if r.kind == FormalKind::Block {
                 let a = match self.view.block_id(&r.name) {
@@ -1103,7 +1176,6 @@ impl Gen<'_> {
                 self.store_to(dst, int, src);
             }
         }
-        Ok(())
     }
 
     /// Typ zmiennej spoza tablicy symboli: tylko deklaracja `CALKOWITE` (klucze bez slotu nie są

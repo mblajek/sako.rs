@@ -1,0 +1,42 @@
+p:sako,program,zako;
+t:rozdzialy: regeneracja zmiennych, wspolne bloki, tablice, numer startowy.
+translacja
+rozdzial:0
+calkowite:i,j
+ tablica(3):a
+1.5 2.5 3.5 4.5
+*
+ i=5
+ j=i+1
+ a(1)=a(1)+10
+ drukuj(4,1):a(0),a(1)
+ drukuj(3):i,j
+ linia
+ idz do rozdzialu:1
+ stop 0
+rozdzial:1
+calkowite:i,k
+ tablica(3):a
+1.5 2.5 3.5 4.5
+*
+ drukuj(3):i,k
+ drukuj(4,1):a(0),a(1)
+ linia
+ i=i+7
+ k=3
+ a(2)=a(2)+100
+ drukuj(3):i,k
+ linia
+ idz do rozdzialu:k-1
+ stop 1
+rozdzial:2
+calkowite:k
+ blok(3):a
+ drukuj(4,1):a(2)
+ linia
+ k=4
+ idz do rozdzialu:k-1
+ stop 2
+rozdzial:3
+ stop 3
+koniec:0

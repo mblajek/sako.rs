@@ -3,11 +3,14 @@
 //! Układ pliku: `[binarka sako][ładunek][stopka]`. Bez zależności zewnętrznych.
 //!
 //! Stopka (24 bajty, liczby little-endian):
-//! `długość ładunku: u64 | CRC32 ładunku: u32 | wersja formatu: u32 | "SAKOEXE1"`.
+//! `długość ładunku: u64 | CRC32 ładunku: u32 | wersja formatu: u32 | "SAKOEXE1"` (wersja 1,
+//! program jako tekst) albo `… | 2 | "SAKOEXE2"` (wersja 2, kod maszynowy ZAM-41: obraz pamięci
+//! zamiast tekstu programu, uruchamiany bez parsowania i analizy; zob. docs/kompilator.md §13).
 //!
-//! Ładunek (wersja 1):
-//! `flagi: u8` (bit 0 = są dane, bit 1 = POST MORTEM, bit 2 = jest czas czekania, bit 3 = jest limit), potem pola, każde jako
-//! `u32 długość + bajty UTF-8`: program, dane (tylko gdy bit 0), klucze (tekst jak `klucze=`
+//! Ładunek (wersja 1; wersja 2 ma bit 4 i obraz zamiast programu):
+//! `flagi: u8` (bit 0 = są dane, bit 1 = POST MORTEM, bit 2 = jest czas czekania, bit 3 = jest limit,
+//! bit 4 = obraz zamiast tekstu programu), potem pola, każde jako
+//! `u32 długość + bajty UTF-8` (obraz: bajty): program (albo obraz, [`Image::to_bytes`]), dane (tylko gdy bit 0), klucze (tekst jak `klucze=`
 //! w `sako.ini`, może być pusty), bęben (tekst jak `-b`, pusty = brak), potem taśmy
 //! (pole tekstowe: wiersze `S:N:PLIK` albo `S:PLIK` jak w `-t`, czyli z numerem ostatniej szpuli kompletu;
 //! pusty = brak), potem czas czekania (tylko gdy bit 2; tekst jak `--czekaj`) i limit (tylko gdy bit 3; tekst jak `--limit`, np. `S:2,K:20k`). Bęben i taśmy to więc ustawienia
@@ -17,12 +20,18 @@ use std::io::{Read, Seek, SeekFrom};
 
 pub const MAGIC: &[u8; 8] = b"SAKOEXE1";
 pub const VERSION: u32 = 1;
+/// Wersja 2: ładunek z obrazem kodu maszynowego (`sako -z -k`).
+pub const MAGIC2: &[u8; 8] = b"SAKOEXE2";
+pub const VERSION2: u32 = 2;
 pub const FOOTER_LEN: usize = 24;
 
 /// Zawartość osadzona w pliku.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Payload {
+    /// Tekst programu (wersja 1); pusty, gdy jest `image`.
     pub program: String,
+    /// Obraz ZAM-41 jako bajty (wersja 2), zob. [`sako::compile::Image::to_bytes`].
+    pub image: Option<Vec<u8>>,
     pub data: Option<String>,
     pub keys: String,
     pub drum: String,
@@ -61,9 +70,16 @@ impl Payload {
             u8::from(self.data.is_some())
                 | u8::from(self.postmortem) << 1
                 | u8::from(self.wait.is_some()) << 2
-                | u8::from(self.limit.is_some()) << 3,
+                | u8::from(self.limit.is_some()) << 3
+                | u8::from(self.image.is_some()) << 4,
         ];
-        put_str(&mut out, &self.program);
+        match &self.image {
+            Some(img) => {
+                out.extend_from_slice(&(img.len() as u32).to_le_bytes());
+                out.extend_from_slice(img);
+            }
+            None => put_str(&mut out, &self.program),
+        }
         if let Some(d) = &self.data {
             put_str(&mut out, d);
         }
@@ -83,7 +99,7 @@ impl Payload {
         let bad = || "uszkodzony ładunek".to_string();
         let flags = *b.first().ok_or_else(bad)?;
         let mut pos = 1usize;
-        let mut field = || -> Result<String, String> {
+        let mut bytes = || -> Result<Vec<u8>, String> {
             let len_end = pos
                 .checked_add(4)
                 .filter(|&e| e <= b.len())
@@ -93,22 +109,39 @@ impl Payload {
                 .checked_add(n)
                 .filter(|&e| e <= b.len())
                 .ok_or_else(bad)?;
-            let s = std::str::from_utf8(&b[len_end..end]).map_err(|_| bad())?;
             pos = end;
-            Ok(s.to_string())
+            Ok(b[len_end..end].to_vec())
         };
-        let program = field()?;
-        let data = if flags & 1 != 0 { Some(field()?) } else { None };
-        let keys = field()?;
-        let drum = field()?;
-        let tapes: Vec<String> = field()?.lines().map(str::to_string).collect();
-        let wait = if flags & 4 != 0 { Some(field()?) } else { None };
-        let limit = if flags & 8 != 0 { Some(field()?) } else { None };
+        let text = |v: Vec<u8>| String::from_utf8(v).map_err(|_| bad());
+        let (program, image) = if flags & 16 != 0 {
+            (String::new(), Some(bytes()?))
+        } else {
+            (text(bytes()?)?, None)
+        };
+        let data = if flags & 1 != 0 {
+            Some(text(bytes()?)?)
+        } else {
+            None
+        };
+        let keys = text(bytes()?)?;
+        let drum = text(bytes()?)?;
+        let tapes: Vec<String> = text(bytes()?)?.lines().map(str::to_string).collect();
+        let wait = if flags & 4 != 0 {
+            Some(text(bytes()?)?)
+        } else {
+            None
+        };
+        let limit = if flags & 8 != 0 {
+            Some(text(bytes()?)?)
+        } else {
+            None
+        };
         if pos != b.len() {
             return Err(bad());
         }
         Ok(Payload {
             program,
+            image,
             data,
             keys,
             drum,
@@ -123,11 +156,16 @@ impl Payload {
 /// Ładunek ze stopką, do dopisania na końcu czystej binarki.
 pub fn encode_trailer(p: &Payload) -> Vec<u8> {
     let body = p.encode();
+    let (version, magic) = if p.image.is_some() {
+        (VERSION2, MAGIC2)
+    } else {
+        (VERSION, MAGIC)
+    };
     let mut out = body.clone();
     out.extend_from_slice(&(body.len() as u64).to_le_bytes());
     out.extend_from_slice(&crc32(&body).to_le_bytes());
-    out.extend_from_slice(&VERSION.to_le_bytes());
-    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&version.to_le_bytes());
+    out.extend_from_slice(magic);
     out
 }
 
@@ -144,7 +182,7 @@ pub fn locate<R: Read + Seek>(r: &mut R) -> Result<Option<(u64, Payload)>, Strin
         .map_err(io)?;
     let mut f = [0u8; FOOTER_LEN];
     r.read_exact(&mut f).map_err(io)?;
-    if &f[16..] != MAGIC {
+    if &f[16..] != MAGIC && &f[16..] != MAGIC2 {
         // Znacznik w ostatnich bajtach, ale nie na samym końcu: plik ucięty lub z dopisanymi
         // bajtami, czyli uszkodzony plik wykonywalny, a nie zwykłe `sako`.
         let tail = total.min(FOOTER_LEN as u64 + 64);
@@ -161,7 +199,9 @@ pub fn locate<R: Read + Seek>(r: &mut R) -> Result<Option<(u64, Payload)>, Strin
     let len = u64::from_le_bytes(f[..8].try_into().unwrap());
     let crc = u32::from_le_bytes(f[8..12].try_into().unwrap());
     let ver = u32::from_le_bytes(f[12..16].try_into().unwrap());
-    if ver != VERSION {
+    let version_ok =
+        (ver == VERSION && &f[16..] == MAGIC) || (ver == VERSION2 && &f[16..] == MAGIC2);
+    if !version_ok {
         return Err(format!("nieobsługiwana wersja formatu ładunku: {ver}"));
     }
     let clean = (total - FOOTER_LEN as u64)
@@ -173,7 +213,12 @@ pub fn locate<R: Read + Seek>(r: &mut R) -> Result<Option<(u64, Payload)>, Strin
     if crc32(&body) != crc {
         return Err("uszkodzony ładunek: zła suma kontrolna".into());
     }
-    Ok(Some((clean, Payload::decode(&body)?)))
+    let p = Payload::decode(&body)?;
+    // Znacznik i rodzaj ładunku muszą być zgodne (`SAKOEXE2` niesie obraz, `SAKOEXE1` tekst).
+    if p.image.is_some() != (ver == VERSION2) {
+        return Err("uszkodzony ładunek: rodzaj niezgodny ze znacznikiem wersji".into());
+    }
+    Ok(Some((clean, p)))
 }
 
 /// Ładunek osadzony we własnym pliku wykonywalnym (`None` = zwykłe `sako`).
@@ -191,6 +236,7 @@ mod tests {
     fn sample() -> Payload {
         Payload {
             program: "PROBLEM : T\nSTOP\n".into(),
+            image: None,
             data: Some("1 2 3\n".into()),
             keys: "1,5".into(),
             drum: "2k:b.bin".into(),
@@ -223,6 +269,38 @@ mod tests {
         file.extend(encode_trailer(&sample()));
         let (clean, p) = locate(&mut Cursor::new(&file)).unwrap().unwrap();
         assert_eq!((clean, p), (7, sample()));
+    }
+
+    /// `SAKOEXE2`: obraz zamiast tekstu programu; znacznik i rodzaj ładunku muszą być zgodne.
+    #[test]
+    fn image_payload_has_its_own_marker() {
+        let p = Payload {
+            image: Some(vec![0, 1, 2, 255]),
+            ..sample()
+        };
+        let p = Payload {
+            program: String::new(),
+            ..p
+        };
+        assert_eq!(Payload::decode(&p.encode()).unwrap(), p);
+        let mut file = b"BIN".to_vec();
+        file.extend(encode_trailer(&p));
+        assert_eq!(&file[file.len() - 8..], b"SAKOEXE2");
+        let (clean, q) = locate(&mut Cursor::new(&file)).unwrap().unwrap();
+        assert_eq!(clean, 3);
+        assert_eq!(q, p);
+        // Znacznik wersji 1 przy ładunku z obrazem (i odwrotnie) to uszkodzenie.
+        let n = file.len();
+        let mut f = file.clone();
+        f[n - 8..].copy_from_slice(MAGIC);
+        f[n - 12..n - 8].copy_from_slice(&VERSION.to_le_bytes());
+        assert!(locate(&mut Cursor::new(f)).is_err());
+        let mut f = b"BIN".to_vec();
+        f.extend(encode_trailer(&sample()));
+        let n = f.len();
+        f[n - 8..].copy_from_slice(MAGIC2);
+        f[n - 12..n - 8].copy_from_slice(&VERSION2.to_le_bytes());
+        assert!(locate(&mut Cursor::new(f)).is_err());
     }
 
     #[test]

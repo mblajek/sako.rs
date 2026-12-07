@@ -149,15 +149,135 @@ fn bundle_embeds_tape_paths_as_defaults() {
         "",
     );
     assert!(ok && lock_of(&one).exists());
-    // `-z` z `-k` (plik wykonywalny z kodem maszynowym) to etap K5: odmowa.
+    // `-z` z `-k`: plik wykonywalny z kodem maszynowym (`SAKOEXE2`), te same ustawienia domyślne.
+    let out3 = dir.join("prog_kk");
     let (_, ok) = run(
-        Command::new(SAKO).arg("-k").arg("-z").arg(&out2).arg(&src),
+        Command::new(SAKO)
+            .arg("-k")
+            .arg("-z")
+            .arg(&out3)
+            .arg("-t")
+            .arg(format!("A:{}", t1.display()))
+            .arg(&src),
         "",
     );
-    assert!(!ok);
+    assert!(ok);
+    let _ = std::fs::remove_file(lock_of(&t1));
+    let (_, ok) = run(&mut Command::new(&out3), "");
+    assert!(ok && lock_of(&t1).exists());
 }
 
 /// Plik blokady `PLIK.lock` (szpule bez zmian nie są zapisywane, blokada zostaje).
 fn lock_of(p: &std::path::Path) -> std::path::PathBuf {
     std::path::PathBuf::from(format!("{}.lock", p.display()))
+}
+
+/// `sako -z -k` (docs/kompilator.md §13): ładunek `SAKOEXE2` z obrazem kodu maszynowego zamiast
+/// tekstu programu; uruchomienie bez parsowania, z bębnem w pliku, taśmą, kilkoma rozdziałami
+/// i danymi z programu.
+#[test]
+fn compiled_bundle_runs_without_source() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/bundle-test-k");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("prog_k.sako");
+    let code = "\
+K) UNIKATOWYKOMENTARZ
+CALKOWITE : A, B, N, K
+BLOK (1) : T
+CZYTAJ Z BEBNA OD 0 : N
+N = N + 1
+PISZ NA BEBEN OD 0 : N
+OTWORZ 0 : PLIK
+T(0) = N
+T(1) = 7
+ZAPISZ 0, K : T
+ZAMKNIJ (Z) 0
+CZYTAJ : A, B
+DRUKUJ (3) : N, A, B, K
+LINIA
+IDZ DO ROZDZIALU : 1
+ROZDZIAL : 1
+CALKOWITE : N
+DRUKUJ (3) : N
+LINIA
+STOP 1
+KONIEC
+";
+    std::fs::write(&src, code).unwrap();
+    let out = dir.join("prog_k");
+    let (_, ok) = run(
+        Command::new(SAKO).arg("-z").arg(&out).arg("-k").arg(&src),
+        "",
+    );
+    assert!(ok);
+    let bytes = std::fs::read(&out).unwrap();
+    assert_eq!(&bytes[bytes.len() - 8..], b"SAKOEXE2");
+    assert!(
+        !bytes.windows(13).any(|w| w == b"UNIKATOWYKOME".as_slice()),
+        "ładunek ma obraz, nie tekst programu"
+    );
+    // Bez źródła; bęben trwały w pliku zachowuje licznik między uruchomieniami.
+    std::fs::remove_file(&src).unwrap();
+    let drum = dir.join("b.bin");
+    let tape = dir.join("t.bin");
+    let input = "A=2\nB=3\n";
+    let mut results = Vec::new();
+    for _ in 0..2 {
+        let (got, ok) = run(
+            Command::new(&out)
+                .arg("-b")
+                .arg(format!("1k:{}", drum.display()))
+                .arg("-t")
+                .arg(format!("A:{}", tape.display())),
+            input,
+        );
+        assert!(ok, "{got}");
+        results.push(got);
+    }
+    assert_eq!(results[0], "   1   2   3   1\n   0\n");
+    assert_eq!(results[1], "   2   2   3   1\n   0\n");
+    // Ten sam wynik daje interpreter (inny bęben i taśma).
+    let src2 = dir.join("prog_i.sako");
+    std::fs::write(&src2, code).unwrap();
+    let (expected, ok) = run(
+        Command::new(SAKO)
+            .arg("-b")
+            .arg(format!("1k:{}", dir.join("b2.bin").display()))
+            .arg("-t")
+            .arg(format!("A:{}", dir.join("t2.bin").display()))
+            .arg(&src2),
+        input,
+    );
+    assert!(ok);
+    assert_eq!(expected, results[0]);
+    // Zły obraz w ładunku to błąd, nie panika: uszkodzony bajt obrazu przy poprawnym CRC jest trudny
+    // do zrobienia z zewnątrz, więc sprawdzamy odrzucenie ucięcia stopki.
+    let mut cut = bytes.clone();
+    cut.truncate(bytes.len() - 3);
+    let broken = dir.join("broken");
+    std::fs::write(&broken, cut).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (_, ok) = run(&mut Command::new(&broken), "");
+    assert!(!ok);
+}
+
+/// `-z -k` odrzuca program, którego kompilator nie przyjmuje (błąd translacji), bez pliku.
+#[test]
+fn compiled_bundle_reports_translation_errors() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/bundle-test-k2");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("bad.sako");
+    std::fs::write(&src, "SKOCZ DO 9\nKONIEC\n").unwrap();
+    let out = dir.join("bad");
+    let (_, ok) = run(
+        Command::new(SAKO).arg("-z").arg(&out).arg("-k").arg(&src),
+        "",
+    );
+    assert!(!ok && !out.exists());
 }

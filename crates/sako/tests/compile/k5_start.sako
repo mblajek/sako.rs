@@ -1,0 +1,14 @@
+p:sako,program,zako;
+t:koniec z numerem rozdzialu.
+translacja
+rozdzial:1
+ tekst:
+rozdzial 1
+ linia
+ idz do rozdzialu:2
+rozdzial:2
+ tekst:
+rozdzial 2
+ linia
+ stop 2
+koniec:2

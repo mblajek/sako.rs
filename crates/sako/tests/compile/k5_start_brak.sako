@@ -1,0 +1,8 @@
+p:sako,program,zako;
+t:koniec z nieistniejacym rozdzialem.
+translacja
+rozdzial:1
+ tekst:
+rozdzial 1
+ stop 1
+koniec:7

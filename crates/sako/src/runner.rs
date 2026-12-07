@@ -23,8 +23,8 @@ pub struct RunSettings {
     pub postmortem: bool,
     /// Klucze (czołówka `KLUCZE` ma pierwszeństwo), tekst jak w `parse_key_list`.
     pub keys: String,
-    /// Zamiast interpretera: kompilator K1 i emulator ZAM-41 (docs/kompilator.md). Limit kroków
-    /// to wtedy rozkazy emulatora; bęben, taśmy i POST MORTEM nie są jeszcze obsługiwane.
+    /// Zamiast interpretera: kompilator i emulator ZAM-41 (docs/kompilator.md). Limit kroków
+    /// to wtedy rozkazy emulatora.
     pub compiled: bool,
     /// Gospodarz kończy proces zaraz po przebiegu: program (AST) i interpreter nie są zwalniane
     /// (pamięć oddaje system), co oszczędza ok. 1–2 ms na dużych programach. Dla bibliotek,
@@ -132,7 +132,7 @@ where
         }
     };
     if settings.compiled {
-        let outcome = run_compiled(&program, settings, &keys, input, out);
+        let outcome = run_compiled(&program, settings, input, out, reels);
         if settings.leak_at_exit {
             std::mem::forget(program);
         }
@@ -211,7 +211,7 @@ pub fn compile_program(program: &crate::ast::Program) -> Result<crate::compile::
     })
 }
 
-/// Tłumaczy tekst programu na obraz (parser i kompilator); do listingu `--sas`.
+/// Tłumaczy tekst programu na obraz (parser i kompilator).
 pub fn compile_source(source: &str) -> Result<crate::compile::Image, RunFailure> {
     let program = parse_program(source).map_err(|e| RunFailure {
         phase: Phase::Syntax,
@@ -220,13 +220,26 @@ pub fn compile_source(source: &str) -> Result<crate::compile::Image, RunFailure>
     compile_program(&program)
 }
 
+/// Listing SAS programu (parser i generator bez konsolidacji), do `--sas`: powstaje też wtedy,
+/// gdy obraz nie mieści się w pamięci adresowalnej.
+pub fn listing_source(source: &str) -> Result<String, RunFailure> {
+    let program = parse_program(source).map_err(|e| RunFailure {
+        phase: Phase::Syntax,
+        error: e.into(),
+    })?;
+    crate::compile::listing(&program).map_err(|error| RunFailure {
+        phase: Phase::Translation,
+        error,
+    })
+}
+
 /// Ścieżka `compiled`: kompilacja i wykonanie obrazu na emulatorze.
 fn run_compiled<'a, F>(
     program: &crate::ast::Program,
     settings: &RunSettings,
-    keys: &[u8],
     input: F,
     out: &mut dyn Output,
+    reels: Option<Box<dyn ReelStore>>,
 ) -> RunOutcome
 where
     F: FnOnce() -> Result<Box<dyn Input + 'a>, String>,
@@ -235,11 +248,57 @@ where
         Ok(i) => i,
         Err(f) => return failed(f),
     };
-    let mut input: Box<dyn Input + 'a> = match &program.data {
+    run_image(&image, settings, input, out, reels)
+}
+
+/// Wykonuje gotowy obraz ZAM-41 w otoczeniu z `settings` (bęben, taśmy, POST MORTEM, limity,
+/// klucze); wspólne dla `-k` i pliku wykonywalnego `SAKOEXE2` (docs/kompilator.md §13). Dane po
+/// `DANE` w programie ([`Image::data`](crate::compile::Image::data)) mają pierwszeństwo przed `input`.
+pub fn run_image<'a, F>(
+    image: &crate::compile::Image,
+    settings: &RunSettings,
+    input: F,
+    out: &mut dyn Output,
+    reels: Option<Box<dyn ReelStore>>,
+) -> RunOutcome
+where
+    F: FnOnce() -> Result<Box<dyn Input + 'a>, String>,
+{
+    let keys = match parse_key_list(&settings.keys) {
+        Ok(k) => k.iter().fold(0u32, |r, &k| r | (1 << k)),
+        Err(m) => {
+            let mut f = call_error(format!("klucze: {m} (błąd {KEY_LIST_ERROR})"));
+            f.error.translator_code = Some(KEY_LIST_ERROR);
+            return failed(f);
+        }
+    };
+    let data = image.data.as_deref();
+    let mut host = crate::compile::Host::default();
+
+    if let Some(w) = settings.drum_words {
+        if w > MAX_DRUM_WORDS {
+            return failed(call_error(format!(
+                "zła pojemność bębna {w} (największa: {MAX_DRUM_WORDS} słów)"
+            )));
+        }
+        host.set_drum_size(w);
+    }
+    if let Some(c) = &settings.drum_contents {
+        host.set_drum_contents(c);
+    }
+    if let Some(store) = reels {
+        if let Err(m) = host.reels.set_reel_store(store) {
+            return failed(call_error(m));
+        }
+    }
+    let mut input: Box<dyn Input + 'a> = match data {
         Some(d) => Box::new(StringInput::new(d)),
         None => match input() {
             Ok(i) => i,
-            Err(m) => return failed(call_error(m)),
+            Err(m) => {
+                let _ = host.reels.release_reels();
+                return failed(call_error(m));
+            }
         },
     };
     let cfg = crate::compile::RunConfig {
@@ -247,18 +306,21 @@ where
             .max_steps
             .unwrap_or(crate::compile::rt::DEFAULT_MAX_STEPS),
         abort: settings.abort.clone(),
-        keys: keys.iter().fold(0u32, |r, &k| r | (1 << k)),
+        keys,
+        postmortem: settings.postmortem,
+        programs: None,
     };
-    let (res, machine) = crate::compile::run_machine(&image, input.as_mut(), out, &cfg);
+    let (res, machine) = crate::compile::run_host(image, input.as_mut(), out, &cfg, &mut host);
+    let release_errors = host.reels.release_reels().err().unwrap_or_default();
     RunOutcome {
         result: res.map_err(|error| RunFailure {
             phase: Phase::Execution,
             error,
         }),
         soft_errors: machine.soft.clone(),
-        console: String::new(),
-        drum: None,
-        release_errors: Vec::new(),
+        console: host.console.clone(),
+        drum: settings.drum_contents.as_ref().map(|_| host.drum.clone()),
+        release_errors,
     }
 }
 

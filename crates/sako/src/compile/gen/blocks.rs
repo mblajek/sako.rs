@@ -9,8 +9,8 @@
 //! `STRUKTURA`) słowa pamięci, które zdanie `STRUKTURA` zmienia usługą.
 
 use super::*;
-use crate::ast::{LogItem, MultiIndex, Name};
-use crate::compile::asm::{LogicDesc, StructDesc, CODE_BASE};
+use crate::ast::{MultiIndex, Name};
+use crate::compile::asm::{StructDesc, CODE_BASE};
 use crate::interp::K1Block;
 
 /// Pozycja elementu w bloku (liczona w elementach, nie w słowach).
@@ -31,7 +31,7 @@ impl Gen<'_> {
         &self.view.blocks[id as usize]
     }
 
-    fn width(&self, id: u32) -> i64 {
+    pub(super) fn width(&self, id: u32) -> i64 {
         if self.block(id).int {
             1
         } else {
@@ -40,7 +40,7 @@ impl Gen<'_> {
     }
 
     /// Liczba wymiarów (największa liczba z `BLOK` i `STRUKTURA`).
-    fn rank(&self, id: u32) -> usize {
+    pub(super) fn rank(&self, id: u32) -> usize {
         let b = self.block(id);
         if b.has_struct || b.formal {
             self.ug[self.cur].dim_ops[id as usize].len()
@@ -50,7 +50,7 @@ impl Gen<'_> {
     }
 
     /// Wymiar `k` bloku: stała albo słowo pamięci (blok ze `STRUKTURA`).
-    fn dim_val(&self, id: u32, k: usize) -> Val {
+    pub(super) fn dim_val(&self, id: u32, k: usize) -> Val {
         if self.dyn_dims(id) {
             Val::int(Loc::Mem(self.ug[self.cur].dim_ops[id as usize][k]))
         } else {
@@ -65,7 +65,7 @@ impl Gen<'_> {
     }
 
     /// Parametr usługi z adresem elementu zerowego: blok formalny przez wskaźnik (B = 0).
-    fn block_param(&mut self, id: u32) -> Param {
+    pub(super) fn block_param(&mut self, id: u32) -> Param {
         match self.ug[self.cur].block_ptr[id as usize] {
             Some(p) => {
                 self.out.ins("UEB", Operand::new(Sym::Abs(0)));
@@ -76,7 +76,7 @@ impl Gen<'_> {
     }
 
     /// Operand bazy elementów i bit adresowania pośredniego (blok formalny: `baza *`).
-    fn base_of(&self, id: u32) -> (Operand, bool) {
+    pub(super) fn base_of(&self, id: u32) -> (Operand, bool) {
         match self.ug[self.cur].block_ptr[id as usize] {
             Some(p) => (p, true),
             None => (Self::pool_operand(self.block(id).rel as i32), false),
@@ -84,7 +84,7 @@ impl Gen<'_> {
     }
 
     /// Pozycja stała bloku formalnego idzie przez B jak zmienna.
-    fn pos_for(&self, id: u32, pos: Pos) -> Pos {
+    pub(super) fn pos_for(&self, id: u32, pos: Pos) -> Pos {
         match pos {
             Pos::Const(p) if self.block(id).formal => {
                 Pos::Val(Val::int_const(Int24::from_i64(p).0.to_word()))
@@ -94,7 +94,7 @@ impl Gen<'_> {
     }
 
     /// Adres operandu elementu zerowego bloku + `rel` słów.
-    fn pool_operand(rel: i32) -> Operand {
+    pub(super) fn pool_operand(rel: i32) -> Operand {
         Operand::new(Sym::Pool(0)).plus(rel)
     }
 
@@ -187,7 +187,7 @@ impl Gen<'_> {
     }
 
     /// Adres względny elementu o znanej pozycji; `None`, gdy poza polem bloków (błąd 511).
-    fn fixed(&self, id: u32, pos: i64) -> Option<i32> {
+    pub(super) fn fixed(&self, id: u32, pos: i64) -> Option<i32> {
         let w = self.width(id);
         let rel = (self.block(id).rel as i64).wrapping_add(pos.wrapping_mul(w));
         let in_pool = rel + w <= self.view.pool_len as i64 && rel >= -i64::from(CODE_BASE);
@@ -195,7 +195,7 @@ impl Gen<'_> {
     }
 
     /// Pozycja do rejestru B (A zostaje, gdy pozycja jest w pamięci; z A: `ZBA` zamienia je).
-    fn load_b(&mut self, pv: Val) {
+    pub(super) fn load_b(&mut self, pv: Val) {
         if pv.is_acc() {
             self.out.ins("ZBA", Operand::new(Sym::Abs(0)));
         } else {
@@ -206,7 +206,7 @@ impl Gen<'_> {
     }
 
     /// Błąd wykonania „poza pamięć programu” w tym miejscu.
-    fn pool_error(&mut self) {
+    pub(super) fn pool_error(&mut self) {
         self.runtime_error(OUT_OF_POOL);
     }
 
@@ -653,7 +653,7 @@ impl Gen<'_> {
     }
 
     /// Operand i typ zmiennej logicznej: zmienna prosta albo element zerowy bloku.
-    fn logic_var(&self, n: &Name) -> Result<(Operand, bool), RunError> {
+    pub(super) fn logic_var(&self, n: &Name) -> Result<(Operand, bool), RunError> {
         if let Some(id) = self.view.block_id(n) {
             let b = self.block(id);
             if b.formal {
@@ -665,49 +665,6 @@ impl Gen<'_> {
             Some((slot, int)) => Ok((self.slot_op(slot), !int)),
             None => Err(unsupported(self.line, "zdanie logiczne: nieznana zmienna")),
         }
-    }
-
-    /// Zdanie logiczne `a [ wyrażenie` [G 140–151]: usługa liczy na słowach (`logic_eval`).
-    pub(super) fn logic_assign(
-        &mut self,
-        target: &Name,
-        value: &crate::ast::LogExpr,
-    ) -> Result<(), RunError> {
-        let (tgt, tflt) = self.logic_var(target)?;
-        let mut flt = Vec::new();
-        let mut addrs = Vec::new();
-        for it in &value.items {
-            match it {
-                LogItem::Var(n) => {
-                    let (o, f) = self.logic_var(n)?;
-                    flt.push(f);
-                    addrs.push(Param::Addr(o));
-                }
-                LogItem::ShiftVar { name, .. } => {
-                    let Some((slot, int)) = self.view.simple_var(name) else {
-                        return Err(unsupported(self.line, "przesunięcie o element bloku"));
-                    };
-                    flt.push(!int);
-                    addrs.push(Param::Addr(self.slot_op(slot)));
-                }
-                _ => {}
-            }
-        }
-        let idx = self.out.logics.len() as u32;
-        self.out.logics.push(LogicDesc {
-            expr: value.clone(),
-            flt,
-        });
-        let mut params = vec![
-            Param::Imm(idx | if tflt { 0 } else { 0x80_0000 }),
-            Param::Addr(tgt),
-        ];
-        params.extend(addrs);
-        self.out.call(Service::Logika, &params);
-        if let Some((slot, _)) = self.view.simple_var(target) {
-            self.mark_set(slot);
-        }
-        Ok(())
     }
 }
 

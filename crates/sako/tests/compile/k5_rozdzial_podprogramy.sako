@@ -1,0 +1,48 @@
+p:sako,program,zako;
+t:rozdzialy z podprogramami: regeneracja ramek i zmiennych statycznych.
+translacja
+rozdzial:0
+calkowite:i,n,lic
+ n=0
+ *) n=n+LIC(i)
+ powtorz:i=1(1)3
+ drukuj(4):n
+ linia
+ idz do rozdzialu:1
+ stop 0
+podprogram:LIC(X)
+calkowite:LIC,X,C,LAST
+ C=C+X
+ LIC()=C
+ WROC
+rozdzial:1
+calkowite:i,n,lic
+ n=0
+ *) n=n+LIC(i)
+ powtorz:i=1(1)3
+ drukuj(4):n
+ linia
+ idz do rozdzialu:2
+podprogram:LIC(X)
+calkowite:LIC,X,C
+ C=C+X◊10
+ LIC()=C
+ WROC
+rozdzial:2
+calkowite:i,n,d,lic
+ n=0
+ *) n=n+LIC(i)
+ powtorz:i=1(1)3
+ drukuj(4):n
+ linia
+ czytaj z bebna od 0:d
+ d=d+1
+ pisz na beben od 0:d
+ gdy d>1:1,inaczej 2
+2)idz do rozdzialu:0
+1)stop 1
+podprogram:LIC(X)
+calkowite:LIC,X
+ LIC()=X◊X
+ WROC
+koniec

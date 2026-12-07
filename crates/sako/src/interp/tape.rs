@@ -338,10 +338,90 @@ impl ReelStore for MemoryReelStore {
     }
 }
 
-impl Interp<'_> {
-    /// Ustawia komplet szpul stacji `station` (0..=7) w pamięci, np. wczytanych z plików; zakłada
-    /// szpulę 1 (indeks 0), głowice na początku. Pusty komplet = stacja bez kompletu (praca
-    /// w pamięci). Zastępuje też magazyn zewnętrzny tej stacji.
+/// Stacje taśmowe 0–7 wraz z magazynami szpul: stan wspólny interpretera i kompilatora
+/// (docs/kompilator.md §12). Szpula założona na stacji leży w `tapes`.
+pub struct ReelSet {
+    pub(crate) tapes: Vec<Tape>,
+    /// Magazyn w pamięci: komplety szpul stacji bez magazynu zewnętrznego; miejsce szpuli
+    /// założonej na stacji jest w nim puste, bo szpula leży w `tapes[s]`.
+    mem_reels: MemoryReelStore,
+    /// Magazyn zewnętrzny (np. pliki w CLI) i liczba szpul kompletu każdej stacji, którą obsługuje
+    /// (0 = stacja w magazynie pamięciowym).
+    ext_reels: Option<Box<dyn ReelStore>>,
+    ext_kit: Vec<usize>,
+    /// Czy szpula `tapes[s]` jest założona z magazynu zewnętrznego (do zwolnienia na końcu).
+    ext_mounted: Vec<bool>,
+    reel_cur: Vec<usize>,
+}
+
+impl Default for ReelSet {
+    fn default() -> Self {
+        ReelSet {
+            tapes: vec![Tape::default(); STATIONS],
+            mem_reels: MemoryReelStore::default(),
+            ext_reels: None,
+            ext_kit: vec![0; STATIONS],
+            ext_mounted: vec![false; STATIONS],
+            reel_cur: vec![0; STATIONS],
+        }
+    }
+}
+
+/// Wynik zbierania bloków TM dla `POBIERZ`: słowa każdego bloku, głowica i `CHR`.
+pub(crate) struct Gathered {
+    pub blocks: Vec<Vec<u32>>,
+    pub head: usize,
+    pub chr: i32,
+}
+
+impl Tape {
+    /// Zbiera słowa dla bloków o podanych rozmiarach (w słowach) od głowicy `head` [G 170–171].
+    /// `Err((k, got))`: długości bloków TM nie dają rozmiaru `k`-tego bloku (PO 7.7).
+    pub(crate) fn gather(
+        &self,
+        mut head: usize,
+        wants: &[usize],
+    ) -> Result<Gathered, (usize, usize)> {
+        let mut blocks = Vec::new();
+        let mut chr = 0;
+        'list: for (k, &want) in wants.iter().enumerate() {
+            let mut got: Vec<u32> = Vec::new();
+            while got.len() < want {
+                match self.blocks.get(head) {
+                    Some(TapeBlock::Data(w)) => {
+                        got.extend_from_slice(w);
+                        head += 1;
+                    }
+                    Some(TapeBlock::Mek | TapeBlock::Mkz) => {
+                        chr = 1;
+                        break 'list;
+                    }
+                    Some(TapeBlock::Mks) => {
+                        chr = 2;
+                        break 'list;
+                    }
+                    Some(TapeBlock::Mep { .. }) => {
+                        chr = 3;
+                        break 'list;
+                    }
+                    None => {
+                        chr = 4;
+                        break 'list;
+                    }
+                }
+            }
+            if got.len() != want {
+                return Err((k, got.len()));
+            }
+            blocks.push(got);
+        }
+        Ok(Gathered { blocks, head, chr })
+    }
+}
+
+impl ReelSet {
+    /// Ustawia komplet szpul stacji `station` (0..=7) w pamięci; zakłada szpulę 1 (indeks 0),
+    /// głowice na początku. Pusty komplet = stacja bez kompletu (praca w pamięci).
     pub fn set_reels(&mut self, station: usize, reels: Vec<Tape>) {
         if station >= STATIONS {
             return;
@@ -360,10 +440,7 @@ impl Interp<'_> {
         };
     }
 
-    /// Podłącza magazyn zewnętrzny: każda stacja, dla której `reel_count > 0`, dostaje komplet
-    /// z magazynu, a szpula 0 jest zakładana od razu, stacjami rosnąco (A–H); kolejność jest
-    /// stała (unikanie zakleszczeń blokad). Błąd zakładania przerywa i jest zwracany.
-    /// Na końcu programu trzeba wywołać [`Interp::release_reels`].
+    /// Podłącza magazyn zewnętrzny (zob. [`Interp::set_reel_store`]).
     pub fn set_reel_store(&mut self, mut store: Box<dyn ReelStore>) -> Result<(), String> {
         for st in 0..STATIONS {
             let n = store.reel_count(st);
@@ -382,8 +459,8 @@ impl Interp<'_> {
         Ok(())
     }
 
-    /// Zdejmuje szpule założone z magazynu zewnętrznego (zapis i zwolnienie). Wołać po `run`.
-    /// Próbuje wszystkich stacji; zwraca wszystkie błędy.
+    /// Zdejmuje szpule założone z magazynu zewnętrznego (zapis i zwolnienie). Próbuje wszystkich
+    /// stacji; zwraca wszystkie błędy.
     pub fn release_reels(&mut self) -> Result<(), Vec<String>> {
         let mut errors = Vec::new();
         if let Some(store) = self.ext_reels.as_mut() {
@@ -403,12 +480,10 @@ impl Interp<'_> {
         }
     }
 
-    /// Komplet jednej szpuli na stacji (skrót do [`Interp::set_reels`]).
     pub fn set_tape(&mut self, station: usize, tape: Tape) {
         self.set_reels(station, vec![tape]);
     }
 
-    /// Szpula założona na stacji (bieżąca), np. do zapisu w pliku.
     pub fn tape(&self, station: usize) -> &Tape {
         &self.tapes[station]
     }
@@ -438,12 +513,8 @@ impl Interp<'_> {
         self.reel_cur[station]
     }
 
-    fn station(&mut self, io: &mut Io<'_>, e: &Expr, line: u32) -> Result<usize, RunError> {
-        let n = self.eval_int(io, e, line, "numer stacji taśmy")?.to_i32();
-        self.check_station(n, line)
-    }
-
-    pub(super) fn check_station(&self, n: i32, line: u32) -> Result<usize, RunError> {
+    /// Numer stacji 0..=7 albo błąd `XT` [G 389].
+    pub(crate) fn check_station(n: i32, line: u32) -> Result<usize, RunError> {
         if (0..STATIONS as i32).contains(&n) {
             Ok(n as usize)
         } else {
@@ -455,9 +526,116 @@ impl Interp<'_> {
         }
     }
 
+    /// `ZMIEN a` [G 172–173]: zakłada następną szpulę kompletu cyklicznie 0 → 1 → … → N → 0;
+    /// stacja bez kompletu dostaje pustą szpulę. Zwraca komunikat dla konsoli operatora.
+    // PO 7.3: wiązanie stacji z kanałem i modułem; przyjmujemy kanał 1, moduł = numer stacji.
+    pub(crate) fn change_reel(&mut self, a: usize, line: u32) -> Result<String, RunError> {
+        let ext = self.ext_kit[a] > 0;
+        let n = if ext {
+            self.ext_kit[a]
+        } else {
+            self.mem_reels.reel_count(a)
+        };
+        if n == 0 {
+            self.tapes[a] = Tape::default();
+        } else {
+            let cur = self.reel_cur[a];
+            let next = (cur + 1) % n;
+            let fail = |m: String| program_error(line, None, format!("ZMIEN {a}: {m}"));
+            let store: &mut dyn ReelStore = match (ext, self.ext_reels.as_mut()) {
+                (true, Some(s)) => s.as_mut(),
+                _ => &mut self.mem_reels,
+            };
+            if ext && !self.ext_mounted[a] {
+                // poprzednie założenie się nie udało; nie ma czego zdejmować
+            } else {
+                store.unmount(a, cur, &self.tapes[a]).map_err(fail)?;
+            }
+            if ext {
+                self.ext_mounted[a] = false;
+                self.tapes[a] = Tape::default();
+            }
+            self.tapes[a] = store.mount(a, next).map_err(fail)?;
+            self.ext_mounted[a] = ext;
+            self.reel_cur[a] = next;
+        }
+        self.tapes[a].head = 0;
+        self.tapes[a].chr = 0;
+        Ok(format!("ZMIEN SZPULE NA 1 - {a:02}\n"))
+    }
+
+    /// `POSUN`: głowica na blok TM `n` albo błąd (PO 7.9).
+    pub(crate) fn seek(&mut self, a: usize, n: i32, line: u32, op: &str) -> Result<(), RunError> {
+        let t = &mut self.tapes[a];
+        if n < 0 || n as usize > t.blocks.len() {
+            // PO 7.9: oryginał przewinąłby do końca; źródła nie opisują skutku.
+            return Err(program_error(
+                line,
+                None,
+                format!("{op}: blok TM {n} poza taśmą (0..{})", t.blocks.len()),
+            ));
+        }
+        t.head = n as usize;
+        Ok(())
+    }
+}
+
+/// Kod błędu miękkiego po zdaniu taśmowym (`CHR` ≠ 0 z tabeli G 390).
+pub(crate) fn open_signal(chr: i32) -> Option<HCode> {
+    match chr {
+        1 => Some(HCode::Xz),
+        2 => Some(HCode::Xp),
+        3 => Some(HCode::Xc),
+        _ => None,
+    }
+}
+
+impl Interp<'_> {
+    pub fn set_reels(&mut self, station: usize, reels: Vec<Tape>) {
+        self.rs.set_reels(station, reels);
+    }
+
+    /// Podłącza magazyn zewnętrzny: każda stacja, dla której `reel_count > 0`, dostaje komplet
+    /// z magazynu, a szpula 0 jest zakładana od razu, stacjami rosnąco (A–H); kolejność jest
+    /// stała (unikanie zakleszczeń blokad). Błąd zakładania przerywa i jest zwracany.
+    /// Na końcu programu trzeba wywołać [`Interp::release_reels`].
+    pub fn set_reel_store(&mut self, store: Box<dyn ReelStore>) -> Result<(), String> {
+        self.rs.set_reel_store(store)
+    }
+
+    pub fn release_reels(&mut self) -> Result<(), Vec<String>> {
+        self.rs.release_reels()
+    }
+
+    pub fn set_tape(&mut self, station: usize, tape: Tape) {
+        self.rs.set_tape(station, tape);
+    }
+
+    /// Szpula założona na stacji (bieżąca), np. do zapisu w pliku.
+    pub fn tape(&self, station: usize) -> &Tape {
+        self.rs.tape(station)
+    }
+
+    pub fn reels(&self, station: usize) -> Vec<&Tape> {
+        self.rs.reels(station)
+    }
+
+    pub fn current_reel(&self, station: usize) -> usize {
+        self.rs.current_reel(station)
+    }
+
+    fn station(&mut self, io: &mut Io<'_>, e: &Expr, line: u32) -> Result<usize, RunError> {
+        let n = self.eval_int(io, e, line, "numer stacji taśmy")?.to_i32();
+        self.check_station(n, line)
+    }
+
+    pub(super) fn check_station(&self, n: i32, line: u32) -> Result<usize, RunError> {
+        ReelSet::check_station(n, line)
+    }
+
     /// `CHR(n)` albo `BTM(n)` [G 159, 307].
     pub(super) fn tape_function(&self, key: &str, n: i32, line: u32) -> Result<Value, RunError> {
-        let t = &self.tapes[self.check_station(n, line)?];
+        let t = &self.rs.tapes[self.check_station(n, line)?];
         let v = if key == "CHR" { t.chr } else { t.head as i32 };
         Ok(Value::Int(Int24::try_from_i32(v).unwrap_or(Int24::ZERO)))
     }
@@ -469,7 +647,7 @@ impl Interp<'_> {
             return Err(program_error(
                 line,
                 Some(code),
-                format!("taśma {st}: CHR = {}", self.tapes[st].chr),
+                format!("taśma {st}: CHR = {}", self.rs.tapes[st].chr),
             ));
         }
         self.soft(code, line);
@@ -509,18 +687,13 @@ impl Interp<'_> {
         let a = self.station(io, station, line)?;
         let s = self.opt_u32(io, section.as_ref(), 1, line, "numer sekcji")?;
         let w = self.opt_u32(io, validity.as_ref(), 0, line, "okres ważności")?;
-        let t = &mut self.tapes[a];
+        let t = &mut self.rs.tapes[a];
         match from {
             TapeFrom::Start => t.open_start(&name.text, s, w),
             TapeFrom::Star => t.open_after_last(&name.text, s, w),
             TapeFrom::Name(x) => t.open_replace(&x.text, &name.text, s, w),
         }
-        let code = match self.tapes[a].chr {
-            1 => Some(HCode::Xz),
-            2 => Some(HCode::Xp),
-            3 => Some(HCode::Xc),
-            _ => None,
-        };
+        let code = open_signal(self.rs.tapes[a].chr);
         self.tape_signal(a, code, line)
     }
 
@@ -537,7 +710,7 @@ impl Interp<'_> {
         for b in blocks {
             data.push(self.drum_item_words(io, &ReadItem::Block(b.clone()), line)?);
         }
-        if let Some(n) = self.tapes[a].write_data(&data) {
+        if let Some(n) = self.rs.tapes[a].write_data(&data) {
             if let Some(z) = first {
                 self.assign_int(io, z, n as i32, line)?;
             }
@@ -578,8 +751,8 @@ impl Interp<'_> {
         line: u32,
     ) -> Result<(), RunError> {
         let a = self.station(io, station, line)?;
-        self.tapes[a].close(end_of_reel);
-        let code = (self.tapes[a].chr == 1).then_some(HCode::Xp);
+        self.rs.tapes[a].close(end_of_reel);
+        let code = (self.rs.tapes[a].chr == 1).then_some(HCode::Xp);
         self.tape_signal(a, code, line)
     }
 
@@ -591,27 +764,13 @@ impl Interp<'_> {
     ) -> Result<(), RunError> {
         let a = self.station(io, st.0, line)?;
         let s = self.opt_u32(io, st.2, 1, line, "numer sekcji")?;
-        let r = self.tapes[a].find(&st.1.text, s);
+        let r = self.rs.tapes[a].find(&st.1.text, s);
         let code = match r {
             1 => Some(HCode::Xz),
             3 => Some(HCode::Xc),
             _ => None,
         };
         self.tape_signal(a, code, line)
-    }
-
-    fn seek(&mut self, a: usize, n: i32, line: u32, op: &str) -> Result<(), RunError> {
-        let t = &mut self.tapes[a];
-        if n < 0 || n as usize > t.blocks.len() {
-            // PO 7.9: oryginał przewinąłby do końca; źródła nie opisują skutku.
-            return Err(program_error(
-                line,
-                None,
-                format!("{op}: blok TM {n} poza taśmą (0..{})", t.blocks.len()),
-            ));
-        }
-        t.head = n as usize;
-        Ok(())
     }
 
     pub(super) fn exec_posun(
@@ -623,7 +782,7 @@ impl Interp<'_> {
     ) -> Result<(), RunError> {
         let a = self.station(io, station, line)?;
         let n = self.eval_int(io, block, line, "numer bloku TM")?.to_i32();
-        self.seek(a, n, line, "POSUN")
+        self.rs.seek(a, n, line, "POSUN")
     }
 
     pub(super) fn exec_pobierz(
@@ -635,55 +794,38 @@ impl Interp<'_> {
         let a = self.station(io, st.0, line)?;
         if let Some(e) = st.1 {
             let n = self.eval_int(io, e, line, "numer bloku TM")?.to_i32();
-            self.seek(a, n, line, "POBIERZ")?;
+            self.rs.seek(a, n, line, "POBIERZ")?;
         }
-        let mut head = self.tapes[a].head;
-        let mut loaded: Vec<(usize, usize, Vec<u32>)> = Vec::new();
-        let mut chr = 0;
-        'list: for b in st.2 {
+        let head = self.rs.tapes[a].head;
+        let mut meta: Vec<(usize, usize)> = Vec::new();
+        for b in st.2 {
             let key = key4(b);
             let bl = &self.ctx.blk(key);
             let size: usize = self.dims_of(&key).iter().product();
-            let (base, want) = (bl.base, size * if bl.int { 1 } else { 2 });
-            let mut got: Vec<u32> = Vec::new();
-            while got.len() < want {
-                match self.tapes[a].blocks.get(head) {
-                    Some(TapeBlock::Data(w)) => {
-                        got.extend_from_slice(w);
-                        head += 1;
-                    }
-                    Some(TapeBlock::Mek | TapeBlock::Mkz) => {
-                        chr = 1;
-                        break 'list;
-                    }
-                    Some(TapeBlock::Mks) => {
-                        chr = 2;
-                        break 'list;
-                    }
-                    Some(TapeBlock::Mep { .. }) => {
-                        chr = 3;
-                        break 'list;
-                    }
-                    None => {
-                        chr = 4;
-                        break 'list;
-                    }
-                }
-            }
+            meta.push((bl.base, size * if bl.int { 1 } else { 2 }));
+        }
+        let wants: Vec<usize> = meta.iter().map(|m| m.1).collect();
+        let g = match self.rs.tapes[a].gather(head, &wants) {
+            Ok(g) => g,
             // Pojemność bloku = suma długości bloków TM [G 170]; błąd bez opisanego skutku.
             // PO 7.7: błąd wykonania własny.
-            if got.len() != want {
+            Err((k, got)) => {
                 return Err(program_error(
                     line,
                     None,
                     format!(
-                        "POBIERZ: blok {b} ma {want} słów, a bloki TM dały {} (G 171; PO 7.7)",
-                        got.len()
+                        "POBIERZ: blok {} ma {} słów, a bloki TM dały {got} (G 171; PO 7.7)",
+                        st.2[k], wants[k]
                     ),
-                ));
+                ))
             }
-            loaded.push((base, want, got));
-        }
+        };
+        let (head, chr) = (g.head, g.chr);
+        let loaded: Vec<(usize, usize, Vec<u32>)> = meta
+            .iter()
+            .zip(g.blocks)
+            .map(|(&(base, n), w)| (base, n, w))
+            .collect();
         for (base, n, w) in loaded {
             if base + n > self.mem.len() {
                 self.out_of_pool_error(line)?;
@@ -691,7 +833,7 @@ impl Interp<'_> {
                 self.mem[base..base + n].copy_from_slice(&w);
             }
         }
-        let t = &mut self.tapes[a];
+        let t = &mut self.rs.tapes[a];
         t.head = head;
         t.chr = chr;
         let code = match chr {
@@ -712,40 +854,9 @@ impl Interp<'_> {
         line: u32,
     ) -> Result<(), RunError> {
         let a = self.station(io, station, line)?;
-        let ext = self.ext_kit[a] > 0;
-        let n = if ext {
-            self.ext_kit[a]
-        } else {
-            self.mem_reels.reel_count(a)
-        };
-        if n == 0 {
-            self.tapes[a] = Tape::default();
-        } else {
-            let cur = self.reel_cur[a];
-            let next = (cur + 1) % n;
-            let fail = |m: String| program_error(line, None, format!("ZMIEN {a}: {m}"));
-            let store: &mut dyn ReelStore = match (ext, self.ext_reels.as_mut()) {
-                (true, Some(s)) => s.as_mut(),
-                _ => &mut self.mem_reels,
-            };
-            if ext && !self.ext_mounted[a] {
-                // poprzednie założenie się nie udało; nie ma czego zdejmować
-            } else {
-                store.unmount(a, cur, &self.tapes[a]).map_err(fail)?;
-            }
-            if ext {
-                self.ext_mounted[a] = false;
-                self.tapes[a] = Tape::default();
-            }
-            self.tapes[a] = store.mount(a, next).map_err(fail)?;
-            self.ext_mounted[a] = ext;
-            self.reel_cur[a] = next;
-        }
-        self.tapes[a].head = 0;
-        self.tapes[a].chr = 0;
+        let msg = self.rs.change_reel(a, line)?;
         // Komunikat po wymianie szpul (zdjęta już zapisana i zwolniona, nowa założona).
         // Na konsolę operatora, nie na wydruk programu [09 §2.5, G 172–173].
-        let msg = format!("ZMIEN SZPULE NA 1 - {a:02}\n");
         io.out.console(&msg);
         self.console_log.push_str(&msg);
         Ok(())

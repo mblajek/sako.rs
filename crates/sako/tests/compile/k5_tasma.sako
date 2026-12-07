@@ -1,0 +1,52 @@
+p:sako,program,zako;
+t:tasma: otworz, zapisz, zamknij, znajdz, pobierz, posun, chr, btm, zmien.
+translacja
+rozdzial:0
+calkowite:i,k,l,n,s
+ calkowite:c,d
+ blok(9):a,b
+ blok(4):c,d
+ s=0
+ *) a(i)=i+0.5
+ powtorz:i=0(1)9
+ *) d(i)=i◊3
+ powtorz:i=0(1)4
+ otworz 0:robo
+ zapisz 0,n:a,d,a
+ drukuj(4):n,chr(0),btm(0)
+ zamknij(z)0
+ drukuj(4):chr(0),btm(0)
+ linia
+ znajdz 0:robo
+ drukuj(4):chr(0),btm(0)
+ pobierz 0:b,c
+ drukuj(4):chr(0),btm(0)
+ drukuj(4,2):b(0),b(9)
+ drukuj(4):c(0),c(4)
+ linia
+ posun 0:1
+ pobierz 0:b
+ drukuj(4):btm(0)
+ drukuj(4,1):b(3)
+ linia
+ znajdz 0:nic
+ drukuj(4):chr(0)
+ znajdz 0:robo,2
+ drukuj(4):chr(0)
+ otworz 1,x:nowy
+ drukuj(4):chr(1)
+ otworz 1,*:dal
+ drukuj(4):chr(1)
+ otworz 1:u,3,5
+ zapisz 1:a
+ zapisz 1,k:d
+ drukuj(4):k,chr(1)
+ zamknij(s)1
+ zmien 1
+ drukuj(4):btm(1),chr(1)
+ otworz 2,robo:nowy
+ drukuj(4):chr(2)
+ linia
+ posun 0:99
+ stop 1
+koniec

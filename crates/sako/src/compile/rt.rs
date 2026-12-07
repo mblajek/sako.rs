@@ -12,14 +12,16 @@ use super::asm::Image;
 use crate::ast::BinOp;
 use crate::hcode::HCode;
 use crate::interp::{
-    arith_binary, arith_convert, flt_error, fmt_int, logic_eval, print_value_fn, read_block_values,
-    read_number_value, std_eval, AbortCheck, Env, ErrorKind, Input, Output, RunError, SoftError,
-    StdFnId, Termination, Value,
+    arith_binary, arith_convert, flt_error, fmt_int, fmt_pm_value, open_signal, postmortem_print,
+    print_value_fn, program_error, read_block_values, read_number_value, std_eval,
+    termination_text_of, AbortCheck, Env, ErrorKind, Input, Output, ReelSet, RunError, SoftError,
+    StdFnId, Termination, Value, DEFAULT_DRUM_WORDS, DRUM_OUT_OF_RANGE_IS_ERROR, MAX_DRUM_WORDS,
+    POST_MORTEM_BLOCK_LIMIT, TAPE_ERROR_IS_FATAL,
 };
 use crate::kw6;
 use crate::num::flt48::{Flt48, FltError};
 use crate::num::int24::{Int24, OverflowFlag};
-use crate::num::octal::{fmt_octal_long, fmt_octal_short, OctWord};
+use crate::num::octal::{fmt_octal_long, fmt_octal_short};
 use crate::zam41::cpu::{Cpu, Stop};
 use std::cmp::Ordering;
 
@@ -29,8 +31,8 @@ use std::cmp::Ordering;
 pub const RT_BASE: u32 = 58;
 /// Odstęp wejść: słowo `RT_n` (ULR) i słowo pułapki `RT_n + 1`.
 pub const RT_STRIDE: u32 = 2;
-/// Liczba usług (słowa 58–97).
-pub const RT_COUNT: usize = 20;
+/// Liczba usług (słowa 58–103).
+pub const RT_COUNT: usize = 23;
 /// Pierwszy adres za wejściami usług.
 const RT_END: u32 = RT_BASE + RT_STRIDE * RT_COUNT as u32;
 
@@ -97,10 +99,37 @@ pub enum Service {
     DrukujWiersz,
     /// `DRUKUJ OKTALNIE x`. Parametry: 1 = całkowite, 0 = ułamkowe; adres `x`.
     DrukujOkt,
-    /// Zdanie logiczne `a [ wyrażenie`. Parametry: opis (indeks w [`Image::logics`], bit 23: cel
-    /// całkowity), adres celu, adresy zmiennych wyrażenia w kolejności występowania.
-    Logika,
+    /// Obrót cykliczny A (albo AM) o liczbę przesunięć spoza zakresu rozkazów `LCA`/`LCD`
+    /// z parametrem w B (zdania logiczne, `X*n` ze zmienną `n`, |n| > 23 albo > 47). Parametry:
+    /// opis (bit 0: AM jako 48 bitów, bit 1: przeciwny kierunek), adres liczby przesunięć.
+    Obrot,
+    /// Bęben (K5). Parametry: opis (bity 0–7: operacja 0 = ustaw adres bębnowy, 1 = zapis pozycji,
+    /// 2 = odczyt pozycji; bit 8: całkowita; bit 9: cały blok; bity 16–23: liczba dalszych
+    /// parametrów `k`), adres wartości (dla operacji 0 adres numeru słowa bębna), dla bloku adresy
+    /// `k − 1` wymiarów.
+    Beben,
+    /// Taśmy magnetyczne i `CHR`/`BTM` (K5). Parametry: opis (bity 0–7: operacja [`TAPE_OPEN`]…,
+    /// bity 8–15: argument operacji, bity 16–23: liczba dalszych parametrów), potem parametry
+    /// operacji (adres stacji itd.). Wynik (`CHR`, `BTM`, `ZAPISZ`) w A.
+    Tasma,
+    /// `IDZ DO ROZDZIALU n`. Parametr: adres numeru rozdziału.
+    Rozdzial,
 }
+
+/// Operacje usługi [`Service::Tasma`].
+pub const TAPE_OPEN: u32 = 1;
+pub const TAPE_WRITE: u32 = 2;
+pub const TAPE_CLOSE: u32 = 3;
+pub const TAPE_FIND: u32 = 4;
+pub const TAPE_SEEK: u32 = 5;
+pub const TAPE_FETCH: u32 = 6;
+pub const TAPE_CHANGE: u32 = 7;
+pub const TAPE_CHR: u32 = 8;
+pub const TAPE_BTM: u32 = 9;
+/// Operacje usługi [`Service::Beben`].
+pub const DRUM_POS: u32 = 0;
+pub const DRUM_WRITE: u32 = 1;
+pub const DRUM_READ: u32 = 2;
 
 impl Service {
     pub const ALL: [Service; RT_COUNT] = [
@@ -123,7 +152,10 @@ impl Service {
         Service::CzytajWiersz,
         Service::DrukujWiersz,
         Service::DrukujOkt,
-        Service::Logika,
+        Service::Obrot,
+        Service::Beben,
+        Service::Tasma,
+        Service::Rozdzial,
     ];
 
     pub fn index(self) -> u32 {
@@ -141,10 +173,18 @@ impl Service {
     /// Liczba słów parametrów; `None` dla usługi o zmiennej liczbie ([`Service::Std`]).
     pub fn params(self) -> Option<usize> {
         match self {
-            Service::DrukujInt | Service::Itof | Service::Fcmp | Service::Czytaj => Some(2),
+            Service::DrukujInt
+            | Service::Itof
+            | Service::Fcmp
+            | Service::Czytaj
+            | Service::Obrot => Some(2),
             Service::Koniec | Service::KoniecTekstu => Some(0),
             Service::DrukujFlt => Some(5),
-            Service::Std | Service::CzytajBlok | Service::Struktura | Service::Logika => None,
+            Service::Std
+            | Service::CzytajBlok
+            | Service::Struktura
+            | Service::Beben
+            | Service::Tasma => None,
             Service::DrukujOkt => Some(2),
             _ => Some(1),
         }
@@ -176,7 +216,12 @@ impl Service {
             Service::CzytajWiersz => "CZYTAJ WIERSZ: adres bloku",
             Service::DrukujWiersz => "DRUKUJ WIERSZ: adres bloku",
             Service::DrukujOkt => "DRUKUJ OKTALNIE: 1 = całkowite, adres x",
-            Service::Logika => "zdanie logiczne: opis (indeks, cel), adres celu, adresy zmiennych",
+            Service::Obrot => {
+                "obrót cykliczny A/AM o dowolną liczbę: opis (długie, kierunek), adres n"
+            }
+            Service::Beben => "bęben: opis (operacja, typ, k), adres, adresy wymiarów bloku",
+            Service::Tasma => "taśmy: opis (operacja, argument, k), parametry operacji",
+            Service::Rozdzial => "IDZ DO ROZDZIALU: adres numeru",
         }
     }
 
@@ -203,6 +248,11 @@ pub struct RunConfig {
     /// Domyślny rejestr kluczy (bit `n` = klucz `n`); czołówka `KLUCZE` ([`Image::header_keys`])
     /// ma pierwszeństwo [10 §2.4].
     pub keys: u32,
+    /// Wydruk przyczyny zakończenia i POST MORTEM po wykonaniu [10 §3.4].
+    pub postmortem: bool,
+    /// Liczba wykonań programu (`PROGRAM` w `PROBLEM`): ładunek `SAKOEXE2` nie ma tekstu
+    /// programu, więc niesie ją tu; `None` = z obrazu.
+    pub programs: Option<usize>,
 }
 
 impl Default for RunConfig {
@@ -211,6 +261,48 @@ impl Default for RunConfig {
             max_steps: DEFAULT_MAX_STEPS,
             abort: None,
             keys: 0,
+            postmortem: false,
+            programs: None,
+        }
+    }
+}
+
+/// Otoczenie wykonania poza pamięcią programu: bęben, taśmy, konsola operatora i bieżący rozdział.
+/// Tak jak w interpreterze bęben i taśmy trwają między kolejnymi wykonaniami `PROGRAM`.
+pub struct Host {
+    pub drum: Vec<u32>,
+    pub reels: ReelSet,
+    /// Komunikaty konsoli operatora (poza wydrukiem programu).
+    pub console: String,
+    /// Indeks bieżącego rozdziału w [`Image::chapters`].
+    pub chapter: usize,
+    /// Kursor bębna: adres kolejnej pozycji listy `PISZ`/`CZYTAJ` [G 154].
+    cursor: i64,
+}
+
+impl Default for Host {
+    fn default() -> Self {
+        Host {
+            drum: vec![0; DEFAULT_DRUM_WORDS],
+            reels: ReelSet::default(),
+            console: String::new(),
+            chapter: 0,
+            cursor: 0,
+        }
+    }
+}
+
+impl Host {
+    /// Ustawia pojemność bębna (jak [`Interp::set_drum_size`](crate::interp::Interp::set_drum_size)).
+    pub fn set_drum_size(&mut self, words: usize) {
+        self.drum.resize(words.min(MAX_DRUM_WORDS), 0);
+    }
+
+    /// Wpisuje początkowe słowa bębna od adresu 0.
+    pub fn set_drum_contents(&mut self, words: &[u32]) {
+        let n = words.len().min(self.drum.len());
+        for (d, w) in self.drum.iter_mut().zip(&words[..n]) {
+            *d = w & 0xFF_FFFF;
         }
     }
 }
@@ -306,8 +398,12 @@ pub fn run_machine(
     out: &mut dyn Output,
     cfg: &RunConfig,
 ) -> (Result<Termination, RunError>, Machine) {
+    run_host(img, input, out, cfg, &mut Host::default())
+}
+
+fn fresh_machine(img: &Image, cfg: &RunConfig) -> Machine {
     let keys = img.header_keys.unwrap_or(cfg.keys);
-    let mut m = Machine {
+    Machine {
         mem: img.mem.clone(),
         cpu: Cpu {
             lr: img.entry,
@@ -320,9 +416,105 @@ pub fn run_machine(
         },
         steps: 0,
         soft: Vec::new(),
+    }
+}
+
+/// Wejście do rozdziału: kod i zmienne wracają do obrazu początkowego (regeneracja [G 215]),
+/// dane `TABLICA` i zero ułamkowe są wpisywane, pole bloków poza tym zostaje [G 216].
+fn enter_chapter(img: &Image, m: &mut Machine, host: &mut Host, ci: usize) {
+    let c = &img.chapters[ci];
+    for (a, b) in [c.code, c.vars] {
+        let (a, b) = (a as usize, b as usize);
+        m.mem[a..b].copy_from_slice(&img.mem[a..b]);
+    }
+    for (addr, words) in &c.tables {
+        let a = *addr as usize;
+        m.mem[a..a + words.len()].copy_from_slice(words);
+    }
+    // Zero ułamkowe kanoniczne w parach, których nikt nie zapisał (obie połowy zerowe).
+    let (z1, z2) = Flt48::ZERO.to_words();
+    for &(addr, words) in &c.zero_flt {
+        for k in 0..(words / 2) {
+            let a = (addr + 2 * k) as usize;
+            if m.mem[a] == 0 && m.mem[a + 1] == 0 {
+                m.mem[a] = z1;
+                m.mem[a + 1] = z2;
+            }
+        }
+    }
+    host.chapter = ci;
+    m.cpu.lr = c.entry;
+}
+
+/// Wykonuje program (wszystkie wykonania `PROGRAM`, rozdziały, POST MORTEM) w danym otoczeniu.
+pub fn run_host(
+    img: &Image,
+    input: &mut dyn Input,
+    out: &mut dyn Output,
+    cfg: &RunConfig,
+    host: &mut Host,
+) -> (Result<Termination, RunError>, Machine) {
+    let mut m = fresh_machine(img, cfg);
+    let mut res;
+    let mut runs = 0;
+    loop {
+        runs += 1;
+        host.cursor = 0;
+        if let Some(c) = img.start_chapter {
+            enter_chapter(img, &mut m, host, c);
+        }
+        m.steps = 0;
+        res = exec(img, &mut m, host, input, out, cfg);
+        // Przerwanie błędem kończy całość; inaczej program ładuje się od nowa, bęben, taśmy i dane
+        // zostają [10 §1.1].
+        if res.is_err() || runs >= cfg.programs.unwrap_or(img.programs).max(1) {
+            break;
+        }
+        let soft = std::mem::take(&mut m.soft);
+        m = fresh_machine(img, cfg);
+        m.soft = soft;
+    }
+    if cfg.postmortem {
+        print_postmortem(img, &m, host, &res, out);
+    }
+    (res, m)
+}
+
+/// POST MORTEM: zmienne i bloki programu głównego bieżącego rozdziału [10 §3.4 (b)]. Zmienna bez
+/// przypisania w programie nie ma wartości [G 58] i jest pomijana (jak w interpreterze).
+fn print_postmortem(
+    img: &Image,
+    m: &Machine,
+    host: &Host,
+    res: &Result<Termination, RunError>,
+    out: &mut dyn Output,
+) {
+    let Some(c) = img.chapters.get(host.chapter) else {
+        return;
     };
-    let r = exec(img, &mut m, input, out, cfg);
-    (r, m)
+    let word = |a: u32| m.mem.get(a as usize).copied().unwrap_or(0);
+    let value = |a: u32, int: bool| {
+        fmt_pm_value(if int {
+            Value::Int(Int24::from_word(word(a)))
+        } else {
+            Value::Flt(Flt48::from_words(word(a), word(a + 1)))
+        })
+    };
+    let mut lines: Vec<(String, String)> = Vec::new();
+    for (name, addr, int, assigned) in &c.pm_vars {
+        if *assigned {
+            lines.push((crate::versions::display_text(name), value(*addr, *int)));
+        }
+    }
+    for (name, addr, int, elems) in &c.pm_blocks {
+        let w = if *int { 1 } else { 2 };
+        let vals: Vec<String> = (0..(*elems as usize).min(POST_MORTEM_BLOCK_LIMIT))
+            .map(|k| value(addr + (k as u32) * w, *int))
+            .collect();
+        lines.push((name.clone(), vals.join(" ")));
+    }
+    let number = c.number;
+    postmortem_print(&termination_text_of(number, res), lines, out);
 }
 
 /// Co zrobić po usłudze.
@@ -331,11 +523,14 @@ enum Next {
     Resume(u32),
     /// Koniec programu.
     End(Termination),
+    /// Skok pod adres (wejście do rozdziału).
+    Goto(u32),
 }
 
 fn exec(
     img: &Image,
     m: &mut Machine,
+    host: &mut Host,
     input: &mut dyn Input,
     out: &mut dyn Output,
     cfg: &RunConfig,
@@ -392,22 +587,18 @@ fn exec(
                         let h = imm(m, first).map_err(|s| stop_error(s, at_line))?;
                         match svc {
                             Service::Std | Service::CzytajBlok => 2 + ((h >> 8) & 0xFF),
+                            Service::Beben | Service::Tasma => 1 + ((h >> 16) & 0xFF),
                             Service::Struktura => {
                                 2 + (h & 0xFF) + ((h >> 8) & 0xFF) + ((h >> 16) & 1)
                             }
-                            _ => {
-                                let d =
-                                    img.logics.get((h & 0x7F_FFFF) as usize).ok_or_else(|| {
-                                        run_error(at_line, format!("zdanie logiczne {h}"))
-                                    })?;
-                                2 + d.flt.len() as u32
-                            }
+                            _ => unreachable!("usługa o stałej liczbie parametrów"),
                         }
                     }
                 };
-                match service(img, m, svc, first, input, out, at_line)? {
+                match service(img, m, host, svc, first, input, out, at_line)? {
                     Next::End(t) => return Ok(t),
                     Next::Resume(skip) => m.cpu.lr = first + n + skip,
+                    Next::Goto(a) => m.cpu.lr = a,
                 }
                 continue;
             }
@@ -560,9 +751,11 @@ fn store_value(m: &mut Machine, at: u32, v: Value) -> Result<(), Stop> {
 }
 
 /// Wykonuje usługę.
+#[allow(clippy::too_many_arguments)]
 fn service(
     img: &Image,
     m: &mut Machine,
+    host: &mut Host,
     svc: Service,
     first: u32,
     input: &mut dyn Input,
@@ -824,40 +1017,266 @@ fn service(
             };
             out.put_str(&text);
         }
-        Service::Logika => {
+        Service::Obrot => {
             let h = imm(m, first).map_err(st)?;
-            let desc = &img.logics[(h & 0x7F_FFFF) as usize];
-            let mut vals: Vec<Value> = Vec::with_capacity(desc.flt.len());
-            for (k, &flt) in desc.flt.iter().enumerate() {
-                let at = first + 2 + k as u32;
-                vals.push(if flt {
-                    Value::Flt(addr_flt(m, at).map_err(st)?)
-                } else {
-                    Value::Int(addr_value(m, at).map_err(st)?)
-                });
-            }
-            // Zmienne w kolejności występowania: `logic_eval` pyta o nie w tej samej kolejności.
-            let next = std::cell::Cell::new(0usize);
-            let w = logic_eval(
-                &desc.expr,
-                &|_, _| {
-                    let i = next.get();
-                    next.set(i + 1);
-                    Ok(vals[i])
-                },
-                line,
-            )?;
-            let (hi, lo) = match w {
-                OctWord::Short(a) => (a, 0),
-                OctWord::Long(a, b) => (a, b),
-            };
-            let v = if h & 0x80_0000 != 0 {
-                Value::Int(Int24::from_word(hi))
+            let n = i64::from(addr_value(m, first + 1).map_err(st)?.to_i32());
+            let n = if h & 2 != 0 { -n } else { n };
+            if h & 1 != 0 {
+                let v = (u64::from(m.cpu.a) << 24) | u64::from(m.cpu.m);
+                let r = crate::num::octal::rotate(v, n, 48);
+                m.cpu.a = (r >> 24) as u32 & 0xFF_FFFF;
+                m.cpu.m = r as u32 & 0xFF_FFFF;
             } else {
-                Value::Flt(Flt48::from_words(hi, lo))
-            };
-            store_value(m, first + 1, v).map_err(st)?;
+                m.cpu.a = crate::num::octal::rotate(u64::from(m.cpu.a), n, 24) as u32;
+            }
         }
+        Service::Beben => drum_service(m, host, first, line)?,
+        Service::Tasma => return tape_service(img, m, host, first, out, line),
+        Service::Rozdzial => {
+            let n = addr_value(m, first).map_err(st)?.to_i32();
+            // Błąd RN: nie istnieje rozdział o tym numerze; stop, przyczyna 2 [G 389, 10 §3.2].
+            let ci = u32::try_from(n)
+                .ok()
+                .and_then(|n| img.chapters.iter().position(|c| c.number == n))
+                .ok_or_else(|| {
+                    program_error(
+                        line,
+                        Some(HCode::Rn),
+                        format!("nie istnieje rozdział o numerze {n} (przyczyna 2)"),
+                    )
+                })?;
+            enter_chapter(img, m, host, ci);
+            return Ok(Next::Goto(img.chapters[ci].entry));
+        }
+    }
+    Ok(Next::Resume(0))
+}
+
+/// Liczba słów bloku z parametrów: `k` adresów wymiarów od `at`, razy 1 albo 2.
+fn block_size(m: &Machine, at: u32, k: u32, int: bool) -> Result<usize, Stop> {
+    let mut size = 1usize;
+    for j in 0..k {
+        let d = addr_value(m, at + j)?.to_i32();
+        size = size.saturating_mul(d.max(0) as usize);
+    }
+    Ok(size.saturating_mul(if int { 1 } else { 2 }))
+}
+
+/// Zakres `a .. a+n` bębna jako indeks początku albo `None` przy polityce ignorowania
+/// [`DRUM_OUT_OF_RANGE_IS_ERROR`] (jak `Interp::drum_span`).
+fn drum_span(
+    host: &Host,
+    a: i64,
+    n: usize,
+    line: u32,
+    op: &str,
+) -> Result<Option<usize>, RunError> {
+    if a >= 0 && (a as u64) + n as u64 <= host.drum.len() as u64 {
+        return Ok(Some(a as usize));
+    }
+    if DRUM_OUT_OF_RANGE_IS_ERROR {
+        Err(program_error(
+            line,
+            None,
+            format!(
+                "{op}: adres bębnowy {a}..{} poza pojemnością 0..{} (oryginał nie sygnalizował; PO 7.4, 09 §1.5)",
+                a + n as i64,
+                host.drum.len()
+            ),
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
+/// `PISZ NA BEBEN` / `CZYTAJ Z BEBNA`: pozycja listy (zmienna, element, blok) na kursorze bębna.
+fn drum_service(m: &mut Machine, host: &mut Host, first: u32, line: u32) -> Result<(), RunError> {
+    let st = |s: Stop| stop_error(s, line);
+    let h = imm(m, first).map_err(st)?;
+    let (op, int, block, k) = (h & 0xFF, h & 0x100 != 0, h & 0x200 != 0, (h >> 16) & 0xFF);
+    if op == DRUM_POS {
+        host.cursor = i64::from(addr_value(m, first + 1).map_err(st)?.to_i32());
+        return Ok(());
+    }
+    let base = param_addr(m, first + 1).map_err(st)?;
+    let n = if block {
+        block_size(m, first + 2, k - 1, int).map_err(st)?
+    } else if int {
+        1
+    } else {
+        2
+    };
+    let write = op == DRUM_WRITE;
+    let name = if write {
+        "PISZ NA BEBEN"
+    } else {
+        "CZYTAJ Z BEBNA"
+    };
+    let span = drum_span(host, host.cursor, n, line, name)?;
+    if write {
+        if let Some(at) = span {
+            for i in 0..n {
+                host.drum[at + i] = imm(m, base + i as u32).map_err(st)? & 0xFF_FFFF;
+            }
+        }
+    } else {
+        for i in 0..n {
+            let w = span.map_or(0, |at| host.drum[at + i]);
+            put(m, base + i as u32, w).map_err(st)?;
+        }
+    }
+    host.cursor += n as i64;
+    Ok(())
+}
+
+/// Błąd miękki po zdaniu taśmowym albo błąd twardy [`TAPE_ERROR_IS_FATAL`] [G 167, 390].
+fn tape_signal(
+    m: &mut Machine,
+    host: &Host,
+    st: usize,
+    code: Option<HCode>,
+    line: u32,
+) -> Result<(), RunError> {
+    let Some(code) = code else { return Ok(()) };
+    if TAPE_ERROR_IS_FATAL {
+        return Err(program_error(
+            line,
+            Some(code),
+            format!("taśma {st}: CHR = {}", host.reels.tapes[st].chr),
+        ));
+    }
+    m.soft.push(SoftError { code, line });
+    Ok(())
+}
+
+/// Bloki `ZAPISZ`/`POBIERZ`: od `at` `n` specyfikacji `[rank | int << 8, baza, wymiary…]`;
+/// zwraca `(baza, liczba słów)` każdego.
+fn tape_blocks(m: &Machine, mut at: u32, n: u32, line: u32) -> Result<Vec<(u32, usize)>, RunError> {
+    let st = |s: Stop| stop_error(s, line);
+    let mut v = Vec::new();
+    for _ in 0..n {
+        let d = imm(m, at).map_err(st)?;
+        let (rank, int) = (d & 0xFF, d & 0x100 != 0);
+        let base = param_addr(m, at + 1).map_err(st)?;
+        v.push((base, block_size(m, at + 2, rank, int).map_err(st)?));
+        at += 2 + rank;
+    }
+    Ok(v)
+}
+
+/// Taśmy magnetyczne, `CHR` i `BTM` (jak `interp/tape.rs`).
+fn tape_service(
+    img: &Image,
+    m: &mut Machine,
+    host: &mut Host,
+    first: u32,
+    out: &mut dyn Output,
+    line: u32,
+) -> Result<Next, RunError> {
+    let st = |s: Stop| stop_error(s, line);
+    let h = imm(m, first).map_err(st)?;
+    let (op, arg) = (h & 0xFF, (h >> 8) & 0xFF);
+    let station = ReelSet::check_station(addr_value(m, first + 1).map_err(st)?.to_i32(), line)?;
+    let text = |m: &Machine, at: u32| -> Result<String, RunError> {
+        let i = imm(m, at).map_err(st)? as usize;
+        img.texts
+            .get(i)
+            .cloned()
+            .ok_or_else(|| run_error(line, format!("taśma: brak tekstu {i}")))
+    };
+    match op {
+        TAPE_CHR | TAPE_BTM => {
+            let t = &host.reels.tapes[station];
+            let v = if op == TAPE_CHR { t.chr } else { t.head as i32 };
+            m.cpu.a = Int24::try_from_i32(v).unwrap_or(Int24::ZERO).to_word();
+        }
+        TAPE_OPEN => {
+            let s = addr_value(m, first + 2).map_err(st)?.to_i32().max(0) as u32;
+            let w = addr_value(m, first + 3).map_err(st)?.to_i32().max(0) as u32;
+            let y = text(m, first + 4)?;
+            let t = &mut host.reels.tapes[station];
+            match arg {
+                0 => t.open_start(&y, s, w),
+                1 => t.open_after_last(&y, s, w),
+                _ => t.open_replace(&text(m, first + 5)?, &y, s, w),
+            }
+            let code = open_signal(host.reels.tapes[station].chr);
+            tape_signal(m, host, station, code, line)?;
+        }
+        TAPE_WRITE => {
+            let blocks = tape_blocks(m, first + 2, arg, line)?;
+            let mut data = Vec::new();
+            for (base, n) in blocks {
+                let mut w = Vec::with_capacity(n);
+                for i in 0..n {
+                    w.push(imm(m, base + i as u32).map_err(st)?);
+                }
+                data.push(w);
+            }
+            let first_block = host.reels.tapes[station].write_data(&data);
+            m.cpu.a = first_block.map_or(0, |n| n as u32);
+        }
+        TAPE_CLOSE => {
+            host.reels.tapes[station].close(arg & 1 != 0);
+            let code = (host.reels.tapes[station].chr == 1).then_some(HCode::Xp);
+            tape_signal(m, host, station, code, line)?;
+        }
+        TAPE_FIND => {
+            let name = text(m, first + 2)?;
+            let s = addr_value(m, first + 3).map_err(st)?.to_i32().max(0) as u32;
+            let r = host.reels.tapes[station].find(&name, s);
+            let code = match r {
+                1 => Some(HCode::Xz),
+                3 => Some(HCode::Xc),
+                _ => None,
+            };
+            tape_signal(m, host, station, code, line)?;
+        }
+        TAPE_SEEK => {
+            let n = addr_value(m, first + 2).map_err(st)?.to_i32();
+            host.reels.seek(station, n, line, "POSUN")?;
+        }
+        TAPE_FETCH => {
+            let has_from = arg & 0x80 != 0;
+            let mut at = first + 2;
+            if has_from {
+                let n = addr_value(m, at).map_err(st)?.to_i32();
+                host.reels.seek(station, n, line, "POBIERZ")?;
+                at += 1;
+            }
+            let blocks = tape_blocks(m, at, arg & 0x7F, line)?;
+            let wants: Vec<usize> = blocks.iter().map(|b| b.1).collect();
+            let head = host.reels.tapes[station].head;
+            let g = host.reels.tapes[station]
+                .gather(head, &wants)
+                .map_err(|(k, got)| {
+                    program_error(
+                        line,
+                        None,
+                        format!(
+                            "POBIERZ: blok {} słów, a bloki TM dały {got} (G 171; PO 7.7)",
+                            wants[k]
+                        ),
+                    )
+                })?;
+            for (&(base, _), w) in blocks.iter().zip(&g.blocks) {
+                for (i, &x) in w.iter().enumerate() {
+                    put(m, base + i as u32, x).map_err(st)?;
+                }
+            }
+            let t = &mut host.reels.tapes[station];
+            t.head = g.head;
+            t.chr = g.chr;
+            let code = (g.chr == 4).then_some(HCode::Xc);
+            tape_signal(m, host, station, code, line)?;
+        }
+        TAPE_CHANGE => {
+            // Komunikat dla konsoli operatora, nie dla wydruku programu [09 §2.5, G 172–173].
+            let msg = host.reels.change_reel(station, line)?;
+            out.console(&msg);
+            host.console.push_str(&msg);
+        }
+        _ => return Err(run_error(line, format!("taśma: operacja {op}"))),
     }
     Ok(Next::Resume(0))
 }

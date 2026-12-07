@@ -1,0 +1,37 @@
+p:sako,program,zako;
+t:beben: zmienne, elementy, bloki, adres wyrazeniem.
+translacja
+rozdzial:0
+calkowite:i,j,k,c
+ blok(3):a,b
+ blok(4):c
+ blok(2,1):m
+ a(0)=1.5
+ a(1)=2.5
+ a(2)=3.5
+ a(3)=4.5
+ c(0)=10
+ c(1)=11
+ c(2)=12
+ c(3)=13
+ c(4)=14
+ k=20
+ pisz na beben od 5:k,*a
+ j=1
+ pisz na beben od 100:a(j),a(j+1),c(j+2),c(0),*c
+ pisz na beben od j+200:*c
+ czytaj z bebna od 5:i,*b
+ drukuj(3,0):i
+ *) drukuj(4,2):b(j)
+ powtorz:j=0(1)3
+ linia
+ czytaj z bebna od 100:b(2),b(3),c(4),c(1),m(1,1)
+ drukuj(3,0):c(4),c(1)
+ drukuj(4,2):b(2),b(3),m(1,1)
+ linia
+ czytaj z bebna od 201:*c
+ drukuj(3,0):c(0),c(1),c(4)
+ linia
+ czytaj z bebna od 100000:i
+ stop 1
+koniec

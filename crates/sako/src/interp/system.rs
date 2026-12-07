@@ -125,7 +125,7 @@ fn fmt_pm_flt(f: Flt48) -> String {
     )
 }
 
-fn fmt_pm_value(v: Value) -> String {
+pub(crate) fn fmt_pm_value(v: Value) -> String {
     match v {
         Value::Int(i) => i.to_i32().to_string(),
         Value::Flt(f) => fmt_pm_flt(f),
@@ -158,6 +158,13 @@ impl Interp<'_> {
     /// Przyczyna zakończenia: tekst jak z `ZAKO` [10 §3.4 (a)], bez adresu `LR` i czasu.
     pub fn termination_text(&self, res: &Result<Termination, RunError>) -> String {
         let chapter = self.chapters.get(self.cur_ch).map_or(0, |c| c.number);
+        termination_text_of(chapter, res)
+    }
+}
+
+/// Przyczyna zakończenia po numerze rozdziału (wspólna z kompilatorem, docs/kompilator.md §12).
+pub(crate) fn termination_text_of(chapter: u32, res: &Result<Termination, RunError>) -> String {
+    {
         match res {
             Ok(Termination::Stop(l)) => format!(
                 "PRZYCZYNA ZAKONCZENIA PROGRAMU SAKO STOP {} W ROZDZIALE {chapter}",
@@ -179,7 +186,25 @@ impl Interp<'_> {
             ),
         }
     }
+}
 
+/// Układ wydruku końcowego POST MORTEM (wiersze `====`, przyczyna, zmienne): wspólny z kompilatorem.
+pub(crate) fn postmortem_print(
+    termination: &str,
+    mut lines: Vec<(String, String)>,
+    out: &mut dyn Output,
+) {
+    lines.sort();
+    let bar = "=".repeat(64);
+    out.put_str(&format!("{bar}\n    {termination}\n{bar}\n"));
+    out.put_str("POST MORTEM.\n");
+    for (n, v) in lines {
+        out.put_str(&format!("{n:>4} {v}\n"));
+    }
+    out.put_str(&format!("{bar}\n"));
+}
+
+impl Interp<'_> {
     /// POST MORTEM: zmienne i bloki programu głównego bieżącego rozdziału (nazwa, wartość) bez
     /// adresów, alfabetycznie; bloki do [`POST_MORTEM_BLOCK_LIMIT`] elementów [10 §3.4 (b)].
     // PO 4.10: oryginał drukuje w kolejności deklaracji z adresami; tu adresów nie ma (kod poza

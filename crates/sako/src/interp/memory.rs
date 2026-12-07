@@ -1163,7 +1163,7 @@ pub(crate) fn logic_eval(
 }
 
 /// Przesunięcie cykliczne słowa o `n` bitów (dodatnie: w lewo) [G 148].
-pub(super) fn log_shift(w: OctWord, n: i64) -> OctWord {
+pub(crate) fn log_shift(w: OctWord, n: i64) -> OctWord {
     use crate::num::octal::rotate;
     match w {
         OctWord::Short(w) => OctWord::Short(rotate(u64::from(w), n, 24) as u32),
@@ -1172,7 +1172,7 @@ pub(super) fn log_shift(w: OctWord, n: i64) -> OctWord {
 }
 
 /// Negacja słowa logicznego [G 146].
-pub(super) fn log_not(w: OctWord) -> OctWord {
+pub(crate) fn log_not(w: OctWord) -> OctWord {
     match w {
         OctWord::Short(w) => OctWord::Short(!w & 0xFF_FFFF),
         l => OctWord::from_long(!l.to_long() & 0xFFFF_FFFF_FFFF),
@@ -1180,7 +1180,7 @@ pub(super) fn log_not(w: OctWord) -> OctWord {
 }
 
 /// Iloczyn (`and`) albo suma logiczna dwóch słów; krótkie z długim daje długie [G 146].
-pub(super) fn log_and_or(and: bool, a: OctWord, b: OctWord) -> OctWord {
+pub(crate) fn log_and_or(and: bool, a: OctWord, b: OctWord) -> OctWord {
     let f = |x: u64, y: u64| if and { x & y } else { x | y };
     match (a, b) {
         (OctWord::Short(x), OctWord::Short(y)) => {

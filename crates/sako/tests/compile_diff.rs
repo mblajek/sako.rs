@@ -13,7 +13,7 @@
 //! Porównanie zakończenia: `Termination` równe, a błędy: ten sam rodzaj, kod H i numer translatora
 //! (komunikaty mogą się różnić, np. wiersz).
 
-use sako::compile::{compile, run, RunConfig};
+use sako::compile::{compile, run_host, Host, RunConfig};
 use sako::hcode::HCode;
 use sako::interp::{ErrorKind, Interp, RunError, StringInput, Termination};
 use sako::parser::parse_program;
@@ -36,7 +36,7 @@ const KNOWN_DIFF: &[(&str, &str)] = &[
 ];
 
 /// Najmniejsza liczba ZGODNYCH (osiągnięty wynik; zmniejszenie oznacza regresję kompilatora).
-const MIN_AGREE: usize = 163;
+const MIN_AGREE: usize = 187;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Class {
@@ -109,21 +109,41 @@ fn diff_case(code: &str, data: &str) -> (Class, String) {
     };
     let image = image.expect("obraz");
     let mut o_int = String::new();
+    let (mut drum_int, mut soft_int) = (Vec::new(), Vec::new());
     let r_int = match Interp::new(&prog) {
-        Ok(mut it) => it.run(&mut StringInput::new(data), &mut o_int),
+        Ok(mut it) => {
+            let r = it.run(&mut StringInput::new(data), &mut o_int);
+            drum_int = it.drum().to_vec();
+            soft_int = it.soft_errors().to_vec();
+            r
+        }
         Err(e) => Err(e),
     };
     if matches!(&r_int, Err(e) if e.kind == ErrorKind::Unsupported) {
         return (Class::Skipped, "interpreter: nieobsługiwane".into());
     }
     let mut o_cmp = String::new();
-    let r_cmp = run(
+    let mut host = Host::default();
+    let (r_cmp, machine) = run_host(
         &image,
         &mut StringInput::new(data),
         &mut o_cmp,
         &RunConfig::default(),
+        &mut host,
     );
     let (ei, ec) = (end_of(r_int), end_of(r_cmp));
+    // Bęben i błędy miękkie (kody) też muszą się zgadzać.
+    let soft_int: Vec<_> = soft_int.iter().map(|s| s.code).collect();
+    let soft_cmp: Vec<_> = machine.soft.iter().map(|s| s.code).collect();
+    if o_int == o_cmp && ei == ec && drum_int != host.drum {
+        return (Class::Differ, "zawartość bębna po wykonaniu".into());
+    }
+    if o_int == o_cmp && ei == ec && soft_int != soft_cmp {
+        return (
+            Class::Differ,
+            format!("błędy miękkie: interpreter {soft_int:?}, kompilator {soft_cmp:?}"),
+        );
+    }
     if o_int == o_cmp && ei == ec {
         (Class::Agree, String::new())
     } else if o_int != o_cmp {
@@ -215,7 +235,7 @@ fn compiler_agrees_with_interpreter() {
             Class::Unsupported => {
                 eprintln!("ODMOWA {name}: {msg}");
                 let reason = msg
-                    .trim_start_matches("nieobsługiwane przez kompilator (K4): ")
+                    .trim_start_matches("nieobsługiwane przez kompilator (K5): ")
                     .to_string();
                 *unsupported_reasons.entry(reason).or_default() += 1;
             }

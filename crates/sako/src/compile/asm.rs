@@ -130,17 +130,68 @@ pub struct StructDesc {
     pub formal: bool,
 }
 
-/// Wyrażenie logiczne usługi `Logika`: pozycje i typ (ułamkowa = dwa słowa) każdej zmiennej
-/// w kolejności występowania (operandy i zmienne przesunięć).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LogicDesc {
-    pub expr: crate::ast::LogExpr,
-    pub flt: Vec<bool>,
+/// Rozdział w programie symbolicznym (K5): zakres kodu i zmiennych, który regeneruje się przy
+/// wejściu [G 215], dane tablic i zmienne programu głównego do POST MORTEM.
+#[derive(Clone, Debug)]
+pub struct ChapterMeta {
+    pub number: u32,
+    /// Początek i koniec kodu rozdziału (etykiety) oraz wejście (pierwsze zdanie programu głównego).
+    pub start: LabelId,
+    pub end: LabelId,
+    pub entry: LabelId,
+    /// Zakres zmiennych `[first, end)` (indeksy [`Program::add_var`]) rozdziału.
+    pub vars: (u32, u32),
+    /// Dane `TABLICA` (zawsze wpisywane przy wejściu) i zero ułamkowe (tylko pary zerowe): adresy
+    /// względne pola bloków.
+    pub tables: Vec<(u32, Vec<u32>)>,
+    pub zero_flt: Vec<(u32, u32)>,
+    /// Zmienne proste programu głównego do POST MORTEM: nazwa, symbol, całkowita, czy przypisywana
+    /// gdziekolwiek w programie głównym (zmienna bez przypisania nie ma wartości [G 58]).
+    pub pm_vars: Vec<PmVar>,
+    pub pm_blocks: Vec<PmBlock>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PmVar {
+    pub name: String,
+    pub sym: Sym,
+    pub int: bool,
+    pub assigned: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct PmBlock {
+    pub name: String,
+    pub rel: u32,
+    pub int: bool,
+    pub elems: u32,
+}
+
+/// Rozdział w obrazie (adresy bezwzględne): wejście, zakresy regenerowane przy wejściu i dane.
+#[derive(Clone, Debug)]
+pub struct ChapterInfo {
+    pub number: u32,
+    pub entry: u32,
+    /// Zakresy `[od, do)` odtwarzane z obrazu początkowego przy wejściu: kod i zmienne.
+    pub code: (u32, u32),
+    pub vars: (u32, u32),
+    pub tables: Vec<(u32, Vec<u32>)>,
+    pub zero_flt: Vec<(u32, u32)>,
+    /// POST MORTEM: zmienne (nazwa, adres, całkowita, przypisywana) i bloki (nazwa, adres, całkowity,
+    /// liczba elementów).
+    pub pm_vars: Vec<(String, u32, bool, bool)>,
+    pub pm_blocks: Vec<(String, u32, bool, u32)>,
 }
 
 /// Program symboliczny.
 #[derive(Clone, Debug, Default)]
 pub struct Program {
+    /// Rozdziały w kolejności tekstu i indeks rozdziału startowego (`KONIEC : n`).
+    pub chapters: Vec<ChapterMeta>,
+    pub start_chapter: usize,
+    pub programs: usize,
+    /// Wejście programu, gdy rozdział startowy nie istnieje (błąd RN).
+    pub entry_label: Option<LabelId>,
     items: Vec<Item>,
     /// Nazwa i znacznik „zawsze drukuj” (etykiety ze źródła) po numerze etykiety.
     labels: Vec<(String, bool)>,
@@ -166,7 +217,6 @@ pub struct Program {
     /// Dane początkowe zmiennych (indeks zmiennej, słowa); reszta zmiennych to zera.
     var_inits: Vec<(u32, Vec<u32>)>,
     pub structs: Vec<StructDesc>,
-    pub logics: Vec<LogicDesc>,
     /// Operand, którego wartość leży w B po ostatnim `UMB` (powtórny `UMB` tego samego operandu
     /// bez zmiany B i operandu jest pomijany); czyszczone na etykiecie i po usłudze.
     b_cache: Option<Operand>,
@@ -199,9 +249,16 @@ pub struct Image {
     pub errors: Vec<RtError>,
     /// Opisy `STRUKTURA` (adresy bezwzględne) i wyrażeń logicznych.
     pub structs: Vec<StructDesc>,
-    pub logics: Vec<LogicDesc>,
     pub mode: OverflowMode,
     pub header_keys: Option<u32>,
+    /// Rozdziały i rozdział startowy.
+    pub chapters: Vec<ChapterInfo>,
+    /// Dane programu po zdaniu `DANE` (czytane przed wejściem z zewnątrz) [§4.5].
+    pub data: Option<String>,
+    /// Rozdział startowy; `None`, gdy `KONIEC : n` wskazuje nieistniejący (wejście to błąd RN).
+    pub start_chapter: Option<usize>,
+    /// Liczba wykonań programu (`PROGRAM` w `PROBLEM`) [10 §1.1].
+    pub programs: usize,
     /// `(adres, wiersz źródła)` rosnąco po adresie.
     pub lines: Vec<(u32, u32)>,
     /// Zmienne proste: nazwa i adres.
@@ -305,6 +362,11 @@ impl Program {
             }
         };
         Sym::Const(i as u32)
+    }
+
+    /// Liczba dotąd dodanych zmiennych (indeks następnej).
+    pub fn var_count(&self) -> u32 {
+        self.vars.len() as u32
     }
 
     /// Zmienna prosta całkowita (jedno słowo); zwraca symbol (indeks = numer dodania).
@@ -430,8 +492,8 @@ impl Program {
         if layout.end as usize > ADDR_LIMIT {
             // Adres i B mają 15 bitów: większy obraz nie daje się zaadresować (K3).
             let mut e = link_error(format!(
-                "nieobsługiwane przez kompilator (K4): obraz programu ({} słów) przekracza pamięć adresowalną ({ADDR_LIMIT} słów)",
-                layout.end
+                "nieobsługiwane przez kompilator (K5): obraz programu ({} słów: kod {code}, stałe {n_const}, miejsca robocze {work_words}, zmienne {var_words}, pole bloków {}) przekracza pamięć adresowalną ({ADDR_LIMIT} słów)",
+                layout.end, self.pool_len
             ));
             e.kind = ErrorKind::Unsupported;
             return Err(e);
@@ -555,11 +617,54 @@ impl Program {
             let at = var_addr[*v as usize] as usize;
             mem[at..at + words.len()].copy_from_slice(words);
         }
-        for (rel, words) in &self.pool_init {
-            let at = (layout.pool_base + rel) as usize;
-            mem[at..at + words.len()].copy_from_slice(words);
-        }
+        // Dane `TABLICA` i zero ułamkowe wpisuje wykonanie przy wejściu do rozdziału [G 215].
+        let var_start = |i: u32| {
+            var_addr
+                .get(i as usize)
+                .copied()
+                .unwrap_or(layout.pool_base)
+        };
+        let label = |l: LabelId| label_addr[l as usize].unwrap_or(0);
+        let abs = |r: u32| layout.pool_base + r;
+        let chapters: Vec<ChapterInfo> = self
+            .chapters
+            .iter()
+            .map(|c| ChapterInfo {
+                number: c.number,
+                entry: label(c.entry),
+                code: (label(c.start), label(c.end)),
+                vars: (var_start(c.vars.0), var_start(c.vars.1)),
+                tables: c.tables.iter().map(|(r, w)| (abs(*r), w.clone())).collect(),
+                zero_flt: c.zero_flt.iter().map(|&(r, n)| (abs(r), n)).collect(),
+                pm_vars: c
+                    .pm_vars
+                    .iter()
+                    .filter_map(|v| match v.sym {
+                        Sym::Var(i) => {
+                            Some((v.name.clone(), var_addr[i as usize], v.int, v.assigned))
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                pm_blocks: c
+                    .pm_blocks
+                    .iter()
+                    .map(|b| (b.name.clone(), abs(b.rel), b.int, b.elems))
+                    .collect(),
+            })
+            .collect();
+        let entry = match self.entry_label {
+            Some(l) => label(l),
+            None => chapters
+                .get(self.start_chapter)
+                .map_or(CODE_BASE, |c| c.entry),
+        };
         Ok(Image {
+            chapters,
+            data: None,
+            start_chapter: (self.entry_label.is_none() && !self.chapters.is_empty())
+                .then_some(self.start_chapter),
+            programs: self.programs.max(1),
             structs: self
                 .structs
                 .iter()
@@ -569,9 +674,8 @@ impl Program {
                     ..d.clone()
                 })
                 .collect(),
-            logics: self.logics.clone(),
             mem,
-            entry: CODE_BASE,
+            entry,
             layout,
             texts: self.texts.clone(),
             stop_labels: self.stop_labels.clone(),

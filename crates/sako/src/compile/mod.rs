@@ -11,10 +11,11 @@
 
 pub mod asm;
 mod gen;
+mod image_io;
 pub mod rt;
 
 pub use asm::{Image, Item, LabelId, Layout, Operand, Param, Program, RtError, Sym, CODE_BASE};
-pub use rt::{run, run_machine, Machine, RunConfig, Service, RT_BASE};
+pub use rt::{run, run_host, run_machine, Host, Machine, RunConfig, Service, RT_BASE};
 
 use crate::ast::Program as Ast;
 use crate::interp::{Interp, RunError};
@@ -24,7 +25,19 @@ use crate::interp::{Interp, RunError};
 pub fn compile(prog: &Ast) -> Result<Image, RunError> {
     let interp = Interp::new(prog)?;
     let views = interp.k1_views();
-    gen::generate(prog, &views)?.link()
+    let start = interp.k1_start_chapter();
+    let mut img = gen::generate(prog, &views, start, interp.k1_start_number())?.link()?;
+    img.data = prog.data.clone();
+    Ok(img)
+}
+
+/// Listing SAS programu bez konsolidacji (też dla programu, którego obraz nie mieści się w pamięci
+/// adresowalnej): do diagnostyki rozmiaru kodu.
+pub fn listing(prog: &Ast) -> Result<String, RunError> {
+    let interp = Interp::new(prog)?;
+    let views = interp.k1_views();
+    let start = interp.k1_start_chapter();
+    Ok(gen::generate(prog, &views, start, interp.k1_start_number())?.listing())
 }
 
 #[cfg(test)]

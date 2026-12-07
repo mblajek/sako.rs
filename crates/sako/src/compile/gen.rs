@@ -12,9 +12,14 @@
 
 mod blocks;
 mod calls;
+mod host;
+mod logic;
 
-use super::asm::{LabelId, Operand, Param, Program, RtError, Sym};
-use super::rt::{std_code, Service, STD_MAX_ARGS, STD_POW};
+use super::asm::{ChapterMeta, LabelId, Operand, Param, PmBlock, PmVar, Program, RtError, Sym};
+use super::rt::{
+    std_code, Service, DRUM_READ, DRUM_WRITE, STD_MAX_ARGS, STD_POW, TAPE_BTM, TAPE_CHANGE,
+    TAPE_CHR, TAPE_CLOSE,
+};
 use crate::ast::{BinOp, Expr, LValue, Labeled, Program as Ast, ReadItem, Rel, Stmt, Target};
 use crate::ast::{FormalKind, Item};
 use crate::interp::{
@@ -86,7 +91,7 @@ fn unsupported(line: u32, what: impl std::fmt::Display) -> RunError {
         translator_code: None,
         cause: None,
         line,
-        message: format!("nieobsługiwane przez kompilator (K4): {what}"),
+        message: format!("nieobsługiwane przez kompilator (K5): {what}"),
     }
 }
 
@@ -117,6 +122,8 @@ struct UnitGen {
 
 struct Gen<'a> {
     ast: &'a Ast,
+    /// Widoki jednostek wszystkich rozdziałów i bieżącego rozdziału.
+    chapters: &'a [Vec<K1View>],
     views: &'a [K1View],
     /// Widok bieżącej jednostki.
     view: &'a K1View,
@@ -146,8 +153,18 @@ struct Gen<'a> {
     func_cands: Vec<FuncCand>,
     /// Adresy zastępcze funkcji języka (słowa `E'`, `E"`), etykiety po kluczu.
     std_sur: Vec<(String, LabelId)>,
+    /// Etykieta pierwszego zdania programu głównego bieżącego rozdziału (wejście).
+    main_entry: LabelId,
     line: u32,
     seq: u32,
+}
+
+/// Zmienna sterująca `POWTORZ`.
+#[derive(Clone, Copy)]
+struct LoopVar {
+    op: Operand,
+    slot: Option<u32>,
+    int: bool,
 }
 
 /// Cel wywołania przez funkcję formalną.
@@ -157,11 +174,20 @@ enum FuncCand {
     Std(String),
 }
 
-/// Generuje program symboliczny dla pierwszego rozdziału (program główny i podprogramy).
-pub(super) fn generate(ast: &Ast, views: &[K1View]) -> Result<Program, RunError> {
+/// Generuje program symboliczny: rozdziały po kolei (program główny i podprogramy każdego).
+/// `start` to indeks rozdziału startowego (`KONIEC : n`); `None` = rozdział o tym numerze nie
+/// istnieje i wykonanie zaczyna się błędem RN [G 389].
+pub(super) fn generate(
+    ast: &Ast,
+    chapters: &[Vec<K1View>],
+    start: Option<usize>,
+    start_number: Option<u32>,
+) -> Result<Program, RunError> {
+    let views = &chapters[0][..];
     let view = &views[0];
     let mut g = Gen {
         ast,
+        chapters,
         views,
         view,
         cur: 0,
@@ -179,41 +205,180 @@ pub(super) fn generate(ast: &Ast, views: &[K1View]) -> Result<Program, RunError>
         cyclic: Vec::new(),
         func_cands: Vec::new(),
         std_sur: Vec::new(),
+        main_entry: 0,
         line: 0,
         seq: 0,
     };
     g.out.mode = view.mode;
     g.out.header_keys = view.header_keys;
-    g.program()?;
+    g.out.programs = view.programs;
+    g.out.start_chapter = start.unwrap_or(0);
+    g.program(start, start_number)?;
     Ok(g.out)
 }
 
 impl Gen<'_> {
-    fn program(&mut self) -> Result<(), RunError> {
+    fn program(&mut self, start: Option<usize>, start_number: Option<u32>) -> Result<(), RunError> {
+        // Rozdział startowy nie istnieje: wykonanie zaczyna się błędem RN (stop, przyczyna 2).
+        if start.is_none() {
+            let l = self.out.new_label("START", true);
+            self.out.place(l);
+            self.out.entry_label = Some(l);
+            let n = start_number.unwrap_or(0);
+            let idx = self.out.errors.len() as u32;
+            self.out.errors.push(RtError {
+                message: format!("nie istnieje rozdział o numerze {n} (przyczyna 2)"),
+                code: Some(crate::hcode::HCode::Rn),
+                translator: None,
+                line: 0,
+            });
+            self.out.call(Service::Blad, &[Param::Imm(idx)]);
+        }
+        for ci in 0..self.chapters.len() {
+            self.chapter(ci)?;
+        }
+        self.emit_surrogates();
+        Ok(())
+    }
+
+    /// Kod jednego rozdziału: program główny i podprogramy; zakres kodu i zmiennych regeneruje
+    /// się przy wejściu do rozdziału [G 215].
+    fn chapter(&mut self, ci: usize) -> Result<(), RunError> {
+        self.views = &self.chapters[ci];
+        self.view = &self.views[0];
+        self.ug.clear();
+        self.cyclic.clear();
+        self.func_cands.clear();
         let v = self.view;
-        if v.chapters > 1 {
-            return Err(unsupported(
-                0,
-                "rozdziały (program ma więcej niż jeden rozdział)",
-            ));
-        }
-        if v.programs > 1 {
-            return Err(unsupported(0, "PROBLEM z wieloma wykonaniami programu"));
-        }
-        if let Some(n) = v.start_number {
-            if n != v.chapter_number {
-                return Err(unsupported(0, format!("KONIEC : {n} (rozdział startowy)")));
-            }
-        }
+        let start = self.out.new_label(format!("CH{}", v.chapter_number), true);
+        let end = self
+            .out
+            .new_label(format!("CH{}E", v.chapter_number), false);
+        self.out.place(start);
+        let first_var = self.out.var_count();
         self.analyze_calls();
         for u in 0..self.views.len() {
             self.alloc_unit(u);
         }
+        let mut tables: Vec<(u32, Vec<u32>)> = Vec::new();
+        for (rel, words) in &v.tables {
+            tables.push((*rel as u32, words.clone()));
+        }
+        self.out.pool_len = v.pool_len as u32;
+        let mut entry = None;
         for u in 0..self.views.len() {
             self.gen_unit(u)?;
+            if u == 0 {
+                entry = Some(self.main_entry);
+            }
         }
-        self.emit_surrogates();
+        self.out.place(end);
+        let v = self.view;
+        let mut zero_flt = Vec::new();
+        for &(rel, n) in &v.zero_flt {
+            zero_flt.push((rel as u32, n as u32));
+        }
+        for t in &tables {
+            self.out.pool_init.push(t.clone());
+        }
+        let (z1, z2) = Flt48::ZERO.to_words();
+        for &(rel, n) in &v.zero_flt {
+            let words = (0..n).map(|i| if i % 2 == 0 { z1 } else { z2 }).collect();
+            self.out.pool_init.push((rel as u32, words));
+        }
+        let (pm_vars, pm_blocks) = self.postmortem_data();
+        self.out.chapters.push(ChapterMeta {
+            number: v.chapter_number,
+            start,
+            end,
+            entry: entry.expect("program główny"),
+            vars: (first_var, self.out.var_count()),
+            tables,
+            zero_flt,
+            pm_vars,
+            pm_blocks,
+        });
         Ok(())
+    }
+
+    /// Zmienne i bloki programu głównego do POST MORTEM: zmienna bez przypisania w programie
+    /// głównym nie ma wartości [G 58] i nie jest drukowana (przybliżenie: interpreter pomija tylko
+    /// te, do których nie doszło w czasie wykonania).
+    fn postmortem_data(&mut self) -> (Vec<PmVar>, Vec<PmBlock>) {
+        let v = &self.views[0];
+        let assigned = self.assigned_slots();
+        let mut vars = Vec::new();
+        for (slot, name) in v.var_names.iter().enumerate() {
+            if v.blocks.iter().any(|b| &b.name == name) {
+                continue;
+            }
+            if let Operand {
+                sym: sym @ Sym::Var(_),
+                ..
+            } = self.ug[0].slot_ops[slot]
+            {
+                vars.push(PmVar {
+                    name: name.clone(),
+                    sym,
+                    int: v.var_int[slot],
+                    assigned: assigned.contains(&(slot as u32)),
+                });
+            }
+        }
+        let blocks = v
+            .blocks
+            .iter()
+            .filter(|b| !b.formal)
+            .map(|b| PmBlock {
+                name: b.name.clone(),
+                rel: b.rel as u32,
+                int: b.int,
+                elems: b.dims.iter().product::<usize>() as u32,
+            })
+            .collect();
+        (vars, blocks)
+    }
+
+    /// Sloty zmiennych programu głównego, do których przypisuje którekolwiek jego zdanie
+    /// (przypisanie, `POWTORZ`, `CZYTAJ`, odczyt z bębna, wynik formuły, zdanie logiczne).
+    fn assigned_slots(&self) -> std::collections::HashSet<u32> {
+        let v = &self.views[0];
+        let mut set = std::collections::HashSet::new();
+        let add_name = |set: &mut std::collections::HashSet<u32>, n: &crate::ast::Name| {
+            if let Some((s, _)) = v.simple_var(n) {
+                set.insert(s);
+            }
+        };
+        for s in &self.ast.sentences[v.start..v.end] {
+            match &s.node {
+                Stmt::Assign { value: e, .. } | Stmt::Powtorz { start: e, .. } => {
+                    if let K1Tgt::Slot { slot, .. } = &v.targets[e.id as usize] {
+                        set.insert(*slot);
+                    }
+                }
+                Stmt::Czytaj(its)
+                | Stmt::CzytajOktalnie(its)
+                | Stmt::CzytajZBebna { items: its, .. } => {
+                    for it in its {
+                        if let ReadItem::Var(LValue::Var(n)) = it {
+                            add_name(&mut set, n);
+                        }
+                    }
+                }
+                Stmt::LogicAssign { target, .. } => add_name(&mut set, target),
+                Stmt::ZapiszTasma {
+                    first: Some(LValue::Var(n)),
+                    ..
+                } => add_name(&mut set, n),
+                Stmt::Operacyjna { results, .. } => {
+                    for r in results {
+                        add_name(&mut set, &r.name);
+                    }
+                }
+                _ => {}
+            }
+        }
+        set
     }
 
     /// Przełącza generator na jednostkę `u` (stan wyrażeń i miejsc roboczych od nowa).
@@ -265,6 +430,7 @@ impl Gen<'_> {
             }
         }
         if main {
+            self.main_entry = self.fall[0];
             self.line = self.ast.sentences.get(v.start).map_or(0, |s| s.line);
         } else {
             self.unit_head()?;
@@ -273,6 +439,19 @@ impl Gen<'_> {
             let s = &self.ast.sentences[i];
             self.line = s.line;
             self.out.line(s.line);
+            // Zdanie `'`/`?` bez `URUCHAMIANIE` nie istnieje w programie wynikowym [G 221, 239];
+            // jego etykiety zostają (skok na nie trafia w pusty krok, PO 4.10).
+            if s.conditional && !v.conditional {
+                let idx = i - v.start;
+                self.out.place(self.fall[idx]);
+                if self.jump[idx] != self.fall[idx] {
+                    self.out.place(self.jump[idx]);
+                }
+                for &(p, _) in v.inits.get(i).map_or(&[][..], |l| l.as_slice()) {
+                    self.out.place(self.back[&p]);
+                }
+                continue;
+            }
             self.prologue(i)?;
             self.statement(i, s)?;
             debug_assert!(self.stack.is_empty());
@@ -353,32 +532,47 @@ impl Gen<'_> {
         };
         self.line = s.line;
         self.out.line(s.line);
-        let (slot, int) = self.loop_var(start)?;
+        let lv = self.loop_var(start)?;
         self.expr(start)?;
         let v = self.pop();
-        self.store_var(slot, int, v);
+        self.store_loop_var(lv, v);
         Ok(())
     }
 
-    /// Zmienna sterująca pętli: slot i czy całkowita.
-    fn loop_var(&self, start: &Expr) -> Result<(u32, bool), RunError> {
+    /// Zapis zmiennej sterującej pętli (zmienna prosta albo zerowy element bloku).
+    fn store_loop_var(&mut self, lv: LoopVar, v: Val) {
+        match lv.slot {
+            Some(slot) => self.store_var(slot, lv.int, v),
+            None => self.store_to(lv.op, lv.int, v),
+        }
+    }
+
+    /// Zmienna sterująca pętli: operand, slot (zmienna prosta) i czy całkowita.
+    fn loop_var(&self, start: &Expr) -> Result<LoopVar, RunError> {
         match &self.view.targets[start.id as usize] {
-            K1Tgt::Slot { slot, int } => Ok((*slot, *int)),
-            K1Tgt::Other(_) | K1Tgt::Block { .. } | K1Tgt::Elem { .. } => Err(unsupported(
+            K1Tgt::Slot { slot, int } => Ok(LoopVar {
+                op: self.slot_op(*slot),
+                slot: Some(*slot),
+                int: *int,
+            }),
+            // Nazwa bloku bez indeksów: element zerowy bloku [G 38].
+            K1Tgt::Block { id } if !self.view.blocks[*id as usize].formal => {
+                let b = &self.view.blocks[*id as usize];
+                Ok(LoopVar {
+                    op: Self::pool_operand(b.rel as i32),
+                    slot: None,
+                    int: b.int,
+                })
+            }
+            K1Tgt::Block { .. } | K1Tgt::Other(_) | K1Tgt::Elem { .. } => Err(unsupported(
                 self.line,
-                "POWTORZ ze zmienną sterującą spoza zmiennych prostych",
+                "POWTORZ ze zmienną sterującą spoza zmiennych prostych i zerowych elementów bloków",
             )),
         }
     }
 
     fn statement(&mut self, pc: usize, s: &Labeled<Stmt>) -> Result<(), RunError> {
         let line = s.line;
-        if s.conditional {
-            return Err(unsupported(
-                line,
-                "zdanie warunkowe (apostrof, URUCHAMIANIE)",
-            ));
-        }
         match &s.node {
             Stmt::Calkowite(_) => {}
             Stmt::Assign { value, .. } => match &self.view.targets[value.id as usize] {
@@ -518,6 +712,32 @@ impl Gen<'_> {
                 self.out.call(Service::Stop, &[Param::Imm(idx)]);
             }
             Stmt::Koniec(_) => self.out.call(Service::Koniec, &[]),
+            Stmt::KoniecRozdzialu => {}
+            Stmt::IdzDoRozdzialu(e) => self.idz_do_rozdzialu(e)?,
+            Stmt::PiszNaBeben { addr, items } => self.drum_list(DRUM_WRITE, addr, items)?,
+            Stmt::CzytajZBebna { addr, items } => self.drum_list(DRUM_READ, addr, items)?,
+            Stmt::Otworz { .. } => self.otworz(&s.node)?,
+            Stmt::ZapiszTasma {
+                station,
+                first,
+                blocks,
+            } => self.zapisz_tasma(station, first.as_ref(), blocks)?,
+            Stmt::Zamknij {
+                end_of_reel,
+                station,
+            } => self.tape_simple(TAPE_CLOSE | u32::from(*end_of_reel) << 8, station, &[])?,
+            Stmt::Znajdz {
+                station,
+                name,
+                section,
+            } => self.znajdz(station, name, section.as_ref())?,
+            Stmt::Posun { station, block } => self.posun(station, block)?,
+            Stmt::Pobierz {
+                station,
+                from,
+                blocks,
+            } => self.pobierz(station, from.as_ref(), blocks)?,
+            Stmt::Zmien(station) => self.tape_simple(TAPE_CHANGE, station, &[])?,
             Stmt::Wroc => self.wroc(),
             Stmt::Sas { raw, .. } => self.sas(pc, raw)?,
             Stmt::FuncValue { value, .. } => self.func_value(value)?,
@@ -709,12 +929,14 @@ impl Gen<'_> {
         step: &Expr,
         limit: &Expr,
     ) -> Result<(), RunError> {
-        let (slot, int) = self.loop_var(start)?;
+        let lv = self.loop_var(start)?;
+        let (int, slot) = (lv.int, lv.slot);
+        let _ = slot;
         let back = self.back[&pc];
         let exit = self.fall[pc + 1 - self.view.start];
         let cont = self.fresh_label("PS");
         let var = Val {
-            loc: Loc::Mem(self.slot_op(slot)),
+            loc: Loc::Mem(lv.op),
             flt: !int,
         };
         self.stack.push(var);
@@ -744,7 +966,7 @@ impl Gen<'_> {
         self.expr(step)?;
         self.binop(BinOp::Add)?;
         let v = self.pop();
-        self.store_var(slot, int, v);
+        self.store_loop_var(lv, v);
         self.out.ins("SKO", Sym::Label(back));
         Ok(())
     }
@@ -1412,6 +1634,10 @@ impl Gen<'_> {
         let mut vals: Vec<Val> = (0..argc).map(|_| self.pop()).collect();
         vals.reverse();
         let name = f.name();
+        if matches!(name.as_str(), "CHR" | "BTM") {
+            self.tape_function(name == "CHR", vals[0]);
+            return Ok(());
+        }
         if matches!(name.as_str(), "DIV" | "MOD") && vals.iter().all(|v| !v.flt) {
             self.div_mod(name == "DIV", vals[0], vals[1]);
             return Ok(());

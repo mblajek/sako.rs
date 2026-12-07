@@ -1,0 +1,13 @@
+p:sako,program,zako;
+t:idz do nieistniejacego rozdzialu.
+translacja
+rozdzial:0
+calkowite:k
+ k=5
+ tekst:
+przed
+ linia
+ idz do rozdzialu:k+4
+rozdzial:1
+ stop 1
+koniec

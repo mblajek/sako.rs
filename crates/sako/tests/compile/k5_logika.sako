@@ -1,0 +1,98 @@
+p:sako,program,zako;
+t:zdania logiczne jako rozkazy: krotkie, dlugie, obroty stale i zmienne.
+translacja
+rozdzial:0
+calkowite:i,j,k,n,m,r,c
+ blok(1):b
+ blok(1):c
+ i=5252525
+ j=1234567
+ b(0)=1.5
+ b(1)=-2.25
+ c(0)=77777
+ n=3
+ m=-5
+ r=30
+ k [ i ◊ j
+ drukuj oktalnie:k
+ linia
+ k [ i + j
+ drukuj oktalnie:k
+ linia
+ k [ -i ◊ j + c
+ drukuj oktalnie:k
+ linia
+ k [ i ◊ (-j) + (-i) ◊ j
+ drukuj oktalnie:k
+ linia
+ k [ i * 8
+ drukuj oktalnie:k
+ linia
+ k [ i * (-7)
+ drukuj oktalnie:k
+ linia
+ k [ i * 0
+ drukuj oktalnie:k
+ linia
+ k [ i * 30
+ drukuj oktalnie:k
+ linia
+ k [ j * n
+ drukuj oktalnie:k
+ linia
+ k [ j * (-n)
+ drukuj oktalnie:k
+ linia
+ k [ j * m
+ drukuj oktalnie:k
+ linia
+ k [ j * (-m)
+ drukuj oktalnie:k
+ linia
+ k [ j * r
+ drukuj oktalnie:k
+ linia
+ k [ j * (-r)
+ drukuj oktalnie:k
+ linia
+ x [ b + i
+ drukuj oktalnie:x
+ linia
+ x [ -b
+ drukuj oktalnie:x
+ linia
+ x [ b ◊ i
+ drukuj oktalnie:x
+ linia
+ x [ b * 5
+ drukuj oktalnie:x
+ linia
+ x [ b * n
+ drukuj oktalnie:x
+ linia
+ x [ b * (-m)
+ drukuj oktalnie:x
+ linia
+ x [ b * 50
+ drukuj oktalnie:x
+ linia
+ y [ i * 3 + j
+ drukuj oktalnie:y
+ linia
+ k [ b ◊ b
+ drukuj oktalnie:k
+ linia
+ k [ 777 + 12.34
+ drukuj oktalnie:k
+ linia
+ b [ i * m + 7
+ drukuj oktalnie:b(0)
+ linia
+ c [ b + i
+ drukuj oktalnie:c(0)
+ linia
+ k [ i * 1000
+ drukuj oktalnie:k
+ linia
+ stop 1
+koniec

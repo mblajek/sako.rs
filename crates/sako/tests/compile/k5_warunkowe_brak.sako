@@ -1,0 +1,21 @@
+p:sako,program,zako;
+t:zdania warunkowe bez uruchamiania (pomijane).
+translacja
+rozdzial:0
+calkowite:i,s
+ s=1
+'tekst:
+kontrola 1
+'linia
+ s=s+1
+?s=s+10
+ drukuj(4):s
+ linia
+ skocz do 2
+ tekst:
+pomin
+2)'tekst:
+koniec
+ linia
+ stop 1
+koniec

@@ -140,6 +140,7 @@ fn step_limit_counts_instructions() {
         max_steps: 100,
         abort: None,
         keys: 0,
+        ..Default::default()
     };
     let mut out = String::new();
     let e = run(&img, &mut StringInput::new(""), &mut out, &cfg).unwrap_err();
@@ -158,6 +159,7 @@ fn abort_check_stops_program() {
         max_steps: u64::MAX,
         abort: Some(AbortCheck(std::rc::Rc::new(|| Some("czas".to_string())))),
         keys: 0,
+        ..Default::default()
     };
     let mut out = String::new();
     let e = run(&img, &mut StringInput::new(""), &mut out, &cfg).unwrap_err();
@@ -416,7 +418,7 @@ fn unsupported_msg(body: &str) -> String {
     assert_eq!(e.kind, ErrorKind::Unsupported, "{e}");
     assert!(
         e.message
-            .starts_with("nieobsługiwane przez kompilator (K4): "),
+            .starts_with("nieobsługiwane przez kompilator (K5): "),
         "{e}"
     );
     e.message
@@ -424,7 +426,10 @@ fn unsupported_msg(body: &str) -> String {
 
 #[test]
 fn unsupported_constructs_are_reported() {
-    assert!(unsupported_msg(" a=chr(1)\n stop 1\n").contains("CHR"));
+    assert!(
+        unsupported_msg(" calkowite:i\n gdy klucz i:1,inaczej nastepny\n1) stop 1\n")
+            .contains("KLUCZ")
+    );
 }
 
 #[test]
@@ -581,5 +586,89 @@ fn adr_is_block_address() {
 fn tablica_data_is_in_image() {
     let (img, m) = run_src(" calkowite:b,s\n tablica(1,1):b\n1 2\n3 4\n*\n s=b(1,1)\n stop 1\n");
     assert_eq!(m.int_var(&img, "S"), Some(4));
-    assert_eq!(img.mem[img.layout.pool_base as usize + 2], 3);
+    // Dane tablic wpisuje wykonanie przy wejściu do rozdziału [G 215].
+    assert_eq!(m.mem[img.layout.pool_base as usize + 2], 3);
+}
+
+/// K5: obraz zapisany do bajtów i odczytany wykonuje się tak samo (plik `SAKOEXE2`); ucięty albo
+/// uszkodzony obraz to błąd, nie panika.
+#[test]
+fn image_bytes_roundtrip() {
+    let src = "p:sako,program,zako;\nt:x.\ntranslacja\nrozdzial:0\ncalkowite:i,k\n blok(2):a\n \
+               tablica(1):b\n1.5 2.5\n*\n pisz na beben od 3:i,b(1)\n i=i+4\n tekst:\nabc\n \
+               drukuj(4):i\n linia\n idz do rozdzialu:1\nrozdzial:1\ncalkowite:k\n drukuj(4):k\n \
+               stop 1\nkoniec\n";
+    let img = compile(&parse_program(src).unwrap()).unwrap();
+    let bytes = img.to_bytes();
+    let back = Image::from_bytes(&bytes).unwrap();
+    assert_eq!(back.mem, img.mem);
+    assert_eq!((back.entry, back.layout), (img.entry, img.layout));
+    let (mut o1, mut o2) = (String::new(), String::new());
+    let r1 = run(
+        &img,
+        &mut StringInput::new(""),
+        &mut o1,
+        &RunConfig::default(),
+    );
+    let r2 = run(
+        &back,
+        &mut StringInput::new(""),
+        &mut o2,
+        &RunConfig::default(),
+    );
+    assert_eq!((r1, o1), (r2, o2));
+    for n in [0, 3, 4, 8, 40, bytes.len() / 2, bytes.len() - 1] {
+        assert!(Image::from_bytes(&bytes[..n]).is_err(), "ucięcie do {n}");
+    }
+    let mut bad = bytes.clone();
+    bad[0] = b'X';
+    assert!(Image::from_bytes(&bad).is_err());
+    let mut more = bytes;
+    more.push(0);
+    assert!(Image::from_bytes(&more).is_err());
+}
+
+/// K5: wydruk przyczyny zakończenia i POST MORTEM jak w interpreterze (zmienne przypisane
+/// w programie głównym, bloki do 15 elementów).
+#[test]
+fn postmortem_matches_interpreter() {
+    let src = "p:sako,program,zako;\nt:x.\ntranslacja\nrozdzial:0\ncalkowite:i,n\n blok(2):a\n \
+               blok(1):b\n i=7\n n=i-9\n a(0)=1.5\n a(2)=2.25\n b(1)=0.1\n stop 2A\nkoniec\n";
+    let prog = parse_program(src).unwrap();
+    let mut it = crate::interp::Interp::new(&prog).unwrap();
+    it.set_postmortem(true);
+    let mut o_int = String::new();
+    it.run(&mut StringInput::new(""), &mut o_int).unwrap();
+    let img = compile(&prog).unwrap();
+    let cfg = RunConfig {
+        postmortem: true,
+        ..Default::default()
+    };
+    let mut o_cmp = String::new();
+    run(&img, &mut StringInput::new(""), &mut o_cmp, &cfg).unwrap();
+    assert!(o_int.contains("POST MORTEM."), "{o_int}");
+    assert_eq!(o_cmp, o_int);
+}
+
+/// K5: `PROGRAM` wielokrotnie: pamięć programu od nowa, bęben trwa.
+#[test]
+fn problem_with_many_programs_keeps_drum() {
+    let src = "p:sako,program,program,zako;\nt:x.\ntranslacja\nrozdzial:0\ncalkowite:n\n \
+               czytaj z bebna od 0:n\n n=n+1\n pisz na beben od 0:n\n drukuj(3):n\n linia\n \
+               stop 1\nkoniec\n";
+    let prog = parse_program(src).unwrap();
+    let img = compile(&prog).unwrap();
+    assert_eq!(img.programs, 2);
+    let mut out = String::new();
+    let mut host = Host::default();
+    let (r, _) = run_host(
+        &img,
+        &mut StringInput::new(""),
+        &mut out,
+        &RunConfig::default(),
+        &mut host,
+    );
+    assert_eq!(r, Ok(Termination::Stop(Some("1".into()))));
+    assert_eq!(out, "   1\n   2\n");
+    assert_eq!(host.drum[0], 2);
 }

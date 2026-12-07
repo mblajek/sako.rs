@@ -51,15 +51,16 @@ pub(crate) use k1::{
     stmt_label, tekst_of, tekst_wierszy_of, K1Block, K1Call, K1Formal, K1Op, K1Sum, K1Target,
     K1Tgt, K1View,
 };
-pub(crate) use memory::{logic_eval, read_block_values};
+pub(crate) use memory::{log_and_or, log_not, log_shift, read_block_values};
 mod dbl;
 pub(crate) use dbl::is_dbl_function;
 mod drum;
 mod system;
 mod tape;
 pub use drum::{DEFAULT_DRUM_WORDS, DRUM_OUT_OF_RANGE_IS_ERROR, MAX_DRUM_WORDS};
+pub(crate) use tape::open_signal;
 pub use tape::{
-    MemoryReelStore, ReelStore, Tape, TapeBlock, DEFAULT_TAPE_WORDS, TAPE_BLOCK_WORDS,
+    MemoryReelStore, ReelSet, ReelStore, Tape, TapeBlock, DEFAULT_TAPE_WORDS, TAPE_BLOCK_WORDS,
     TAPE_ERROR_IS_FATAL,
 };
 
@@ -70,6 +71,7 @@ use memory::{parse_octal_value, plan_chapter, BlockDecl, UnitIn};
 pub use memory::{IL_IS_FATAL, MAX_POOL_WORDS, OUT_OF_POOL_IS_ERROR};
 pub use sas::{SAS_FLOAT_TRAPS_SAKO, SAS_LIST_CUMULATIVE, SAS_SHARES_OVERFLOW, SYS_WORDS};
 pub use system::POST_MORTEM_BLOCK_LIMIT;
+pub(crate) use system::{fmt_pm_value, postmortem_print, termination_text_of};
 use system::{header_conditional, header_programs, Conditional};
 use units::{fkey, split, BlockId, Chapter, Ctx, Flow, Io, Unit, UnitSpan};
 pub use units::{MAX_CHAPTERS, RECURSION_IS_ERROR, STRICT_TYPES, UNSET_VALUE_IS_ERROR};
@@ -278,18 +280,8 @@ pub struct Interp<'p> {
     cur: usize,
     /// Bęben: słowa 24-bitowe, trwa między rozdziałami i wykonaniami [09 §1].
     drum: Vec<u32>,
-    /// Taśmy magnetyczne stacji 0–7: założona (bieżąca) szpula każdej stacji [09 §2].
-    tapes: Vec<Tape>,
-    /// Magazyn w pamięci: komplety szpul stacji bez magazynu zewnętrznego; miejsce szpuli
-    /// założonej na stacji jest w nim puste, bo szpula leży w `tapes[s]`.
-    mem_reels: MemoryReelStore,
-    /// Magazyn zewnętrzny (np. pliki w CLI) i liczba szpul kompletu każdej stacji, którą obsługuje
-    /// (0 = stacja w magazynie pamięciowym).
-    ext_reels: Option<Box<dyn ReelStore>>,
-    ext_kit: Vec<usize>,
-    /// Czy szpula `tapes[s]` jest założona z magazynu zewnętrznego (do zwolnienia na końcu).
-    ext_mounted: Vec<bool>,
-    reel_cur: Vec<usize>,
+    /// Taśmy magnetyczne stacji 0–7 i magazyny szpul [09 §2].
+    rs: ReelSet,
     /// `URUCHAMIANIE`: które zdania warunkowe są tłumaczone [10 §2.3].
     conditional: Conditional,
     /// Liczba wykonań programu (`PROGRAM` w `PROBLEM`) [10 §1.1].
@@ -543,12 +535,7 @@ impl<'p> Interp<'p> {
             sas_macros: macros,
             cur: 0,
             drum: vec![0; DEFAULT_DRUM_WORDS],
-            tapes: vec![Tape::default(); 8],
-            mem_reels: MemoryReelStore::default(),
-            ext_reels: None,
-            ext_kit: vec![0; 8],
-            ext_mounted: vec![false; 8],
-            reel_cur: vec![0; 8],
+            rs: ReelSet::default(),
             conditional: header_conditional(prog)?,
             programs: header_programs(prog),
             postmortem: false,

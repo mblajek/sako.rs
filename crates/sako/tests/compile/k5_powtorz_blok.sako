@@ -1,0 +1,20 @@
+p:sako,program,zako;
+t:powtorz ze zmienna sterujaca bedaca blokiem.
+translacja
+rozdzial:0
+calkowite:s
+ blok(0):i
+ blok(0):x
+ s=0
+ *) s=s+1
+ powtorz:i=1.0(1.0)5.0
+ drukuj(4):s
+ drukuj(4,1):i
+ linia
+ *) s=s+1
+ powtorz:x=1.0(0.5)3.0
+ drukuj(4):s
+ drukuj(4,2):x
+ linia
+ stop 1
+koniec

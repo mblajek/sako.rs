@@ -106,7 +106,7 @@ impl Output for StdoutOutput {
 const USAGE: &str =
     "użycie: sako [-k] [--sas PLIK] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--limit S:N|K:N] [--postmortem] kod.sako
   -k, --kompiluj      wykonaj kod maszynowy ZAM-41 z kompilatora zamiast interpretera
-                      (etap K3: bez podprogramów, rozdziałów, bębna i taśm; reszta: kod wyjścia 3)
+                      (z -z: plik wykonywalny z gotowym kodem maszynowym, bez parsowania)
       --sas PLIK      zapisz listing SAS skompilowanego programu (włącza -k)
   -z, --zbuduj PLIK   zamiast uruchamiać, zbuduj samodzielny plik wykonywalny
       --limit S:N     limit czasu w sekundach, także ułamek (domyślnie S:60, S:0 = bez limitu)
@@ -511,10 +511,6 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if args.build.is_some() && args.compile {
-        eprintln!("sako: -z z -k (plik wykonywalny z kodem maszynowym) to etap K5, jeszcze niezaimplementowany");
-        return ExitCode::from(2);
-    }
     if args.build.is_some() {
         return match make_bundle(&args) {
             Ok(()) => ExitCode::SUCCESS,
@@ -553,7 +549,7 @@ fn main() -> ExitCode {
     };
     execute(
         &args.program,
-        &source,
+        Code::Source(&source),
         &settings,
         None,
         args.data.as_deref(),
@@ -593,7 +589,15 @@ fn make_bundle(args: &Args) -> Result<(), String> {
     }
     let read = |p: &str| std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"));
     let source = read(&args.program)?;
-    sako::parser::parse_program(&source).map_err(|e| format!("{}: {e}", args.program))?;
+    // `-z -k`: ładunek niesie kod maszynowy ZAM-41 (`SAKOEXE2`), program jest tłumaczony teraz.
+    let image = if args.compile {
+        let img = sako::runner::compile_source(&source)
+            .map_err(|f| format!("{}: {}", args.program, f.error))?;
+        Some(img.to_bytes())
+    } else {
+        sako::parser::parse_program(&source).map_err(|e| format!("{}: {e}", args.program))?;
+        None
+    };
     let mut settings = load_settings(args.machine.as_deref())?;
     if args.drum.is_some() {
         settings.drum = args.drum.clone();
@@ -605,7 +609,12 @@ fn make_bundle(args: &Args) -> Result<(), String> {
         parse_drum(d)?;
     }
     let payload = bundle::Payload {
-        program: source,
+        program: if image.is_some() {
+            String::new()
+        } else {
+            source
+        },
+        image,
         data: args.data.as_deref().map(read).transpose()?,
         keys: settings.keys,
         drum: settings.drum.unwrap_or_default(),
@@ -736,9 +745,22 @@ fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
         eprintln!("sako: {m}");
         return ExitCode::from(2);
     }
+    // `SAKOEXE2`: gotowy obraz, bez parsowania i analizy.
+    let image = match p.image.as_deref().map(sako::compile::Image::from_bytes) {
+        Some(Ok(i)) => Some(i),
+        Some(Err(m)) => {
+            eprintln!("sako: ładunek pliku jest uszkodzony: {m}");
+            return ExitCode::from(2);
+        }
+        None => None,
+    };
+    let code = match &image {
+        Some(i) => Code::Image(i),
+        None => Code::Source(&p.program),
+    };
     execute(
         "program",
-        &p.program,
+        code,
         &settings,
         p.data.as_deref(),
         data_file.as_deref(),
@@ -761,19 +783,25 @@ fn time_abort(secs: Option<f64>, pause: Pause) -> Option<sako::interp::AbortChec
     })))
 }
 
+/// Co wykonać: tekst programu (interpreter albo kompilacja przy starcie) albo gotowy obraz ZAM-41.
+enum Code<'a> {
+    Source(&'a str),
+    Image(&'a sako::compile::Image),
+}
+
 /// Wspólne wykonanie programu (CLI i plik z osadzonym programem).
 /// Dane: z programu (po `DANE`), potem plik `data_file` (nadpisuje osadzone), potem `embedded_data`, na końcu stdin (§4.5).
 fn execute(
     name: &str,
-    source: &str,
+    code: Code<'_>,
     settings: &Settings,
     embedded_data: Option<&str>,
     data_file: Option<&str>,
 ) -> ExitCode {
-    if let Some(path) = &settings.sas {
-        match sako::runner::compile_source(source) {
-            Ok(img) => {
-                if let Err(e) = std::fs::write(path, &img.listing) {
+    if let (Some(path), Code::Source(source)) = (&settings.sas, &code) {
+        match sako::runner::listing_source(source) {
+            Ok(listing) => {
+                if let Err(e) = std::fs::write(path, &listing) {
                     eprintln!("sako: {path}: {e}");
                     return ExitCode::from(2);
                 }
@@ -865,7 +893,10 @@ fn execute(
     };
 
     let mut out = StdoutOutput(std::io::LineWriter::new(std::io::stdout()));
-    let outcome = run_program(source, &run, open_input, &mut out, reels);
+    let outcome = match code {
+        Code::Source(source) => run_program(source, &run, open_input, &mut out, reels),
+        Code::Image(image) => sako::runner::run_image(image, &run, open_input, &mut out, reels),
+    };
     let _ = out.0.flush();
     if let Err(f) = &outcome.result {
         match f.phase {

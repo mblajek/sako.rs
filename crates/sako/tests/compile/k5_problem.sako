@@ -1,0 +1,22 @@
+p:sako,program,program,program,zako;
+t:kilka wykonan programu, beben trwa.
+translacja
+rozdzial:0
+calkowite:i,n,a
+ blok(2):a
+ i=i+1
+ czytaj z bebna od 0:n
+ n=n+1
+ pisz na beben od 0:n
+ a(i)=a(i)+1
+ drukuj(4):i,n,a(0)
+ linia
+ czytaj:i
+ drukuj(4):i
+ linia
+ stop 1
+dane
+5
+6
+7
+koniec

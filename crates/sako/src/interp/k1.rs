@@ -126,12 +126,11 @@ pub(crate) struct K1Block {
 
 /// Dane programu o jednym rozdziale i jednym programie głównym potrzebne generatorowi.
 pub(crate) struct K1View {
-    /// Liczba rozdziałów i jednostek w pierwszym rozdziale.
-    pub chapters: usize,
-    /// Numer pierwszego rozdziału, `KONIEC : n` i liczba wykonań `PROBLEM : … PROGRAM`.
+    /// Numer rozdziału i liczba wykonań `PROBLEM : … PROGRAM`.
     pub chapter_number: u32,
-    pub start_number: Option<u32>,
     pub programs: usize,
+    /// Czy zdania warunkowe (`'`, `?`) są w tym rozdziale tłumaczone (`URUCHAMIANIE`) [10 §2.3].
+    pub conditional: bool,
     /// Zakres zdań programu głównego pierwszego rozdziału `[start, end)`.
     pub start: usize,
     pub end: usize,
@@ -250,7 +249,7 @@ fn k1_op(op: &Op) -> K1Op {
         Op::Neg => K1Op::Neg,
         Op::Bin(b) => K1Op::Bin(*b),
         Op::Std {
-            f: f @ (StdFn::Chr | StdFn::Btm | StdFn::Unsupported(_)),
+            f: f @ StdFn::Unsupported(_),
             ..
         } => K1Op::Other(format!("funkcja {}", f.name())),
         Op::Std { f, argc } => K1Op::Std { f: *f, argc: *argc },
@@ -289,9 +288,27 @@ fn k1_op(op: &Op) -> K1Op {
 }
 
 impl Interp<'_> {
-    /// Widoki dla kompilatora: po jednym na jednostkę pierwszego rozdziału (0 = program główny).
-    pub(crate) fn k1_views(&self) -> Vec<K1View> {
-        let ch = &self.chapters[0];
+    /// Widoki dla kompilatora: dla każdego rozdziału po jednym na jednostkę (0 = program główny).
+    pub(crate) fn k1_views(&self) -> Vec<Vec<K1View>> {
+        (0..self.chapters.len())
+            .map(|ci| self.k1_chapter_views(ci))
+            .collect()
+    }
+
+    /// Indeks rozdziału startowego (`KONIEC : n`), `None` gdy numer nie istnieje.
+    pub(crate) fn k1_start_chapter(&self) -> Option<usize> {
+        match self.start_number {
+            None => Some(0),
+            Some(n) => self.find_chapter(i64::from(n)),
+        }
+    }
+
+    pub(crate) fn k1_start_number(&self) -> Option<u32> {
+        self.start_number
+    }
+
+    fn k1_chapter_views(&self, ci: usize) -> Vec<K1View> {
+        let ch = &self.chapters[ci];
         let shift = self.pool_shift;
         let tgt = |t: &Tgt| match t {
             Tgt::Slot { slot, int } => K1Tgt::Slot {
@@ -466,9 +483,8 @@ impl Interp<'_> {
                 pool_top: self.pool_top - shift,
                 tables: tables.clone(),
                 zero_flt: zero_flt.clone(),
-                chapters: self.chapters.len(),
+                conditional: self.conditional.allows(ch.number),
                 chapter_number: ch.number,
-                start_number: self.start_number,
                 programs: self.programs,
                 start: unit.start,
                 end: unit.end,
