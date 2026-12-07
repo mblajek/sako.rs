@@ -1,6 +1,6 @@
 # Kompilator SAKO → ZAM-41: projekt (M9)
 
-Stan: etapy K1 (§8), K2 (§9), K3 (§10) i K4 (§11) zrobione, K5 w projekcie. Skróty linków jak w [interpreter.md](interpreter.md): `06`, `08`, `13`, `ARCH` = [zam-41/architektura.md](zam-41/architektura.md), `ROZK` = [zam-41/rozkazy.md](zam-41/rozkazy.md), `PO` = [pytania-otwarte](sako/pytania-otwarte.md).
+Stan: etapy K1 (§8), K2 (§9), K3 (§10), K4 (§11) i K5 (§12–15) zrobione. Skróty linków jak w [interpreter.md](interpreter.md): `06`, `08`, `13`, `ARCH` = [zam-41/architektura.md](zam-41/architektura.md), `ROZK` = [zam-41/rozkazy.md](zam-41/rozkazy.md), `PO` = [pytania-otwarte](sako/pytania-otwarte.md).
 
 ## 1. Cel
 
@@ -83,7 +83,7 @@ Zmienne proste mają w skompilowanym programie stałe adresy, więc wstawki SAS 
 | K2 **[zrobiony, §9]** | ułamkowe, konwersje, funkcje standardowe (usługi), `POWTORZ` z gwiazdkami, `GDY BYL NADMIAR`, `GDY KLUCZ` | większość programów bez bloków i podprogramów |
 | K3 **[zrobiony, §10]** | bloki, `TABLICA`, `STRUKTURA`, `CZYTAJ`/`DRUKUJ` bloków, przypisanie wielokrotne, zdania logiczne | JL 2–8 |
 | K4 **[zrobiony, §11]** | podprogramy, funkcje, funkcje formalne, `PODSTAW`, wstawki SAS bez kopiowania, `SUM`/`ILN` | JL 9–11, SB |
-| K5 | rozdziały, bęben, taśmy, `CZYTAJ`, POST MORTEM, plik wykonywalny `-z -k` | cały korpus |
+| K5 **[zrobiony, §12–15]** | rozdziały, bęben, taśmy, `CZYTAJ`, POST MORTEM, zdania warunkowe, wielokrotne `PROGRAM`, zdania logiczne jako rozkazy, plik wykonywalny `-z -k` | cały korpus |
 
 ## 8. Stan K1
 
@@ -276,3 +276,36 @@ ID')    0 / SKO ID' + 6 / 0 0 0 0
 **Czasy** (`--limit S:0`, release, bez narzutu kontenera): `rnd.sako` interpreter 0,067 s, `-k` 0,061 s; `hash.sako` 0,517 s / 0,501 s (dominuje usługa `Logika`); `call.sako` 0,038 s / 0,024 s; `fcall.sako` 0,026 s / 0,024 s.
 
 **Najpilniejsze dla K5:** rozdziały i `IDZ DO ROZDZIALU` (5 odmów, obraz kodu wymieniany przy wejściu), bęben (3), zdania warunkowe, `-z -k` (plik wykonywalny); usługa `Logika` jako kod (`hash.sako`), a poza tym wspólny rząd bloków formalnych bez kompromisu (słowo rzędu u wołającego).
+
+## 12. Stan K5
+
+Kod: `compile/gen/host.rs` (bęben, taśmy, `CHR`/`BTM`, `IDZ DO ROZDZIALU`), `gen/logic.rs` (zdania logiczne), `gen.rs` (`chapter`, rozdziały po kolei), `rt.rs` (`Host`, `run_host`, usługi), `image_io.rs` (obraz ↔ bajty), `interp/tape.rs` (`ReelSet`, wspólny z interpreterem). Interpreter bez zmian zachowania (korpus `from_books` 127/15/0/10).
+
+**Rozdziały.** Wszystkie rozdziały leżą w jednym obrazie (kod każdego po kolei, wspólne pole bloków na końcu). `Image::chapters` opisuje zakres kodu, zmiennych i dane `TABLICA`/zero ułamkowe rozdziału. Wejście (start, `IDZ DO ROZDZIALU`) odtwarza kod i zmienne rozdziału z obrazu początkowego (regeneracja [G 215]), wpisuje tablice, pole bloków zostaje [G 216]. Brak rozdziału o danym numerze to błąd `RN` (także `KONIEC : n`). Zmienna ułamkowa bez wartości ma w obrazie zero kanoniczne (bęben i taśma dostają te same słowa co z interpretera).
+
+**`Host`** (`rt.rs`): bęben (`Vec<u32>`), `ReelSet` (taśmy i magazyn szpul), konsola, bieżący rozdział, kursor bębna. `run_host` wykonuje wszystkie wykonania `PROGRAM` (pamięć od nowa, bęben i taśmy zostają), rozdziały i POST MORTEM (`RunConfig::postmortem`; zmienna bez przypisania w programie głównym jest pomijana, przybliżenie statyczne). `runner::run_image` to wspólna ścieżka `-k` i `SAKOEXE2`: bęben w pliku z blokadą, taśmy i klucze ustawia CLI jak dla interpretera. Harness porównuje też końcowy bęben i kody błędów miękkich.
+
+**Nowe usługi** (RT_COUNT = 23, adres 58 + 2n): 19 `Obrot` (zastąpiła `Logika`), 20 `Beben` (opis: operacja 0 ustaw kursor / 1 zapis / 2 odczyt, typ, blok, liczba parametrów), 21 `Tasma` (operacje `TAPE_*`: `OTWORZ`, `ZAPISZ` (numer bloku w A), `ZAMKNIJ`, `ZNAJDZ`, `POSUN`, `POBIERZ`, `ZMIEN`, `CHR`, `BTM` (wynik w A)), 22 `Rozdzial`. Elementy bloków z indeksem zmiennym idą przez miejsce robocze i B (jak `CZYTAJ`).
+
+**Pozostałe.** Zdania warunkowe: pomijane bez `URUCHAMIANIE` (etykiety zostają). `POWTORZ` ze zmienną sterującą będącą zerowym elementem bloku. Formuła operacyjna i `PODSTAW` przez funkcję formalną (wybór celu po `E'` jak przy wywołaniu w wyrażeniu). `CHR`/`BTM` w wyrażeniach.
+
+**Wynik harnessu:** ZGODNE 189, RÓŻNE 2 (znane: `bloki_ujemny_poza`, `k4_sas_sin`), NIEOBSŁUGIWANE 0. Własne programy: `tests/compile/k5_*.sako`.
+
+## 13. Plik wykonywalny `-z -k` (`SAKOEXE2`)
+
+`sako -z PLIK -k prog.sako` tłumaczy program przy budowie (błąd translacji = brak pliku) i dopisuje do binarki ładunek z obrazem (`Image::to_bytes`, format `SKIM` v1: pamięć po 3 bajty, teksty, błędy wykonania, opisy `STRUKTURA`, rozdziały, tablica wierszy, makra SAS, dane po `DANE`; bez listingu). Stopka: wersja 2, `SAKOEXE2`; flaga ładunku bit 4. Reszta ustawień (klucze, bęben, taśmy, czekanie, limit, POST MORTEM, `-d`) jak w `SAKOEXE1`. Uruchomienie nie parsuje ani nie analizuje programu; `Image::from_bytes` sprawdza zakresy. Testy: `sako-cli/tests/bundle.rs` (`compiled_bundle_*`), `bundle.rs` (znacznik ↔ rodzaj ładunku), `compile/tests.rs::image_bytes_roundtrip`.
+
+## 14. Zdania logiczne jako rozkazy
+
+`a [ w` bez usługi gospodarza: słowo krótkie w A, długie w AM; `◊` = `MNL`, `+` = `DOL`, negacja = `OSL` z maską 0xFFFFFF (dla długich osobno na A i M przez `ZAM`), obrót o stałą = `LCA`/`LCD`, obrót o zmienną: liczba do B, `PEB 23` (47), `PPB`, `LCA 0 +`/`PCA 0 +`; |n| poza zakresem wywołuje `Obrot`. Stałe są składane przy kompilacji funkcjami interpretera (`log_and_or`, `log_not`, `log_shift`). Wynik bit w bit jak w interpreterze (`k5_logika.sako`).
+
+**Pomiar** (`--limit S:0`, release, kontener): `hash.sako` interpreter 0,15 s, `-k` 0,32 s; `rnd.sako` 0,021 s / 0,042 s; wydruki równe. Kompilat jest ok. 2× wolniejszy: koszt to wywołania podprogramów (ok. 330 rozkazów na `RND`, ~13 ns na rozkaz emulatora), nie logika. Możliwe zyski: pomijanie znaczników `*_OK` wyników przy statycznie pewnym przypisaniu (ok. 20% rozkazów), szybszy `Cpu::step`.
+
+## 15. Odbiór: framework laravel
+
+`make -s test SAKO="$PWD/sako-k"` i `make build` **nie przechodzą**: kompilator odmawia, bo obraz nie mieści się w pamięci adresowalnej ZAM-41 (adres i B mają 15 bitów, 32768 słów). `build.sako`: 244 186 słów (kod 167 482, pole bloków 72 662, zmienne 2 247); `build-dev.sako`: 303 276 (kod 209 051, pole bloków 89 641). Więc `./req.sh` nie ma czego mierzyć; interpreter: 19 passed.
+
+Czego brakuje (lista):
+1. Pole bloków (72–90 tys. słów statycznych bloków podprogramów) przekracza pamięć samo, bez kodu; to ograniczenie architektury, nie kompilatora. Wymagałoby przeróbki programu (rozdziały, bęben) albo rozszerzenia maszyny (poza specyfikacją).
+2. Kod: ok. 10,7 tys. gałęzi rozdzielacza funkcji formalnych (`FN…`, każde wywołanie przez funkcję formalną powtarza podstawienie argumentów dla każdego kandydata, ~200 tys. słów) oraz ok. 20,7 tys. wywołań błędów `SSL RT7` (2 słowa każde, w tym nieosiągalne niezgodności rodzajów). Zmniejszenie wymaga wspólnego podstawienia przez B (`PZA 2+2k +` względem `E'`) z kontrolą rodzaju w czasie wykonania i współdzielenia stubów błędów; nawet wtedy 1. blokuje.
+3. Diagnostyka: `sako -k --sas plik.sas` zapisuje listing także dla zbyt dużego obrazu, a komunikat odmowy podaje podział (kod/stałe/miejsca robocze/zmienne/pole).
