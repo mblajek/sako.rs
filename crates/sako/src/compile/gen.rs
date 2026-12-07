@@ -12,6 +12,7 @@
 
 mod blocks;
 mod calls;
+mod hooks;
 mod host;
 mod logic;
 
@@ -118,6 +119,9 @@ struct UnitGen {
     res_flags: Vec<(u32, Operand)>,
     /// Znacznik aktywności (tylko jednostki mogące wywołać same siebie: kontrola rekurencji).
     active: Option<Operand>,
+    /// Kontrola rekurencji i znacznik aktywności w samym podprogramie (prolog i `WROC`), a nie
+    /// u każdego wołającego: jednostki z `active` bez wstawek SAS (wstawka może wracać sama).
+    self_check: bool,
 }
 
 struct Gen<'a> {
@@ -145,8 +149,17 @@ struct Gen<'a> {
     chap: u32,
     /// Miejsca robocze, których `release` nie zwalnia (indeksy przypisania wielokrotnego).
     pinned: Vec<u32>,
-    /// Wejścia na końcowe wywołania błędów (skoki do wnętrza zasięgu, zły numer w `SKOCZ WEDLUG`).
-    stubs: Vec<(LabelId, u32)>,
+    /// Operandy usług wyliczone w bieżącym zdaniu (`int_operand`): zwalniane po zdaniu.
+    stmt_temps: Vec<Val>,
+    /// Wejścia na końcowe wywołania błędów (skoki do wnętrza zasięgu, zły numer w `SKOCZ WEDLUG`)
+    /// z opisem błędu (wiersz 0: wiersz rozkazu wywołania).
+    stubs: Vec<(LabelId, RtError)>,
+    /// Wspólne zaczepy błędów i kontroli bieżącego rozdziału (`gen/hooks.rs`).
+    hooks: hooks::Hooks,
+    /// Liczba wywołań błędów wygenerowanych dotąd (czy podstawienie argumentów zgłasza błąd).
+    raised: u32,
+    /// Pierwsza pozycja programu w bieżącym rozdziale (użycia zaczepów liczy `emit_hooks`).
+    chapter_item: usize,
     /// Ścieżki wolne sprawdzenia wartości funkcji: etykieta, znacznik, błędy (brak, rodzaj).
     slow: Vec<(LabelId, Operand, LabelId, LabelId)>,
     /// Jednostki, które mogą (pośrednio) wywołać same siebie.
@@ -203,7 +216,11 @@ pub(super) fn generate(
         work_base: 0,
         chap: 0,
         pinned: Vec::new(),
+        stmt_temps: Vec::new(),
         stubs: Vec::new(),
+        hooks: Default::default(),
+        raised: 0,
+        chapter_item: 0,
         slow: Vec::new(),
         cyclic: Vec::new(),
         func_cands: Vec::new(),
@@ -217,6 +234,7 @@ pub(super) fn generate(
     g.out.programs = view.programs;
     g.out.start_chapter = start.unwrap_or(0);
     g.program(start, start_number)?;
+    g.out.optimize();
     Ok(g.out)
 }
 
@@ -261,6 +279,7 @@ impl Gen<'_> {
             .out
             .new_label(format!("CH{}E", v.chapter_number), false);
         self.out.place(start);
+        self.chapter_item = self.out.mark();
         let first_var = self.out.var_count();
         self.analyze_calls();
         for u in 0..self.views.len() {
@@ -279,6 +298,7 @@ impl Gen<'_> {
             }
         }
         self.emit_surrogates();
+        self.emit_hooks();
         self.out.place(end);
         let v = self.view;
         let mut zero_flt = Vec::new();
@@ -463,6 +483,9 @@ impl Gen<'_> {
             }
             self.prologue(i)?;
             self.statement(i, s)?;
+            for v in std::mem::take(&mut self.stmt_temps) {
+                self.release(v);
+            }
             debug_assert!(self.stack.is_empty());
         }
         // Koniec jednostki: `KONIEC` tuż za zakresem albo koniec tekstu [exec: end_of_unit];
@@ -475,12 +498,17 @@ impl Gen<'_> {
         let next = self.ast.sentences.get(v.end).map(|s| &s.node);
         let empty_main = main && v.start >= v.end;
         if !empty_main && (!main || matches!(next, Some(Stmt::Podprogram { .. }))) {
+            // Wiersz zdania za jednostką (następny `PODPROGRAM`, `KONIEC`), jak w interpreterze
+            // (`end_of_unit`); znacznik, żeby błąd poszedł przez zaczep rozdziału.
             self.line = self
                 .ast
                 .sentences
-                .get(v.end.wrapping_sub(1))
+                .get(v.end)
+                .or(self.ast.sentences.last())
                 .map_or(0, |s| s.line);
-            self.runtime_error(
+            self.out.line(self.line);
+            self.raise(
+                None,
                 "wykonanie spadło poza koniec jednostki: brak WROC lub STOP przed następnym podprogramem (G 197–198)",
             );
         } else {
@@ -492,10 +520,7 @@ impl Gen<'_> {
         }
         self.emit_slow();
         // Wywołania błędów, do których skaczą zdania.
-        for (l, idx) in std::mem::take(&mut self.stubs) {
-            self.out.place(l);
-            self.out.call(Service::Blad, &[Param::Imm(idx)]);
-        }
+        self.emit_stubs();
         self.work_base += self.work_used.len() as u32;
         Ok(())
     }
@@ -695,7 +720,7 @@ impl Gen<'_> {
                         let v = self.pop();
                         if v.flt {
                             self.release(v);
-                            self.runtime_error("argument musi być całkowite, a jest ułamkowe");
+                            self.raise(None, "argument musi być całkowite, a jest ułamkowe");
                             return Ok(());
                         }
                         self.in_memory(v)
@@ -777,7 +802,8 @@ impl Gen<'_> {
                         .any(|&(st, p)| !(st..=p).contains(&pc));
                 if into {
                     let line = self.ast.sentences[i].line;
-                    return self.error_stub(
+                    return self.stub_label(
+                        None,
                         "skok do wnętrza zasięgu POWTORZ z zewnątrz (G 94, 98)",
                         line,
                     );
@@ -785,33 +811,6 @@ impl Gen<'_> {
                 self.jump[i - start]
             }
         }
-    }
-
-    /// Etykieta wywołania błędu wykonania (umieszczane na końcu programu).
-    fn error_stub(&mut self, msg: &str, line: u32) -> LabelId {
-        let idx = self.out.errors.len() as u32;
-        self.out.errors.push(RtError {
-            message: msg.to_string(),
-            code: None,
-            translator: None,
-            line,
-        });
-        self.seq += 1;
-        let l = self.out.new_label(format!("ERR{}", self.seq), false);
-        self.stubs.push((l, idx));
-        l
-    }
-
-    /// Wywołanie błędu wykonania w tym miejscu (typ wyniku znany przy kompilacji).
-    fn runtime_error(&mut self, msg: &str) {
-        let idx = self.out.errors.len() as u32;
-        self.out.errors.push(RtError {
-            message: msg.to_string(),
-            code: None,
-            translator: None,
-            line: self.line,
-        });
-        self.out.call(Service::Blad, &[Param::Imm(idx)]);
     }
 
     // --- Zdania sterujące -------------------------------------------------------------------
@@ -831,7 +830,10 @@ impl Gen<'_> {
         let v = self.pop();
         if v.flt {
             self.release(v);
-            self.runtime_error("numer w SKOCZ WEDLUG musi być całkowite, a jest ułamkowe");
+            self.raise(
+                None,
+                "numer w SKOCZ WEDLUG musi być całkowite, a jest ułamkowe",
+            );
             return Ok(());
         }
         let n = targets.len() as u32;
@@ -840,23 +842,25 @@ impl Gen<'_> {
             let k = Int24::from_word(w).to_i32();
             let l = match usize::try_from(k).ok().and_then(|k| labels.get(k)) {
                 Some(&l) => l,
-                None => self.error_stub(
+                None => self.stub_label(
+                    None,
                     &format!(
                         "SKOCZ WEDLUG: numer {k} poza zakresem 0..{} (przyczyna 511)",
                         n - 1
                     ),
-                    0,
+                    self.line,
                 ),
             };
             self.out.ins("SKO", Sym::Label(l));
             return Ok(());
         }
-        let err = self.error_stub(
+        let err = self.stub_label(
+            None,
             &format!(
                 "SKOCZ WEDLUG: numer poza zakresem 0..{} (przyczyna 511)",
                 n - 1
             ),
-            0,
+            self.line,
         );
         let table = self.fresh_label("SW");
         // Numer bez −0 (znak B rozstrzyga o błędzie) do B.
@@ -896,7 +900,9 @@ impl Gen<'_> {
             Rel::Greater => (no, yes, no),
             Rel::Equal => (no, no, yes),
         };
-        self.compare(l, r, lt, gt, eq);
+        // Za zdaniem stoi etykieta przejścia następnego zdania.
+        let fall = self.fall.get(pc + 1 - self.view.start).copied();
+        self.compare(l, r, lt, gt, eq, fall);
         Ok(())
     }
 
@@ -916,7 +922,11 @@ impl Gen<'_> {
         let yes = self.dest(then_, pc);
         let no = self.dest(else_, pc);
         if !(0..24).contains(&k) {
-            let e = self.error_stub(&format!("GDY KLUCZ: numer {k} poza zakresem 0..23"), 0);
+            let e = self.stub_label(
+                None,
+                &format!("GDY KLUCZ: numer {k} poza zakresem 0..23"),
+                self.line,
+            );
             self.out.ins("SKO", Sym::Label(e));
             return Ok(());
         }
@@ -953,7 +963,7 @@ impl Gen<'_> {
         let l = self.pop();
         let i = self.pop();
         if !i.flt && !l.flt {
-            self.compare(i, l, cont, cont, exit);
+            self.compare(i, l, cont, cont, exit, Some(cont));
         } else {
             // |k/2| > |i − l| → koniec.
             self.stack.push(i);
@@ -968,7 +978,7 @@ impl Gen<'_> {
             self.binop(BinOp::Div)?;
             self.abs_flt();
             let half = self.pop();
-            self.compare(half, diff, cont, exit, cont);
+            self.compare(half, diff, cont, exit, cont, Some(cont));
         }
         self.out.place(cont);
         self.stack.push(var);
@@ -1021,7 +1031,7 @@ impl Gen<'_> {
                     let v = self.pop();
                     self.release(v);
                 }
-                self.runtime_error("parametr DRUKUJ musi być całkowite, a jest ułamkowe");
+                self.raise(None, "parametr DRUKUJ musi być całkowite, a jest ułamkowe");
                 continue;
             }
             self.expr(it)?;
@@ -1032,7 +1042,10 @@ impl Gen<'_> {
             }
             if params.len() == 1 {
                 if x.flt {
-                    self.runtime_error("DRUKUJ (a1): wartość musi być całkowita, a jest ułamkowa");
+                    self.raise(
+                        None,
+                        "DRUKUJ (a1): wartość musi być całkowita, a jest ułamkowa",
+                    );
                 } else {
                     let (pa, px) = (self.addr(vals[0]), self.addr(x));
                     self.out
@@ -1070,11 +1083,21 @@ impl Gen<'_> {
     // --- Porównania -------------------------------------------------------------------------
 
     /// Trójgałęziowe porównanie `l` z `r`: skok na `lt`, `gt` albo `eq`.
-    fn compare(&mut self, l: Val, r: Val, lt: LabelId, gt: LabelId, eq: LabelId) {
+    /// Porównanie i skok na `lt`/`gt`/`eq`; `fall` to etykieta tuż za kodem porównania (jeśli
+    /// wiadomo), na którą skok jest zbędny.
+    fn compare(
+        &mut self,
+        l: Val,
+        r: Val,
+        lt: LabelId,
+        gt: LabelId,
+        eq: LabelId,
+        fall: Option<LabelId>,
+    ) {
         if l.flt || r.flt {
             self.compare_flt(l, r, lt, gt, eq);
         } else {
-            self.compare_int(l, r, lt, gt, eq);
+            self.compare_int(l, r, lt, gt, eq, fall);
         }
     }
 
@@ -1092,7 +1115,15 @@ impl Gen<'_> {
     /// od +0, więc przy obu stronach zmiennych zera sprowadzane są do +0 (`x + 0`). Gdy jedna
     /// strona jest niezerową stałą, −0 nie ma znaczenia i normalizacji nie ma. Porównanie nie
     /// liczy różnicy, więc nie ma nadmiaru [rozkazy §4, POB].
-    fn compare_int(&mut self, l: Val, r: Val, lt: LabelId, gt: LabelId, eq: LabelId) {
+    fn compare_int(
+        &mut self,
+        l: Val,
+        r: Val,
+        lt: LabelId,
+        gt: LabelId,
+        eq: LabelId,
+        fall: Option<LabelId>,
+    ) {
         let zero = |v: Val| matches!(v.loc, Loc::Const(w, _) if w & MAG_MASK == 0);
         let nonzero_const = |v: Val| matches!(v.loc, Loc::Const(w, _) if w & MAG_MASK != 0);
         if zero(l) && zero(r) {
@@ -1106,53 +1137,108 @@ impl Gen<'_> {
             self.zero_branch(neg, pos, eq);
             return;
         }
+        if lt == gt && fall == Some(lt) {
+            self.equal_int(l, r, lt, eq);
+            return;
+        }
         let norm = !(nonzero_const(l) || nonzero_const(r));
-        // Pierwszy operand do B (ten z A, jeśli któryś w A), drugi jako słowo pamięci dla `POB`.
-        let (first, second, swapped) = if r.is_acc() && !l.is_acc() {
-            (r, l, true)
+        // `b` do B (zwykle przez A), `p` jako słowo pamięci dla `POB`; `(x1, x2)` to cele
+        // „b < p” i „b > p”.
+        let (p, x1, x2) = if norm && (gt == eq || lt == eq) {
+            // Dwa operandy zmienne, a `=` idzie tam co `<` albo `>`: wystarczy `+ 0` jednego
+            // z nich. `POB` daje dla zer (b = −0, p = +0) → „<” i (b = +0, p = −0) → „>”. Po
+            // `+ 0` na b zostaje tylko drugi przypadek, dobry, gdy „b > p” prowadzi do `eq`.
+            let (nb, p, x1, x2) = if gt == eq {
+                (l, r, lt, gt)
+            } else {
+                (r, l, gt, lt)
+            };
+            let p = if p.is_acc() { self.in_memory(p) } else { p };
+            let z = self.constant(0);
+            self.load_acc(nb);
+            self.out.ins("DOA", z);
+            self.out.ins("ZBA", Operand::new(Sym::Abs(0)));
+            (p, x1, x2)
         } else {
-            (l, r, false)
-        };
-        match first.loc {
-            Loc::Const(..) => {
-                let a = self.addr(first);
-                self.out.ins("UMB", a);
-            }
-            Loc::Acc => {
-                if norm {
+            // Pierwszy operand do B (ten z A, jeśli któryś w A); przy dwóch zmiennych oba `+ 0`.
+            let (first, second, swapped) = if r.is_acc() && !l.is_acc() {
+                (r, l, true)
+            } else {
+                (l, r, false)
+            };
+            match first.loc {
+                Loc::Const(..) => {
+                    let a = self.addr(first);
+                    self.out.ins("UMB", a);
+                }
+                Loc::Acc => {
+                    if norm {
+                        let z = self.constant(0);
+                        self.out.ins("DOA", z);
+                    }
+                    self.out.ins("ZBA", Operand::new(Sym::Abs(0)));
+                }
+                _ if norm => {
+                    self.load_acc(first);
                     let z = self.constant(0);
                     self.out.ins("DOA", z);
+                    self.out.ins("ZBA", Operand::new(Sym::Abs(0)));
                 }
-                self.out.ins("ZBA", Operand::new(Sym::Abs(0)));
+                _ => {
+                    let a = self.addr(first);
+                    self.out.ins("UMB", a);
+                    self.release(first);
+                }
             }
-            _ if norm => {
-                self.load_acc(first);
+            let p = if norm && !matches!(second.loc, Loc::Const(..)) {
+                self.load_acc(second);
                 let z = self.constant(0);
                 self.out.ins("DOA", z);
-                self.out.ins("ZBA", Operand::new(Sym::Abs(0)));
-            }
-            _ => {
-                let a = self.addr(first);
-                self.out.ins("UMB", a);
-                self.release(first);
-            }
-        }
-        let sec = if norm && !matches!(second.loc, Loc::Const(..)) {
-            self.load_acc(second);
-            let z = self.constant(0);
-            self.out.ins("DOA", z);
-            self.store_acc(false)
-        } else {
-            second
+                self.store_acc(false)
+            } else {
+                second
+            };
+            let (x1, x2) = if swapped { (gt, lt) } else { (lt, gt) };
+            (p, x1, x2)
         };
-        let a = self.addr(sec);
-        self.out.ins("POB", a);
-        self.release(sec);
         // POB: b < p → +1, b > p → +2, równe → +3.
-        let (x1, x2) = if swapped { (gt, lt) } else { (lt, gt) };
+        let a = self.addr(p);
+        self.out.ins("POB", a);
+        self.release(p);
         self.out.ins("SKO", Sym::Label(x1));
         self.out.ins("SKO", Sym::Label(x2));
         self.out.ins("SKO", Sym::Label(eq));
+    }
+
+    /// Równość całkowitych, gdy gałąź „różne” jest następnym słowem (`POWTORZ`, `GDY x = c : L,
+    /// INACZEJ NASTEPNY`): różnica bitów `OSL`, potem `SMA` (różne znaki: różne liczby, bo zero
+    /// jest tylko po jednej stronie) i `SZA` (zero bitów modułu przy równych znakach: równe), bez
+    /// trzech skoków `POB`. Liczba niezerowa ma jeden zapis, więc ze stałą niezerową bity równe ⇔
+    /// liczby równe; dwie zmienne najpierw `+ 0` (−0 → +0, bez nadmiaru). A się zmienia, B nie.
+    /// `OSL` nie liczy, więc nie ma nadmiaru [rozkazy §2]. Słowo −0 po `OSL` (moduły równe, znaki
+    /// różne) `SZA` uznałby za zero, dlatego `SMA` stoi przed nim.
+    fn equal_int(&mut self, l: Val, r: Val, ne: LabelId, eq: LabelId) {
+        let nonzero_const = |v: Val| matches!(v.loc, Loc::Const(w, _) if w & MAG_MASK != 0);
+        if nonzero_const(l) || nonzero_const(r) {
+            let (x, c) = if nonzero_const(r) { (l, r) } else { (r, l) };
+            self.load_acc(x);
+            let a = self.addr(c);
+            self.out.ins("OSL", a);
+        } else {
+            let (first, second) = if r.is_acc() { (r, l) } else { (l, r) };
+            let z = self.constant(0);
+            self.load_acc(first);
+            self.out.ins("DOA", z);
+            let w = self.store_acc(false);
+            self.load_acc(second);
+            self.out.ins("DOA", z);
+            let a = self.addr(w);
+            self.out.ins("OSL", a);
+            self.release(w);
+        }
+        self.out.ins("SMA", Sym::Label(ne));
+        self.out.ins("SZA", Sym::Label(eq));
+        self.out.ins("SKO", Sym::Label(ne));
     }
 
     /// Ułamkowe: z zerem przez `SZA`/`SMA` na pierwszym słowie (liczba znormalizowana ma zero

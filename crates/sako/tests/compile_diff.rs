@@ -10,8 +10,9 @@
 //! albo liczba ZGODNYCH poniżej [`MIN_AGREE`]. Wypisuje podsumowanie i listę RÓŻNYCH z pierwszą
 //! różnicą (`cargo test --test compile_diff -- --nocapture`).
 //!
-//! Porównanie zakończenia: `Termination` równe, a błędy: ten sam rodzaj, kod H i numer translatora
-//! (komunikaty mogą się różnić, np. wiersz).
+//! Porównanie zakończenia: `Termination` równe, a błędy: ten sam rodzaj, kod H, numer translatora
+//! i wiersz (treść komunikatu może się różnić). Wiersz liczy się od zaczepów błędów (§16): kompilat
+//! bierze go z adresu wywołania, więc różny wiersz to błąd tablicy wierszy albo zaczepu.
 
 use sako::compile::{compile, run_host, Host, RunConfig};
 use sako::hcode::HCode;
@@ -30,7 +31,7 @@ const KNOWN_DIFF: &[(&str, &str)] = &[
 ];
 
 /// Najmniejsza liczba ZGODNYCH (osiągnięty wynik; zmniejszenie oznacza regresję kompilatora).
-const MIN_AGREE: usize = 190;
+const MIN_AGREE: usize = 200;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Class {
@@ -49,6 +50,7 @@ enum End {
         code: Option<HCode>,
         translator: Option<u32>,
         cause: Option<u16>,
+        line: u32,
     },
 }
 
@@ -60,6 +62,7 @@ fn end_of(r: Result<Termination, RunError>) -> End {
             code: e.code,
             translator: e.translator_code,
             cause: e.cause,
+            line: e.line,
         },
     }
 }

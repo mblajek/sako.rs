@@ -1,0 +1,26 @@
+p:sako,program,zako;
+t:porownania zer.
+translacja
+rozdzial:0
+calkowite:a,b,c,d,i
+ a=5
+ b=a-a
+ c=-b
+ d=-a
+ i=0
+ gdy b>c:1,inaczej nastepny
+ i=i+1
+1) gdy c>b:2,inaczej nastepny
+ i=i+10
+2) gdy a>c:3,inaczej nastepny
+ i=i+100
+3) gdy c>d:nastepny,inaczej 4
+ i=i+1000
+4) gdy b+c>d+a:5,inaczej nastepny
+ i=i+10000
+5) gdy d>a-a:6,inaczej nastepny
+ i=i+100000
+6) drukuj(7):i
+ linia
+ stop 1
+koniec:0

@@ -7,6 +7,8 @@
 //! [`Program::link`] układa obszary i podstawia adresy; [`Program::listing`] drukuje to samo
 //! w składni SAS.
 
+mod opt;
+
 use super::rt::{Service, RT_BASE, RT_COUNT, RT_STRIDE};
 use crate::hcode::HCode;
 use crate::interp::{ErrorKind, RunError};
@@ -91,6 +93,9 @@ pub enum Item {
     /// Słowo parametru usługi z adresem pośrednim (bit P): wskazuje słowo-wskaźnik `SKO baza +`
     /// (blok formalny podprogramu); przy B = 0 daje adres bazy.
     AddrWordInd(Operand),
+    /// Słowo parametru z adresem i opisem w bitach, których adres nie używa (pole rozkazu 15–20
+    /// i bit 23): `SKO adres` z dodanymi bitami (usługa [`Service::BebenK`]).
+    AddrWordTag(Operand, u32),
     /// Słowo danych (parametr natychmiastowy usługi).
     Word(u32),
     /// Wstawka SAS wklejona w miejscu zdania (indeks w [`Program::inserts`]); zajmuje tyle słów,
@@ -248,6 +253,11 @@ pub struct Program {
     b_cache: Option<Operand>,
     /// Wstawki SAS: kod i adresy nazw z listy `JEZYK SAS` (nazwa → operand w obrazie).
     inserts: Vec<(crate::sas::Insert, Vec<(String, Operand)>)>,
+    /// Wiersz ostatniego znacznika [`Item::Line`]: wiersz, który tablica wierszy obrazu przypisze
+    /// następnemu słowu (zaczepy błędów biorą wiersz z adresu wywołania).
+    line_now: Option<u32>,
+    /// Etykiety, na które `SSL` nie wraca (zaczepy błędów; wizjer, `opt.rs`).
+    no_return: Vec<LabelId>,
 }
 
 /// Podział pamięci obrazu: kod każdego rozdziału od `code_base` w górę, bloki programu głównego
@@ -417,7 +427,13 @@ impl Program {
     }
 
     pub fn line(&mut self, n: u32) {
+        self.line_now = Some(n);
         self.items.push(Item::Line(n));
+    }
+
+    /// Wiersz, który tablica wierszy przypisze następnemu słowu kodu.
+    pub fn line_now(&self) -> Option<u32> {
+        self.line_now
     }
 
     /// Rozkaz bez modyfikacji.
@@ -488,6 +504,21 @@ impl Program {
         self.addr_constant_mod(o, false)
     }
 
+    /// Dwie kolejne stałe-adresy (para `E'`, `E"` funkcji przekazywanej przez nazwę), do
+    /// skopiowania jednym `UAM`/`PAM`; bez powtórzeń pary.
+    pub fn addr_constant_pair(&mut self, a: Operand, b: Operand) -> Sym {
+        let lo = self.floors.addr_consts.0 as usize;
+        let pair = [(a, false), (b, false)];
+        let i = match self.addr_consts[lo..].windows(2).position(|w| w == pair) {
+            Some(i) => lo + i,
+            None => {
+                self.addr_consts.extend(pair);
+                self.addr_consts.len() - 2
+            }
+        };
+        Sym::AddrConst(i as u32)
+    }
+
     /// Stała-adres z bitem modyfikacji B: słowo `SKO adres +` (wskaźnik na blok [13 §5.2]).
     pub fn addr_constant_b(&mut self, o: Operand) -> Sym {
         self.addr_constant_mod(o, true)
@@ -534,6 +565,8 @@ impl Program {
             pool_init: (self.pool_init.len() as u32, 0),
         };
         self.work = 0;
+        // Tablica wierszy jest osobna dla każdego rozdziału.
+        self.line_now = None;
     }
 
     /// Zakresy bieżącego rozdziału (od [`Program::begin_chapter`]).
@@ -567,6 +600,7 @@ impl Program {
             self.items.push(match *p {
                 Param::Addr(o) => Item::AddrWord(o),
                 Param::Ind(o) => Item::AddrWordInd(o),
+                Param::Tag(o, t) => Item::AddrWordTag(o, t),
                 Param::Imm(v) => Item::Word(v),
             });
         }
@@ -582,6 +616,37 @@ impl Program {
     /// Rozkazy i dane programu (do testów generatora).
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    /// Zastępuje pozycję `i` ciągiem pozycji (rozwinięcie zaczepu w miejscu użycia).
+    pub fn splice(&mut self, i: usize, with: Vec<Item>) {
+        self.items.splice(i..=i, with);
+        self.b_cache = None;
+    }
+
+    /// Wiersz ostatniego znacznika przed pozycją `i` (0, gdy go nie ma).
+    pub fn line_before(&self, i: usize) -> u32 {
+        self.items[..i]
+            .iter()
+            .rev()
+            .find_map(|it| match it {
+                Item::Line(n) => Some(*n),
+                _ => None,
+            })
+            .unwrap_or(0)
+    }
+
+    /// Liczba pozycji (miejsce do [`Program::move_tail`]).
+    pub fn mark(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Przenosi pozycje od `from` do końca na miejsce `at` (przed pozycje `at..from`): kod, który
+    /// generator musi wstawić przed już wygenerowany. Etykiety są pozycjami, więc idą razem z nim.
+    pub fn move_tail(&mut self, at: usize, from: usize) {
+        let n = self.items.len() - from;
+        self.items[at..].rotate_right(n);
+        self.b_cache = None;
     }
 
     /// Konsolidacja z nakładaniem rozdziałów [G 215, 216, 244]. Kod każdego rozdziału leży od
@@ -618,9 +683,11 @@ impl Program {
             self.items[r]
                 .iter()
                 .map(|i| match i {
-                    Item::Ins { .. } | Item::AddrWord(_) | Item::AddrWordInd(_) | Item::Word(_) => {
-                        1
-                    }
+                    Item::Ins { .. }
+                    | Item::AddrWord(_)
+                    | Item::AddrWordInd(_)
+                    | Item::AddrWordTag(..)
+                    | Item::Word(_) => 1,
                     Item::Sas(k) => self.inserts[*k].0.len() as u32,
                     _ => 0,
                 })
@@ -937,6 +1004,7 @@ impl Program {
                 }
                 Item::AddrWord(o) => buf.push(resolve(*o)?),
                 Item::AddrWordInd(o) => buf.push(resolve(*o)? | BIT_IND),
+                Item::AddrWordTag(o, t) => buf.push(resolve(*o)? | t),
                 Item::Word(v) => buf.push(v & WORD),
                 Item::Sas(k) => {
                     let (ins, names) = &self.inserts[*k];
@@ -1008,7 +1076,9 @@ impl Program {
         for it in &self.items {
             let ops: &[Operand] = match it {
                 Item::Ins { arg, .. } => std::slice::from_ref(arg),
-                Item::AddrWord(o) | Item::AddrWordInd(o) => std::slice::from_ref(o),
+                Item::AddrWord(o) | Item::AddrWordInd(o) | Item::AddrWordTag(o, _) => {
+                    std::slice::from_ref(o)
+                }
                 _ => &[],
             };
             for o in ops {
@@ -1129,6 +1199,10 @@ impl Program {
                     let t = format!("SKO {} *", self.sym_name(*o, r.pool_blocks));
                     emit(s, &mut pending, t, None);
                 }
+                Item::AddrWordTag(o, tag) => {
+                    let t = format!("SKO {}", self.sym_name(*o, r.pool_blocks));
+                    emit(s, &mut pending, t, Some(super::rt::drum_tag_text(*tag)));
+                }
                 Item::Word(v) => {
                     emit(s, &mut pending, word_text(*v), None);
                 }
@@ -1244,6 +1318,8 @@ pub enum Param {
     Ind(Operand),
     /// Liczba wprost (indeks tekstu itp.).
     Imm(u32),
+    /// Adres z opisem w wolnych bitach słowa ([`Item::AddrWordTag`]).
+    Tag(Operand, u32),
 }
 
 const _: () = assert!(RT_BASE as usize + RT_COUNT * RT_STRIDE as usize <= crate::interp::SYS_WORDS);

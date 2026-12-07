@@ -53,10 +53,20 @@ impl Gen<'_> {
             LogItem::Const(w) => self.stack.push(Self::oct_val(*w)),
             LogItem::Var(n) => {
                 let (o, flt) = self.logic_var(n)?;
-                self.stack.push(Val {
+                let v = Val {
                     loc: Loc::Mem(o),
                     flt,
-                });
+                };
+                if flt {
+                    self.stack.push(v);
+                } else {
+                    // Bity zmiennej całkowitej: −0 z arytmetyki maszyny (`ODA`, `MNM`, negacja)
+                    // jako +0, jak w interpreterze (`+ 0`, bez nadmiaru) [ROZK §1.3].
+                    self.load_acc(v);
+                    let z = self.constant(0);
+                    self.out.ins("DOA", z);
+                    self.stack.push(Val::int(Loc::Acc));
+                }
             }
             LogItem::ShiftConst(n) => {
                 let v = self.pop();
@@ -70,7 +80,7 @@ impl Gen<'_> {
                 let v = self.pop();
                 if !int {
                     self.release(v);
-                    self.rt_error(
+                    self.raise(
                         Some(38),
                         "błąd translacji 38: ułamkowa liczba przesunięć (G 148)",
                     );

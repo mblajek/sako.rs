@@ -31,8 +31,8 @@ use std::cmp::Ordering;
 pub const RT_BASE: u32 = 58;
 /// Odstęp wejść: słowo `RT_n` (ULR) i słowo pułapki `RT_n + 1`.
 pub const RT_STRIDE: u32 = 2;
-/// Liczba usług (słowa 58–103).
-pub const RT_COUNT: usize = 23;
+/// Liczba usług (słowa 58–107).
+pub const RT_COUNT: usize = 25;
 /// Pierwszy adres za wejściami usług.
 const RT_END: u32 = RT_BASE + RT_STRIDE * RT_COUNT as u32;
 
@@ -114,6 +114,41 @@ pub enum Service {
     Tasma,
     /// `IDZ DO ROZDZIALU n`. Parametr: adres numeru rozdziału.
     Rozdzial,
+    /// Błąd wykonania ze wspólnego zaczepu rozdziału (kompilator.md §16). Parametry: indeks
+    /// w [`Image::errors`], adres słowa śladu: wiersz błędu to wiersz rozkazu `SSL`, który zapisał
+    /// tam ULR (miejsce wywołania zaczepu), a nie wiersz samego zaczepu.
+    BladSlad,
+    /// Bęben krótko (kompilator.md §16): ciąg słów `SKO adres` z opisem w bitach, których adres
+    /// nie używa: bity 15–16 operacja ([`DRUM_POS`], [`DRUM_WRITE`], [`DRUM_READ`]), bit 17
+    /// całkowita, bit 23 ostatnie słowo ciągu. Ustawienie adresu i zmienne proste (albo elementy
+    /// o stałym miejscu) jednej listy `PISZ NA BEBEN` / `CZYTAJ Z BEBNA` w jednym wywołaniu.
+    BebenK,
+}
+
+/// Bity opisu słowa usługi [`Service::BebenK`].
+pub const DRUM_TAG_SHIFT: u32 = 15;
+pub const DRUM_TAG_INT: u32 = 1 << 17;
+pub const DRUM_TAG_LAST: u32 = 1 << 23;
+const DRUM_TAG_MASK: u32 = 0x3F << DRUM_TAG_SHIFT | DRUM_TAG_LAST;
+
+/// Opis słowa usługi [`Service::BebenK`] do listingu.
+pub fn drum_tag_text(tag: u32) -> String {
+    let op = match (tag >> DRUM_TAG_SHIFT) & 3 {
+        DRUM_POS => "adres bębnowy",
+        DRUM_WRITE => "pisz",
+        _ => "czytaj",
+    };
+    let kind = match ((tag >> DRUM_TAG_SHIFT) & 3, tag & DRUM_TAG_INT != 0) {
+        (DRUM_POS, _) => "",
+        (_, true) => ", całkowita",
+        (_, false) => ", ułamkowa",
+    };
+    let last = if tag & DRUM_TAG_LAST != 0 {
+        ", ostatnie"
+    } else {
+        ""
+    };
+    format!("bęben: {op}{kind}{last}")
 }
 
 /// Operacje usługi [`Service::Tasma`].
@@ -156,6 +191,8 @@ impl Service {
         Service::Beben,
         Service::Tasma,
         Service::Rozdzial,
+        Service::BladSlad,
+        Service::BebenK,
     ];
 
     pub fn index(self) -> u32 {
@@ -177,14 +214,16 @@ impl Service {
             | Service::Itof
             | Service::Fcmp
             | Service::Czytaj
-            | Service::Obrot => Some(2),
+            | Service::Obrot
+            | Service::BladSlad => Some(2),
             Service::Koniec | Service::KoniecTekstu => Some(0),
             Service::DrukujFlt => Some(5),
             Service::Std
             | Service::CzytajBlok
             | Service::Struktura
             | Service::Beben
-            | Service::Tasma => None,
+            | Service::Tasma
+            | Service::BebenK => None,
             Service::DrukujOkt => Some(2),
             _ => Some(1),
         }
@@ -222,6 +261,10 @@ impl Service {
             Service::Beben => "bęben: opis (operacja, typ, k), adres, adresy wymiarów bloku",
             Service::Tasma => "taśmy: opis (operacja, argument, k), parametry operacji",
             Service::Rozdzial => "IDZ DO ROZDZIALU: adres numeru",
+            Service::BladSlad => "błąd wykonania z zaczepu: indeks opisu, adres słowa śladu",
+            Service::BebenK => {
+                "bęben krótko: słowa SKO adres z opisem (bity 15-16 operacja, 17 całkowita, 23 ostatnie)"
+            }
         }
     }
 
@@ -495,7 +538,7 @@ fn print_postmortem(
     let word = |a: u32| m.mem.get(a as usize).copied().unwrap_or(0);
     let value = |a: u32, int: bool| {
         fmt_pm_value(if int {
-            Value::Int(Int24::from_word(word(a)))
+            Value::Int(Int24::from_word(int_word(word(a))))
         } else {
             Value::Flt(Flt48::from_words(word(a), word(a + 1)))
         })
@@ -590,6 +633,17 @@ fn exec(
                             Service::Beben | Service::Tasma => 1 + ((h >> 16) & 0xFF),
                             Service::Struktura => {
                                 2 + (h & 0xFF) + ((h >> 8) & 0xFF) + ((h >> 16) & 1)
+                            }
+                            Service::BebenK => {
+                                let mut k = 0;
+                                loop {
+                                    let w =
+                                        imm(m, first + k).map_err(|s| stop_error(s, at_line))?;
+                                    k += 1;
+                                    if w & DRUM_TAG_LAST != 0 || k >= 256 {
+                                        break k;
+                                    }
+                                }
                             }
                             _ => unreachable!("usługa o stałej liczbie parametrów"),
                         }
@@ -805,12 +859,20 @@ fn service(
         }
         Service::Koniec => return Ok(Next::End(Termination::Koniec)),
         Service::KoniecTekstu => return Ok(Next::End(Termination::EndOfText)),
-        Service::Blad => {
+        Service::Blad | Service::BladSlad => {
             let i = imm(m, first).map_err(st)? as usize;
             let e = img
                 .errors
                 .get(i)
                 .ok_or_else(|| run_error(line, format!("błąd wykonania {i}")))?;
+            // Zaczep: wiersz miejsca, z którego `SSL` weszło do zaczepu (ULR w słowie śladu).
+            let line = if svc == Service::BladSlad {
+                let trace = param_addr(m, first + 1).map_err(st)?;
+                let caller = imm(m, trace).map_err(st)? & 0x7FFF;
+                img.line_at(host.chapter, caller)
+            } else {
+                line
+            };
             let mut err = run_error(if e.line != 0 { e.line } else { line }, e.message.clone());
             err.code = e.code;
             err.translator_code = e.translator;
@@ -1010,7 +1072,7 @@ fn service(
         Service::DrukujOkt => {
             let int = imm(m, first).map_err(st)? != 0;
             let text = if int {
-                fmt_octal_short(addr_value(m, first + 1).map_err(st)?.to_word())
+                fmt_octal_short(int_word(addr_value(m, first + 1).map_err(st)?.to_word()))
             } else {
                 let f = addr_flt(m, first + 1).map_err(st)?;
                 let (a, b) = f.to_words();
@@ -1032,6 +1094,23 @@ fn service(
             }
         }
         Service::Beben => drum_service(m, host, first, line)?,
+        Service::BebenK => {
+            let mut at = first;
+            loop {
+                let w = imm(m, at).map_err(st)?;
+                let op = (w >> DRUM_TAG_SHIFT) & 3;
+                let int = w & DRUM_TAG_INT != 0;
+                let base = m
+                    .cpu
+                    .effective_address(&m.mem, w & !DRUM_TAG_MASK)
+                    .map_err(st)?;
+                drum_op(m, host, op, int, base, 1 + u32::from(!int), line)?;
+                if w & DRUM_TAG_LAST != 0 {
+                    break;
+                }
+                at += 1;
+            }
+        }
         Service::Tasma => return tape_service(img, m, host, first, out, line),
         Service::Rozdzial => {
             let n = addr_value(m, first).map_err(st)?.to_i32();
@@ -1095,10 +1174,6 @@ fn drum_service(m: &mut Machine, host: &mut Host, first: u32, line: u32) -> Resu
     let st = |s: Stop| stop_error(s, line);
     let h = imm(m, first).map_err(st)?;
     let (op, int, block, k) = (h & 0xFF, h & 0x100 != 0, h & 0x200 != 0, (h >> 16) & 0xFF);
-    if op == DRUM_POS {
-        host.cursor = i64::from(addr_value(m, first + 1).map_err(st)?.to_i32());
-        return Ok(());
-    }
     let base = param_addr(m, first + 1).map_err(st)?;
     let n = if block {
         block_size(m, first + 2, k - 1, int).map_err(st)?
@@ -1107,6 +1182,38 @@ fn drum_service(m: &mut Machine, host: &mut Host, first: u32, line: u32) -> Resu
     } else {
         2
     };
+    drum_op(m, host, op, int, base, n as u32, line)
+}
+
+/// Słowo liczby całkowitej widziane na zewnątrz (wydruk ósemkowy, bęben, taśma, POST MORTEM):
+/// −0 jako +0. Maszyna daje −0 (np. `a − a` przez `ODA` [ROZK §1.3]), a interpreter trzyma
+/// wyniki jako +0 (docs/kompilator.md §6 pkt 2); bez tego bity różniłyby się od interpretera.
+fn int_word(w: u32) -> u32 {
+    if w & 0xFF_FFFF == 0x80_0000 {
+        0
+    } else {
+        w
+    }
+}
+
+/// Jedna operacja bębna: ustawienie adresu bębnowego (wartość całkowita spod `base`) albo zapis
+/// lub odczyt `n` słów od `base` od kursora (zapis słów całkowitych bez −0, [`int_word`]).
+fn drum_op(
+    m: &mut Machine,
+    host: &mut Host,
+    op: u32,
+    int: bool,
+    base: u32,
+    n: u32,
+    line: u32,
+) -> Result<(), RunError> {
+    let st = |s: Stop| stop_error(s, line);
+    if op == DRUM_POS {
+        let v = imm(m, base).map_err(st)?;
+        host.cursor = i64::from(Int24::from_word(v).to_i32());
+        return Ok(());
+    }
+    let n = n as usize;
     let write = op == DRUM_WRITE;
     let name = if write {
         "PISZ NA BEBEN"
@@ -1117,7 +1224,8 @@ fn drum_service(m: &mut Machine, host: &mut Host, first: u32, line: u32) -> Resu
     if write {
         if let Some(at) = span {
             for i in 0..n {
-                host.drum[at + i] = imm(m, base + i as u32).map_err(st)? & 0xFF_FFFF;
+                let w = imm(m, base + i as u32).map_err(st)? & 0xFF_FFFF;
+                host.drum[at + i] = if int { int_word(w) } else { w };
             }
         }
     } else {
@@ -1151,15 +1259,21 @@ fn tape_signal(
 }
 
 /// Bloki `ZAPISZ`/`POBIERZ`: od `at` `n` specyfikacji `[rank | int << 8, baza, wymiary…]`;
-/// zwraca `(baza, liczba słów)` każdego.
-fn tape_blocks(m: &Machine, mut at: u32, n: u32, line: u32) -> Result<Vec<(u32, usize)>, RunError> {
+/// zwraca `(baza, liczba słów, całkowity)` każdego.
+#[allow(clippy::type_complexity)]
+fn tape_blocks(
+    m: &Machine,
+    mut at: u32,
+    n: u32,
+    line: u32,
+) -> Result<Vec<(u32, usize, bool)>, RunError> {
     let st = |s: Stop| stop_error(s, line);
     let mut v = Vec::new();
     for _ in 0..n {
         let d = imm(m, at).map_err(st)?;
         let (rank, int) = (d & 0xFF, d & 0x100 != 0);
         let base = param_addr(m, at + 1).map_err(st)?;
-        v.push((base, block_size(m, at + 2, rank, int).map_err(st)?));
+        v.push((base, block_size(m, at + 2, rank, int).map_err(st)?, int));
         at += 2 + rank;
     }
     Ok(v)
@@ -1207,10 +1321,11 @@ fn tape_service(
         TAPE_WRITE => {
             let blocks = tape_blocks(m, first + 2, arg, line)?;
             let mut data = Vec::new();
-            for (base, n) in blocks {
+            for (base, n, int) in blocks {
                 let mut w = Vec::with_capacity(n);
                 for i in 0..n {
-                    w.push(imm(m, base + i as u32).map_err(st)?);
+                    let x = imm(m, base + i as u32).map_err(st)?;
+                    w.push(if int { int_word(x) } else { x });
                 }
                 data.push(w);
             }
@@ -1260,7 +1375,7 @@ fn tape_service(
                         ),
                     )
                 })?;
-            for (&(base, _), w) in blocks.iter().zip(&g.blocks) {
+            for (&(base, _, _), w) in blocks.iter().zip(&g.blocks) {
                 for (i, &x) in w.iter().enumerate() {
                     put(m, base + i as u32, x).map_err(st)?;
                 }

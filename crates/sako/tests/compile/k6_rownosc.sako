@@ -1,0 +1,39 @@
+p:sako,program,zako;
+t:rownosc.
+translacja
+rozdzial:0
+calkowite:a,b,c,i,n,s
+ a=5
+ b=a-a
+ c=-b
+ gdy a=5:1,inaczej nastepny
+ tekst:
+A ROZNE OD 5
+1) gdy a=-5:2,inaczej nastepny
+ tekst:
+A ROZNE OD -5
+ linia
+2) gdy c=b:nastepny,inaczej 3
+ tekst:
+-0=+0
+ linia
+3) gdy -5=c:4,inaczej nastepny
+ tekst:
+-0 ROZNE OD -5
+ linia
+4) n=c
+ s=0
+ *) s=s+i
+ powtorz:i=-2(1)n
+ drukuj(3):s,i
+ linia
+ *) s=s+i
+ powtorz:i=3(-1)1
+ drukuj(3):s,i
+ linia
+ gdy a+c=b+5:5,inaczej 6
+5) tekst:
+SUMY ROWNE
+ linia
+6) stop 1
+koniec:0

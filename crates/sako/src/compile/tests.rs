@@ -464,16 +464,19 @@ fn float_arithmetic_matches_interpreter() {
     assert_eq!(m.int_var(&img, "I"), Some(7));
 }
 
-/// K2: pętla `POWTORZ` z gwiazdką ma etykietę powrotu i test przez `POB`.
+/// K2: pętla `POWTORZ` z gwiazdką ma etykietę powrotu i test końca przez `OSL` (równość ze
+/// stałą, kontynuacja jako następne słowo, docs/kompilator.md §16).
 #[test]
 fn powtorz_listing_has_back_label() {
     let src = wrap(" *) a=a+i\n powtorz:i=1(1)4\n stop 1\n");
     let img = compile(&parse_program(&src).unwrap()).unwrap();
-    assert!(
-        img.listing.contains("POB") && img.listing.contains("P"),
-        "{}",
-        img.listing
-    );
+    // Etykieta powrotu pętli `Pn)` na początku wiersza listingu.
+    let back_label = img.listing.lines().any(|l| {
+        l.strip_prefix('P')
+            .and_then(|r| r.split_once(')'))
+            .is_some_and(|(d, _)| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+    });
+    assert!(img.listing.contains("OSL") && back_label, "{}", img.listing);
     let mut out = String::new();
     let (_, m) = run_machine(
         &img,
@@ -646,6 +649,55 @@ fn postmortem_matches_interpreter() {
     run(&img, &mut StringInput::new(""), &mut o_cmp, &cfg).unwrap();
     assert!(o_int.contains("POST MORTEM."), "{o_int}");
     assert_eq!(o_cmp, o_int);
+}
+
+/// §16 (przegląd): −0 z arytmetyki maszyny (`ODA`: `i − i`) trafia na taśmę jako +0, jak
+/// w interpreterze; ujemne liczby niezerowe bez zmian. Stary kompilat zapisywał `80 00 00`.
+#[test]
+fn negative_zero_written_to_tape_as_plus_zero() {
+    let src = wrap(
+        " blok(2):c\n i=7\n c(0)=i-i\n c(1)=-i\n c(2)=5\n otworz 0:robo\n zapisz 0:c\n \
+         zamknij(z)0\n stop 1\n",
+    );
+    let img = compile(&parse_program(&src).unwrap()).unwrap();
+    let mut out = String::new();
+    let mut host = Host::default();
+    let (r, _) = run_host(
+        &img,
+        &mut StringInput::new(""),
+        &mut out,
+        &RunConfig::default(),
+        &mut host,
+    );
+    assert_eq!(r, Ok(Termination::Stop(Some("1".into()))));
+    let data: Vec<&Vec<u32>> = host
+        .reels
+        .tape(0)
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            crate::interp::TapeBlock::Data(v) => Some(v),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(data, [&vec![0, 0x80_0007, 5]]);
+}
+
+/// §16 (przegląd): wyliczony adres bębnowy trzyma miejsce robocze tylko do końca zdania, więc
+/// kolejne zdania bębna używają tego samego miejsca (przedtem każde dokładało 2 słowa).
+#[test]
+fn drum_operands_share_work_slot() {
+    let body = " i=1\n pisz na beben od i+1:a\n pisz na beben od i+2:a\n \
+                pisz na beben od i+3:b\n czytaj z bebna od i+4:c\n stop 1\n";
+    let src = wrap(body);
+    let img = compile(&parse_program(&src).unwrap()).unwrap();
+    let work = img
+        .listing
+        .lines()
+        .find(|l| l.starts_with("W)"))
+        .expect("miejsca robocze w listingu");
+    assert!(work.contains("REZE 2"), "{work}");
+    same_as_interpreter(body);
 }
 
 /// K5: `PROGRAM` wielokrotnie: pamięć programu od nowa, bęben trwa.

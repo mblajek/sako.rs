@@ -1,6 +1,6 @@
 # Kompilator SAKO → ZAM-41: projekt (M9)
 
-Stan: etapy K1 (§8), K2 (§9), K3 (§10), K4 (§11) i K5 (§12–15) zrobione. Skróty linków jak w [interpreter.md](interpreter.md): `06`, `08`, `13`, `ARCH` = [zam-41/architektura.md](zam-41/architektura.md), `ROZK` = [zam-41/rozkazy.md](zam-41/rozkazy.md), `PO` = [pytania-otwarte](sako/pytania-otwarte.md).
+Stan: etapy K1 (§8), K2 (§9), K3 (§10), K4 (§11) i K5 (§12–15) zrobione; zmniejszanie kodu w §16. Skróty linków jak w [interpreter.md](interpreter.md): `06`, `08`, `13`, `ARCH` = [zam-41/architektura.md](zam-41/architektura.md), `ROZK` = [zam-41/rozkazy.md](zam-41/rozkazy.md), `PO` = [pytania-otwarte](sako/pytania-otwarte.md).
 
 ## 1. Cel
 
@@ -75,7 +75,7 @@ Zmienne proste mają w skompilowanym programie stałe adresy, więc wstawki SAS 
 ## 6. Decyzje do podjęcia przed implementacją
 
 1. **Nadmiar całkowity (PO 1.2).** Interpreter zawija wynik dopełnieniowo do 24 bitów (`Wrap24`). Maszyna wg KO obcina moduł od strony najstarszych bitów i zostawia znak [ROZK §1.1, `DOA`]: 8 388 607 + 1 daje 0 (moduł 2^23 mod 2^23), a nie słowo `-0`/`-8 388 608` jak przy zawinięciu dopełnieniowym. PO 1.2 wskazywał KO jako źródło rozstrzygnięcia. **Rozstrzygnięte:** interpreter obcina moduł (`TruncateMagnitude`), [wniosek] co do translatora.
-2. **Znak zera całkowitego.** Maszyna daje −0 wg reguł [ROZK §1.3]; interpreter normalizuje wyniki do +0. To wpływa najwyżej na wydruk `-0` i wymaga decyzji, jak `DRUKUJ` pokazuje −0 całkowite.
+2. **Znak zera całkowitego.** Maszyna daje −0 wg reguł [ROZK §1.3]; interpreter normalizuje wyniki do +0. **Rozstrzygnięte (§16):** wzorcem jest interpreter. Kompilat zostawia −0 w pamięci (normalizacja przy każdym działaniu kosztowałaby słowa), ale wszędzie, gdzie widać bity słowa, zamienia je na +0: wydruk ósemkowy, zapis na bęben i taśmę, POST MORTEM, argumenty zdań logicznych i liczba powtórzeń `SUM`/`ILN`. Porównania, `DRUKUJ` dziesiętne i indeksy traktują −0 jak 0. Wstawka SAS widzi surowe słowo.
 3. **Mnożenie całkowite:** który fragment iloczynu `MNM` jest wynikiem SAKO i kiedy jest nadmiar (naturalnie: M z modułem iloczynu mod 2^23, nadmiar gdy moduł A ≠ 0) [wniosek].
 
 ## 7. Etapy
@@ -131,7 +131,7 @@ Pamięć programu zaczyna wyzerowana, więc zmienna bez wartości daje 0 jak w i
 - `DRUKUJ (a1) x, y…`: `a1` i `x` liczone przed każdym wydrukiem jak w interpreterze (§07 8.4); inne postacie (2 i 3 parametry, ułamkowe) to K2.
 - `SKOCZ DO`: `SKO`; `NASTEPNY` to przejście dalej.
 
-**Różnice względem interpretera (znane, PO 1.2).** Nadmiar całkowity: maszyna obcina moduł do 23 bitów ze znakiem (`DOA`: 8 388 607 + 8 388 607 → 8 388 606), interpreter zawija dopełnieniowo do 24 bitów (−8 388 606). Wskaźnik nadmiaru jest ustawiany w obu. Decyzja z §6 pkt 1 zapadła: interpreter obcina moduł tak samo (PO 1.2), więc lista znanych RÓŻNYCH jest pusta. Zera całkowite: maszyna daje −0 (np. `a − a`), więc wynik i wydruk `0` są takie same, a `GDY` normalizuje zero (§6 pkt 2 ograniczony do reprezentacji wewnętrznej).
+**Różnice względem interpretera (znane, PO 1.2).** Nadmiar całkowity: maszyna obcina moduł do 23 bitów ze znakiem (`DOA`: 8 388 607 + 8 388 607 → 8 388 606), interpreter zawija dopełnieniowo do 24 bitów (−8 388 606). Wskaźnik nadmiaru jest ustawiany w obu. Decyzja z §6 pkt 1 zapadła: interpreter obcina moduł tak samo (PO 1.2), więc lista znanych RÓŻNYCH jest pusta. Zera całkowite: maszyna daje −0 (np. `a − a`), więc wynik i wydruk `0` są takie same, a `GDY` normalizuje zero. (Stan K1. Różnica nie była tylko wewnętrzna: wydruk ósemkowy, zdania logiczne i bęben pokazywały −0. Poprawione w §16, zob. §6 pkt 2.)
 
 **Harness różnicowy** (`crates/sako/tests/compile_diff.rs`): każdy przypadek `tests/from-books` (czytnik `sako-testfile`, dane z pliku), `examples/` i własne `crates/sako/tests/compile/*.sako` idzie przez interpreter i kompilator. Klasy: ZGODNE (ten sam wydruk i rodzaj zakończenia), RÓŻNE, NIEOBSŁUGIWANE (kompilator odmówił); POMINIĘTE to programy, których parser odrzuca albo interpreter nie wykonuje (bez wzorca). Test pada na RÓŻNYCH spoza listy `KNOWN_DIFF` (każdy wpis ma opis przyczyny), na wpisie, który już nie różni, i przy liczbie ZGODNYCH poniżej `MIN_AGREE`. Wynik: **ZGODNE 41, RÓŻNE 2 (oba PO 1.2: `g-calkowite #8` i własny `przepelnienie.sako`), NIEOBSŁUGIWANE 98, POMINIĘTE 22** (razem 163). Najczęstsze przyczyny odmów: `BLOK` (31), `DRUKUJ` z formatem ułamkowym (20), `CZYTAJ` (10), przypisanie do zmiennej ułamkowej (9), podprogramy (7), kilka rozdziałów (5). Korpus `from_books` bez zmian: PASS 127, FAIL 15, UNSUPPORTED 0, PARSE-ERROR 10.
 
@@ -312,3 +312,101 @@ Czego brakuje (lista):
 1. Pole bloków (72–90 tys. słów statycznych bloków podprogramów) przekracza pamięć samo, bez kodu. Rozdziały się nakładają, więc podział programu na rozdziały (każdy z własnym kodem i blokami) to właściwy sposób; w jednym rozdziale limit zostaje.
 2. Kod: ok. 10,7 tys. gałęzi rozdzielacza funkcji formalnych (`FN…`, każde wywołanie przez funkcję formalną powtarza podstawienie argumentów dla każdego kandydata, ~200 tys. słów) oraz ok. 20,7 tys. wywołań błędów `SSL RT7` (2 słowa każde, w tym nieosiągalne niezgodności rodzajów). Zmniejszenie wymaga wspólnego podstawienia przez B (`PZA 2+2k +` względem `E'`) z kontrolą rodzaju w czasie wykonania i współdzielenia stubów błędów; nawet wtedy 1. blokuje.
 3. Diagnostyka: `sako -k --sas plik.sas` zapisuje listing także dla zbyt dużego obrazu, a komunikat odmowy podaje podział dla każdego rozdziału (kod/stałe/miejsca robocze/zmienne/bloki).
+
+## 16. Zmniejszanie kodu
+
+Cel: mniej słów kodu w rozdziale przy tym samym działaniu. Wydruk, zakończenie, kod błędu, **wiersz błędu**, bęben i błędy miękkie mają być jak w interpreterze. Harness (§5) porównuje od tego etapu także wiersz błędu, bo wiersz liczy się teraz z adresu wywołania. Przy okazji wyszły trzy dawne różnice wiersza: spadnięcie z jednostki, `SKOCZ WEDLUG` poza zakresem i `GDY KLUCZ` poza zakresem. Kompilat podaje teraz ten sam wiersz co interpreter.
+
+**Zaczepy rozdziału** (`gen/hooks.rs`). Zaczep to jeden kawałek kodu na rozdział, wołany przez `SSL Z`. Pierwsze słowo zaczepu dostaje ULR miejsca użycia. Błąd z zaczepu idzie przez usługę 23 `BladSlad` (parametry: indeks opisu, adres słowa śladu), która bierze wiersz z adresu w słowie śladu (`Image::line_at`). Kontrola, która przechodzi, wraca przez `WRO Z`: A, M i B jak po kodzie w miejscu, a N przechodzi przez ULR.
+- `EZ`: wywołanie błędu w miejscu (`SSL RT7` + indeks) to `SSL EZ`, jeden zaczep na opis błędu. Wywołania błędów, do których się skacze (`SZA ERRn`), dostają własny znacznik wiersza i też wołają `EZ`.
+- `KW`: kontrola wartości funkcji (G 207, PO 6.2), czyli znacznik, rodzaj, brak wartości i zły rodzaj. Wcześniej było to 4 słowa w miejscu, 3 słowa ścieżki wolnej i 2 wywołania błędów; teraz `SSL KW`.
+- `KU`: kontrola „wynik prosty otrzymał wartość” (G 194).
+- Zaczepu używa się tylko wtedy, gdy ostatni znacznik wiersza to wiersz bieżącego zdania (`Program::line_now`). Inaczej zostaje kod w miejscu.
+- Zaczep z małą liczbą użyć jest dłuższy niż kod w miejscu. Na końcu rozdziału `emit_hooks` liczy użycia i rozwija z powrotem zaczepy `EZ` do 3 użyć, `KU` do 2 i `KW` z jednym użyciem. Progi wynikają z rachunku słów przy n użyciach:
+
+  | zaczep | ze wspólnym kodem | w miejscu | wspólny kod krótszy od |
+  |---|---|---|---|
+  | `EZ` | 4 + n | 2n | 5 użyć (przy 4 remis) |
+  | `KU` | 7 + n | 4n (2 w miejscu, 2 na wywołanie błędu) | 3 użyć |
+  | `KW` | 14 + n | 10n (4 w miejscu, 6 ścieżki wolnej) | 2 użyć |
+
+**Rekurencja w podprogramie.** Jednostka cykliczna bez wstawki SAS (`self_check`) sprawdza znacznik `AKT` w prologu. Błąd ma wiersz z ULR w `F'`, czyli z miejsca wywołania. Prolog ustawia znacznik, a każde `WROC` zdejmuje go przez `UMB 0; PMB`. Wołający nic nie płaci. Kontrola zostaje u wołającego, gdy samo podstawienie argumentów zgłasza błąd (licznik `raised`; kontrola jest wtedy wstawiana przed podstawienie, `Program::move_tail`) i przy `PODSTAW` (bez wywołania).
+
+**Wizjer** (`asm/opt.rs`, `Program::optimize` po generacji). Przebiegi:
+- skok na skok przestawia cel;
+- `SKO` na następne słowo znika;
+- kod martwy za `SKO`, `WRO`, usługą bez powrotu i `SSL EZ` znika aż do etykiety, na którą coś wskazuje.
+
+Wizjer przestrzega trzech ograniczeń:
+- okien przeskoku (`POB`, `POL`, `PZN`, `PEB`, `PPB`, `PPM`, `PRM`, `DZD`, `ODP`, usługa `Fcmp`): słowo w oknie nie znika, a ostatnie słowo okna znika tylko jako skok na następne słowo;
+- słów między etykietą a `etykieta ± k` (ramka);
+- obszaru za etykietą użytą z B albo pośrednio (tablica `SKOCZ WEDLUG`).
+
+Program ze wstawką SAS nie jest zmieniany.
+
+**Krótsze ciągi.**
+- Para `E'`, `E"` funkcji przekazywanej przez nazwę idzie jednym `UAM`/`PAM`, a stałe-adresy są parą w puli (`addr_constant_pair`).
+- Rozdzielacz funkcji formalnych ładuje `E'` do B raz, bo gałąź następnego kandydata zaczyna się tylko ze skoku po `POB`.
+- Równość całkowitych, gdy gałąź „różne” jest następnym słowem (`POWTORZ`, `GDY x = c : L, INACZEJ NASTEPNY`), to `OSL`, `SMA` i `SZA` zamiast `POB` i trzech `SKO`. `SMA` jest potrzebne, bo `5 ⊕ −5` daje słowo −0, które `SZA` uznaje za zero.
+- Porównanie dwóch zmiennych w kolejności (`=` idzie tam co `<` albo `>`) normalizuje `+ 0` tylko jeden operand: ten w B, dla którego „b > p” prowadzi do `=`. `POB` daje dla zer (−0, +0) → „<” i (+0, −0) → „>”, więc zostaje tylko przypadek zgodny z celem.
+
+**Bęben krótko:** usługa 24 `BebenK`. Lista `PISZ NA BEBEN` / `CZYTAJ Z BEBNA` (ustawienie adresu i zmienne proste) to jedno wywołanie, po słowie na pozycję. Słowo ma postać `SKO adres` z opisem w bitach, których adres nie używa: bity 15–16 to operacja, 17 oznacza całkowitą, a 23 ostatnie słowo (`Item::AddrWordTag`, `Param::Tag`). Element z indeksem i cały blok kończą ciąg i idą starą usługą 20. Usług jest teraz 25 (słowa 58–107).
+
+**Pomiar** (`laravel.sako`, suma kodu po rozdziałach z komunikatu odmowy przy czołówce `PAO : 15872`):
+
+| krok | `build.sako` | `build-dev.sako` |
+|---|---|---|
+| przed (25fd064) | 72 186 | 101 840 |
+| zaczepy `EZ`/`KW`/`KU` | 66 785 | |
+| rekurencja w podprogramie | 64 226 | |
+| wizjer | 62 340 | 88 150 |
+| pary `UAM`/`PAM` | 61 052 | 86 400 |
+| bęben krótko | 58 805 | 82 726 |
+| równość przez `OSL` | 58 126 | 81 786 |
+| `E'` w B raz | 57 826 | 81 366 |
+| rozwijanie rzadkich zaczepów | 56 781 | 80 098 |
+| jedna normalizacja w porównaniu | **56 110** (−22,3%) | **79 140** (−22,3%) |
+
+Stałych przybyło 5. Doszły dwie usługi gospodarza (23 `BladSlad`, 24 `BebenK`), które zajmują słowa w obszarze SO, a nie w rozdziale. Rozdział 62 (testy) mieści się teraz w `PAO : 15872`. Pozostałe rozdziały 0, 1, 10, 11, 12 i 63 nadal się nie mieszczą, i to głównie przez pole bloków. Na przykład rozdział 11 ma kod 13 707 i bloki 11 713 słów.
+
+`make test` `laravel.sako` (kompilat, na kopii projektu) daje wydruk, bęben i taśmy bajt w bajt takie jak przed zmianami. Przebieg testów jest trochę szybszy (26–28 ms zamiast 30–31 ms).
+
+**Po przeglądzie kodu** (poprawki starszych błędów, które wyszły przy okazji):
+- **−0 całkowite** jest widoczne tylko jako +0 (§6 pkt 2). Normalizację robi gospodarz w usługach (wydruk ósemkowy, bęben, taśma, POST MORTEM), więc kosztuje 0 słów. Zdania logiczne dostają `+ 0` przy każdej zmiennej całkowitej.
+- **`SUM`/`ILN` z N = −0** dawały fałszywy błąd „ujemne N”, bo `SMA` patrzy tylko na bit znaku. Teraz przed testem jest `+ 0`.
+- **Miejsca robocze operandów usług** (`int_operand`: bęben, taśmy, `IDZ DO ROZDZIALU`) nie były zwalniane. Teraz zwalnia je koniec zdania. W `laravel.sako` miejsca robocze rozdziałów spadły z 974 do 738 słów.
+- **Licznik `raised`** (miejsce kontroli rekurencji) liczy też wywołania błędów, do których się skacze (`stub_label`). Błędy dopisuje jedna funkcja `push_error`.
+- **Testy:** `k6_zero_ujemne.sako` (wydruk ósemkowy, zdanie logiczne, bęben, `SUM` z −0) i testy jednostkowe wizjera w `asm/opt.rs`.
+
+Kod `build.sako` po tych poprawkach: 56 190 słów (+80 za `+ 0` w zdaniach logicznych i `SUM`), a razem z miejscami roboczymi rozdziały mają 156 słów mniej.
+
+**Wynik harnessu:** ZGODNE 200, RÓŻNE 1 (znane: `k4_sas_sin`, ta sama co przed §16: zmienił się tylko zastępczy adres `SIN`, który zależy od długości kodu), NIEOBSŁUGIWANE 0. Wiersz błędu jest teraz porównywany. Nowe programy: `tests/compile/k6_*.sako` (zaczepy, wiersze, rekurencja, ±0 w porównaniach).
+
+**Dalej** (z notatki o optymalizacji, jeszcze nie zrobione):
+- rozdzielacz funkcji formalnych przez B i adresowanie pośrednie: jedno podstawienie na wywołanie zamiast jednego na kandydata (dziś ok. 10 słów na kandydata);
+- argumenty za `SSL` (wolniejsze);
+- kontrola rodzajów przez deskryptor kandydata.
+
+**Szybkość.** Rozmiar i szybkość idą tu zwykle razem, bo krótszy kod to mniej wykonanych rozkazów. Na ZAM-41 każdy rozkaz to co najmniej jeden cykl pamięci po 10 µs [KO 15]. Wyjątki z tego etapu:
+- zaczepy `KW`/`KU` dokładają `SSL` i `WRO` (2 rozkazy) na każde sprawdzenie po wywołaniu;
+- równość przez `OSL` wykonuje 4 rozkazy zamiast 3, ale bez skoku.
+
+Reszta przyspiesza:
+- wizjer i para `UAM`/`PAM`;
+- `E'` w B raz;
+- jedna normalizacja w porównaniu;
+- bęben krótko: jedna pułapka gospodarza na listę zamiast jednej na pozycję.
+
+Przebieg testów `laravel.sako` jest szybszy (26–28 ms zamiast 30–31 ms). Prawdziwe rozstrzygnięcia „rozmiar albo szybkość” to:
+- progi rozwijania zaczepów (`emit_hooks`);
+- argumenty za `SSL`: mniejsze, wolniejsze;
+- ewentualne wstawianie małych podprogramów w miejsce wywołania: szybsze, większe.
+
+**Na przyszłość: flaga rozmiar/szybkość.** Kompilator może dostać flagę w rodzaju `-Os`/`-O2` z C. Dziś liczy się rozmiar, bo ograniczeniem jest pamięć rozdziału, i domyślnie tak powinno zostać. Tryb „szybkość” wyłączałby zaczepy `KW`/`KU` (wszystko w miejscu, bez `SSL`/`WRO`). Mógłby też wstawiać małe podprogramy w miejsce wywołania. Tryb „rozmiar ponad wszystko” mógłby dodatkowo wziąć argumenty za `SSL`. Progi z tabeli wyżej stałyby się wtedy parametrami trybu. Na prawdziwej maszynie czas i tak dominowałby bęben (średnio 20 ms oczekiwania na przesłanie [KO 31], czyli około 1000 rozkazów).
+
+**Do decyzji:**
+- **Listing słów `BebenK`.** Słowo parametru jest drukowane jako `SKO adres` z opisem w komentarzu (`/* bęben: czytaj, całkowita */`). W pamięci pole rozkazu (bity 15–20) nie jest jednak zerem, więc to nie jest dosłownie `SKO`. Słowo nigdy nie jest wykonywane. Możliwości:
+  - zostawić tak (czytelnie);
+  - drukować słowo ósemkowo;
+  - drukować rozkaz, który wynika z bitów (np. `P06 adres`).
+- **Podprogramy biblioteczne zamiast usług gospodarza.** Wierniejsze byłyby podprogramy w obrazie: funkcje elementarne, `DRUKUJ`, bęben przez `SDY`. Wtedy także adres `SIN` z G 356 (`k4_sas_sin`) byłby adresem prawdziwego kodu. Kodu biblioteki SO-141 nie ma w korpusie (§2), więc byłby to kod własny. Usługę `RT_n` da się zastąpić podprogramem pod tym samym wejściem bez zmiany kodu wołającego (§8). Na razie bez potrzeby.

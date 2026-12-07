@@ -207,7 +207,7 @@ impl Gen<'_> {
 
     /// Błąd wykonania „poza pamięć programu” w tym miejscu.
     pub(super) fn pool_error(&mut self) {
-        self.runtime_error(OUT_OF_POOL);
+        self.raise(None, OUT_OF_POOL);
     }
 
     /// Odczyt elementu `A(idx…)`: stała pozycja to operand w pamięci, inaczej `UMA`/`UAD baza +`.

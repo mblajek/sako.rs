@@ -1,0 +1,17 @@
+CALKOWITE : K, M
+(K, M) = DWA (1)
+DRUKUJ (3) : K
+DRUKUJ (3) : M
+LINIA
+(K, M) = DWA (2)
+DRUKUJ (3) : M
+LINIA
+(K, M) = DWA (0)
+STOP 1
+PODPROGRAM : (A, B) = DWA (I)
+CALKOWITE : A, B, I
+A = I
+GDY I = 0 : 1, INACZEJ NASTEPNY
+B = I + 1
+1) WROC
+KONIEC

@@ -5,7 +5,10 @@
 use super::blocks::Pos;
 use super::*;
 use crate::ast::{Name, TapeFrom};
-use crate::compile::rt::{DRUM_POS, TAPE_FETCH, TAPE_FIND, TAPE_OPEN, TAPE_SEEK, TAPE_WRITE};
+use crate::compile::rt::{
+    DRUM_POS, DRUM_TAG_INT, DRUM_TAG_LAST, DRUM_TAG_SHIFT, TAPE_FETCH, TAPE_FIND, TAPE_OPEN,
+    TAPE_SEEK, TAPE_WRITE,
+};
 
 impl Gen<'_> {
     /// Wyrażenie całkowite jako operand w pamięci; ułamkowe to błąd wykonania w tym miejscu
@@ -15,11 +18,14 @@ impl Gen<'_> {
         let v = self.pop();
         if v.flt {
             self.release(v);
-            self.runtime_error(&format!("{what} musi być całkowity, a jest ułamkowy"));
+            self.raise(None, &format!("{what} musi być całkowity, a jest ułamkowy"));
             let z = self.constant(0);
             return Ok(z);
         }
         let v = self.in_memory(v);
+        // Miejsce robocze trzyma wartość do wywołania usługi; zwalnia je koniec zdania
+        // (`POSUN`, `POBIERZ` liczą kilka operandów po kolei).
+        self.stmt_temps.push(v);
         Ok(self.addr(v))
     }
 
@@ -40,14 +46,55 @@ impl Gen<'_> {
         items: &[ReadItem],
     ) -> Result<(), RunError> {
         let a = self.int_operand(addr, "adres bębnowy")?;
-        self.out.call(
-            Service::Beben,
-            &[Param::Imm(DRUM_POS | 1 << 16), Param::Addr(a)],
-        );
+        // Ustawienie adresu i kolejne zmienne proste (elementy o stałym miejscu) idą jednym
+        // wywołaniem `BebenK` (słowo na pozycję); reszta jak dotąd, po kolei, bo indeks elementu
+        // może czytać zmienną wczytaną wcześniej z tej samej listy.
+        let mut pending = vec![(a, DRUM_POS << DRUM_TAG_SHIFT)];
+        // Wyniki proste wczytane w tym wywołaniu: znacznik „ma wartość” po wywołaniu.
+        let mut marks = Vec::new();
         for it in items {
+            if let Some((o, int, slot)) = self.drum_simple(it) {
+                let tag = op << DRUM_TAG_SHIFT | if int { DRUM_TAG_INT } else { 0 };
+                pending.push((o, tag));
+                if op != DRUM_WRITE {
+                    marks.push(slot);
+                }
+                continue;
+            }
+            self.drum_flush(&mut pending, &mut marks);
             self.drum_item(op, it)?;
         }
+        self.drum_flush(&mut pending, &mut marks);
         Ok(())
+    }
+
+    /// Pozycja listy bębna, której adres znany jest bez kodu: zmienna prosta albo element bloku
+    /// o stałym miejscu (indeksy stałe).
+    fn drum_simple(&mut self, it: &ReadItem) -> Option<(Operand, bool, u32)> {
+        match it {
+            ReadItem::Var(LValue::Var(name)) if self.view.block_id(name).is_none() => {
+                let (slot, int) = self.view.simple_var(name)?;
+                Some((self.slot_op(slot), int, slot))
+            }
+            _ => None,
+        }
+    }
+
+    /// Wywołanie `BebenK` z zebranych słów (ostatnie z bitem końca), potem znaczniki wyników.
+    fn drum_flush(&mut self, pending: &mut Vec<(Operand, u32)>, marks: &mut Vec<u32>) {
+        let n = pending.len();
+        if n == 0 {
+            return;
+        }
+        let params: Vec<Param> = pending
+            .drain(..)
+            .enumerate()
+            .map(|(i, (o, t))| Param::Tag(o, if i + 1 == n { t | DRUM_TAG_LAST } else { t }))
+            .collect();
+        self.out.call(Service::BebenK, &params);
+        for slot in std::mem::take(marks) {
+            self.mark_set(slot);
+        }
     }
 
     fn drum_desc(op: u32, int: bool) -> u32 {
@@ -152,7 +199,7 @@ impl Gen<'_> {
     pub(super) fn tape_function(&mut self, chr: bool, arg: Val) {
         if arg.flt {
             self.release(arg);
-            self.runtime_error("funkcja CHR/BTM wymaga argumentu całkowitego");
+            self.raise(None, "funkcja CHR/BTM wymaga argumentu całkowitego");
             self.stack.push(Val::int_const(0));
             return;
         }

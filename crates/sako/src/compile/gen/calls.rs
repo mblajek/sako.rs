@@ -55,6 +55,11 @@ enum DimSrc {
     Mem(Operand),
 }
 
+/// Komunikat błędu rekurencji (PO 6.1).
+fn recursion_msg(name: &str) -> String {
+    format!("REKURENCJA NIEDOZWOLONA: podprogram {name} jest już aktywny (08 §4.8, PO 6.1)")
+}
+
 fn tr_msg(code: u32, msg: &str) -> String {
     format!("błąd translacji {code}: {msg}")
 }
@@ -210,6 +215,9 @@ impl Gen<'_> {
             })
             .collect();
         let active = self.cyclic[u].then(|| Operand::new(self.out.add_var(pre("AKT"))));
+        let has_sas = self.ast.sentences[v.start..v.end]
+            .iter()
+            .any(|s| matches!(s.node, Stmt::Sas { .. }));
         self.ug.push(UnitGen {
             frame,
             slot_ops,
@@ -218,11 +226,10 @@ impl Gen<'_> {
             ret_val,
             ret_flag,
             has_value,
-            has_sas: self.ast.sentences[v.start..v.end]
-                .iter()
-                .any(|s| matches!(s.node, Stmt::Sas { .. })),
+            has_sas,
             res_flags,
             active,
+            self_check: active.is_some() && !has_sas,
         });
     }
 
@@ -283,33 +290,6 @@ impl Gen<'_> {
 
     // --- Błędy -------------------------------------------------------------------------------
 
-    /// Błąd wykonania w tym miejscu; `translator` to numer błędu translatora (np. 30).
-    pub(super) fn rt_error(&mut self, translator: Option<u32>, msg: &str) {
-        let idx = self.out.errors.len() as u32;
-        self.out.errors.push(RtError {
-            message: msg.to_string(),
-            code: None,
-            translator,
-            line: self.line,
-        });
-        self.out.call(Service::Blad, &[Param::Imm(idx)]);
-    }
-
-    /// Etykieta wywołania błędu wykonania (na końcu jednostki).
-    fn err_label(&mut self, translator: Option<u32>, msg: &str) -> LabelId {
-        let idx = self.out.errors.len() as u32;
-        self.out.errors.push(RtError {
-            message: msg.to_string(),
-            code: None,
-            translator,
-            line: self.line,
-        });
-        self.seq += 1;
-        let l = self.out.new_label(format!("ERR{}", self.seq), false);
-        self.stubs.push((l, idx));
-        l
-    }
-
     // --- Ramka i powrót ----------------------------------------------------------------------
 
     /// Początek podprogramu: ramka [13 §5.1] i zerowanie wyników (po wywołaniu wyniki „nie
@@ -329,6 +309,19 @@ impl Gen<'_> {
         );
         for _ in 0..2 * n {
             self.out.push(AsmItem::Word(0));
+        }
+        if let (true, Some(act)) = (ug.self_check, ug.active) {
+            // Kontrola rekurencji przy wejściu: `F'` ma już ULR nowego wywołania, więc błąd ma
+            // wiersz miejsca wywołania (usługa `BladSlad` ze słowem śladu `F'`).
+            let name = v.name.clone().unwrap_or_default();
+            let ok = self.fresh_label("RK");
+            self.out.ins("UMA", act);
+            self.out.ins("SZA", Sym::Label(ok));
+            self.hook_raise(&(recursion_msg(&name), None, None), frame);
+            self.out.place(ok);
+            let one = self.constant(1);
+            self.out.ins("UMA", one);
+            self.out.ins("PZA", act);
         }
         let mut zeroed = false;
         let zero = self.constant(0);
@@ -359,6 +352,12 @@ impl Gen<'_> {
     pub(super) fn wroc(&mut self) {
         let ug = &self.ug[self.cur];
         let (has_value, rv, frame) = (ug.has_value, ug.ret_val, ug.frame);
+        if let (true, Some(act)) = (ug.self_check, ug.active) {
+            // Znacznik aktywności zdejmowany przez B (A i M niosą wartość funkcji).
+            let zero = self.constant(0);
+            self.out.ins("UMB", zero);
+            self.out.ins("PMB", act);
+        }
         if has_value {
             self.out.ins("UAM", rv);
         }
@@ -455,7 +454,7 @@ impl Gen<'_> {
         let untyped = cv.sas_names.contains(&fname.key4());
         if !untyped && actual.int != formal.int {
             let code = if formal.int { 30 } else { 23 };
-            self.rt_error(
+            self.raise(
                 Some(code),
                 &tr_msg(
                     code,
@@ -544,15 +543,18 @@ impl Gen<'_> {
                 )
             }
             FuncAct::Copy(src) => {
-                self.copy_to(w0, Val::int(Loc::Mem(*src)));
-                self.copy_to(w0.plus(1), Val::int(Loc::Mem(src.plus(1))));
+                self.copy_pair(w0, *src);
                 return;
             }
         };
-        for (k, o) in [a, b].into_iter().enumerate() {
-            let c = self.out.addr_constant(o);
-            self.copy_to(w0.plus(k as i32), Val::int(Loc::Mem(Operand::new(c))));
-        }
+        let c = self.out.addr_constant_pair(a, b);
+        self.copy_pair(w0, Operand::new(c));
+    }
+
+    /// Para słów (`E'`, `E"`) jednym `UAM`/`PAM` (A i M wolne: wartości wołającego są w pamięci).
+    fn copy_pair(&mut self, dst: Operand, src: Operand) {
+        self.load_am(Val::flt(Loc::Mem(src)));
+        self.out.ins("PAM", dst);
     }
 
     /// Podstawienie jednego argumentu do parametru `pos` podprogramu `callee` [08 §4].
@@ -570,7 +572,7 @@ impl Gen<'_> {
         };
         let cname = cv.name.clone().unwrap_or_default();
         let Some(formal) = formal else {
-            self.rt_error(
+            self.raise(
                 Some(20),
                 &tr_msg(
                     20,
@@ -580,7 +582,7 @@ impl Gen<'_> {
             return;
         };
         let kind_err = |g: &mut Self, what: &str| {
-            g.rt_error(
+            g.raise(
                 Some(20),
                 &tr_msg(
                     20,
@@ -594,7 +596,7 @@ impl Gen<'_> {
         let w0 = self.param_op(callee, pos);
         match act {
             Act::Skip => {}
-            Act::Err(code, msg) => self.rt_error(Some(*code), &tr_msg(*code, msg)),
+            Act::Err(code, msg) => self.raise(Some(*code), &tr_msg(*code, msg)),
             Act::Val(v) => {
                 if formal.kind != FormalKind::Var || in_results {
                     kind_err(self, "wyrażenie");
@@ -606,7 +608,7 @@ impl Gen<'_> {
                     } else {
                         "całkowita"
                     };
-                    self.rt_error(
+                    self.raise(
                         Some(code),
                         &tr_msg(
                             code,
@@ -665,22 +667,34 @@ impl Gen<'_> {
             self.materialize_pool();
         }
         self.spill();
-        let active = self.ug[callee].active;
+        // Kontrola rekurencji: w podprogramie (`self_check`, prolog), a tu tylko wtedy, gdy samo
+        // podstawienie zgłasza błąd (ten błąd ma przyjść po kontroli, jak dotąd) albo nie ma
+        // wywołania (`PODSTAW`).
+        let self_check = call && self.ug[callee].self_check;
+        let active = if self_check {
+            None
+        } else {
+            self.ug[callee].active
+        };
+        let check = |g: &mut Self, act: Operand| {
+            let ok = g.fresh_label("RK");
+            let name = g.views[callee].name.clone().unwrap_or_default();
+            g.out.ins("UMA", act);
+            g.out.ins("SZA", Sym::Label(ok));
+            g.raise(None, &recursion_msg(&name));
+            g.out.place(ok);
+        };
         if let Some(act) = active {
-            let ok = self.fresh_label("RK");
-            let name = self.views[callee].name.clone().unwrap_or_default();
-            self.out.ins("UMA", act);
-            self.out.ins("SZA", Sym::Label(ok));
-            self.rt_error(
-                None,
-                &format!(
-                    "REKURENCJA NIEDOZWOLONA: podprogram {name} jest już aktywny (08 §4.8, PO 6.1)"
-                ),
-            );
-            self.out.place(ok);
+            check(self, act);
         }
+        let (at, raised) = (self.out.mark(), self.raised);
         for (pos, a) in acts.iter().enumerate() {
             self.bind_one(callee, pos, a);
+        }
+        if let (true, Some(act)) = (self_check && self.raised != raised, self.ug[callee].active) {
+            let from = self.out.mark();
+            check(self, act);
+            self.out.move_tail(at, from);
         }
         for a in acts {
             if let Act::Val(v) = a {
@@ -729,7 +743,7 @@ impl Gen<'_> {
             return res;
         }
         if !self.ug[callee].has_value {
-            self.rt_error(
+            self.raise(
                 None,
                 &format!(
                     "funkcja {name} nie otrzymała wartości (brak n ( ) = a przed WROC, G 207)"
@@ -738,20 +752,26 @@ impl Gen<'_> {
             return res;
         }
         let flag = self.ug[callee].ret_flag;
-        let k = self.constant(if want_int { 1 } else { 2 });
-        let slow = self.fresh_label("RV");
-        let noval = self.err_label(
-            None,
-            &format!("funkcja {name} nie otrzymała wartości (brak n ( ) = a przed WROC, G 207)"),
-        );
+        let kind = if want_int { 1 } else { 2 };
+        let noval_msg =
+            format!("funkcja {name} nie otrzymała wartości (brak n ( ) = a przed WROC, G 207)");
         let code = if want_int { 30 } else { 23 };
-        let mism = self.err_label(
-            Some(code),
-            &tr_msg(
-                code,
-                &format!("wartość funkcji {name} innego rodzaju niż deklaracja [G 181]"),
-            ),
+        let mism_msg = tr_msg(
+            code,
+            &format!("wartość funkcji {name} innego rodzaju niż deklaracja [G 181]"),
         );
+        if self.value_check_hook(
+            flag,
+            kind,
+            (noval_msg.clone(), None, None),
+            (mism_msg.clone(), None, Some(code)),
+        ) {
+            return res;
+        }
+        let k = self.constant(kind);
+        let slow = self.fresh_label("RV");
+        let noval = self.stub_label(None, &noval_msg, self.line);
+        let mism = self.stub_label(Some(code), &mism_msg, self.line);
         // B ≠ znacznik → ścieżka wolna (rozróżnia brak wartości i zły rodzaj); A i M bez zmian.
         self.out.ins("UMB", flag);
         self.out.ins("POB", k);
@@ -801,7 +821,7 @@ impl Gen<'_> {
         let acts = self.pop_acts(&c.specs);
         let Some(pos) = pos else {
             self.release_acts(&acts);
-            self.rt_error(
+            self.raise(
                 Some(98),
                 &tr_msg(
                     98,
@@ -835,14 +855,18 @@ impl Gen<'_> {
         };
         let done = self.fresh_label("FD");
         let cands = self.func_cands.clone();
-        for cand in cands {
+        // `E'` do B raz: gałąź następnego kandydata zaczyna się tylko ze skoku po `POB`, więc
+        // B dalej ma `E'` (kod kandydata może B zmieniać, ale wraca skokiem na koniec).
+        for (ci, cand) in cands.into_iter().enumerate() {
             let (addr_label, unit) = match &cand {
                 FuncCand::Unit(u) => (self.ug[*u].frame, Some(*u)),
                 FuncCand::Std(k) => (self.std_surrogate(k), None),
             };
             let next = self.fresh_label("FN");
             let k = self.out.addr_constant(Operand::new(Sym::Label(addr_label)));
-            self.out.ins("UMB", slot0);
+            if ci == 0 {
+                self.out.ins("UMB", slot0);
+            }
             self.out.ins("POB", k);
             self.out.ins("SKO", Sym::Label(next));
             self.out.ins("SKO", Sym::Label(next));
@@ -858,7 +882,7 @@ impl Gen<'_> {
             self.out.ins("SKO", Sym::Label(done));
             self.out.place(next);
         }
-        self.rt_error(
+        self.raise(
             None,
             &format!("funkcja formalna {} nie ma podstawienia (G 195)", c.name),
         );
@@ -909,7 +933,7 @@ impl Gen<'_> {
             || acts.len() as u32 > STD_MAX_ARGS
             || matches!(k, "CHR" | "BTM");
         if bad {
-            self.rt_error(
+            self.raise(
                 None,
                 &format!(
                     "funkcja {k} podstawiona do {} z niewłaściwymi argumentami",
@@ -929,7 +953,7 @@ impl Gen<'_> {
         // swojego (strict, PO 6.2).
         if v.flt == !res.flt {
             let code = if !res.flt { 30 } else { 23 };
-            self.rt_error(
+            self.raise(
                 Some(code),
                 &tr_msg(
                     code,
@@ -1017,7 +1041,7 @@ impl Gen<'_> {
         let acts = self.call_args(call, specs)?;
         let Some(pos) = pos else {
             self.release_acts(&acts);
-            self.rt_error(
+            self.raise(
                 Some(98),
                 &tr_msg(98, &format!("brak deklaracji BLOK lub PODPROGRAM {name}")),
             );
@@ -1035,13 +1059,18 @@ impl Gen<'_> {
             }
         }
         let done = self.fresh_label("FD");
+        let mut first = true;
         for cand in self.func_cands.clone() {
             let FuncCand::Unit(u) = cand else { continue };
             let next = self.fresh_label("FN");
             let k = self
                 .out
                 .addr_constant(Operand::new(Sym::Label(self.ug[u].frame)));
-            self.out.ins("UMB", slot0);
+            // `E'` w B od pierwszego `UMB` (jak w `call_formal`).
+            if first {
+                self.out.ins("UMB", slot0);
+                first = false;
+            }
             self.out.ins("POB", k);
             self.out.ins("SKO", Sym::Label(next));
             self.out.ins("SKO", Sym::Label(next));
@@ -1052,7 +1081,7 @@ impl Gen<'_> {
             self.out.ins("SKO", Sym::Label(done));
             self.out.place(next);
         }
-        self.rt_error(
+        self.raise(
             None,
             &format!("funkcja formalna {name} nie ma podstawienia (G 195)"),
         );
@@ -1085,7 +1114,7 @@ impl Gen<'_> {
         // Listy wyników równej długości; pusta = forma łączna [G 183–184].
         if !results.is_empty() && results.len() != fres.len() {
             self.release_acts(&acts);
-            self.rt_error(
+            self.raise(
                 Some(20),
                 &tr_msg(
                     20,
@@ -1101,7 +1130,7 @@ impl Gen<'_> {
         for (i, (r, f)) in results.iter().zip(&fres).enumerate() {
             if r.kind != f.kind {
                 self.release_acts(&acts);
-                self.rt_error(
+                self.raise(
                     Some(20),
                     &tr_msg(
                         20,
@@ -1136,15 +1165,15 @@ impl Gen<'_> {
                 .find(|(s, _)| *s == f.index)
                 .map(|x| x.1)
                 .expect("wynik prosty ma znacznik");
-            let unset = self.err_label(
-                None,
-                &format!(
-                    "wynik {} nie otrzymał wartości w podprogramie (G 194)",
-                    f.name
-                ),
+            let unset_msg = format!(
+                "wynik {} nie otrzymał wartości w podprogramie (G 194)",
+                f.name
             );
-            self.out.ins("UMA", flag);
-            self.out.ins("SZA", Sym::Label(unset));
+            if !self.result_check_hook(flag, (unset_msg.clone(), None, None)) {
+                let unset = self.stub_label(None, &unset_msg, self.line);
+                self.out.ins("UMA", flag);
+                self.out.ins("SZA", Sym::Label(unset));
+            }
             let src = Val {
                 loc: Loc::Mem(self.ug[u].slot_ops[f.index as usize]),
                 flt: !f.int,
@@ -1187,7 +1216,7 @@ impl Gen<'_> {
 
     fn type_mismatch(&mut self, who: &Name, want_int: bool) {
         let code = if want_int { 30 } else { 23 };
-        self.rt_error(
+        self.raise(
             Some(code),
             &tr_msg(
                 code,
@@ -1258,7 +1287,7 @@ impl Gen<'_> {
             }
         };
         if !sp.int || (sp.block.is_some() && !self.block(sp.block.unwrap_or(0)).int) {
-            self.rt_error(
+            self.raise(
                 None,
                 &format!("{fname}: zmienna kontrolująca musi być całkowita"),
             );
@@ -1269,17 +1298,22 @@ impl Gen<'_> {
         let n = self.pop();
         if n.flt {
             self.release(n);
-            self.rt_error(None, &format!("{fname}: N musi być całkowite"));
+            self.raise(None, &format!("{fname}: N musi być całkowite"));
             self.stack.push(Val::flt_const(Flt48::ZERO));
             return Ok(());
         }
         let n = self.in_memory(n);
         // N < 0 daje pętlę bez końca: błąd.
-        let neg = self.error_stub(
+        let neg = self.stub_label(
+            None,
             &format!("{fname}: ujemne N daje pętlę bez końca"),
             self.line,
         );
+        // `+ 0`: −0 (np. `N − N` przez `ODA`) nie jest ujemne i zmienna dostaje +0 jak
+        // w interpreterze; `SMA` patrzy tylko na bit znaku.
         self.load_acc(n);
+        let z = self.constant(0);
+        self.out.ins("DOA", z);
         self.out.ins("SMA", Sym::Label(neg));
         self.out.ins("PZA", var);
         // Pierwszy składnik: W(N).
