@@ -13,7 +13,7 @@ fn run(code: &str) -> Result<usize, String> {
         let l = lex_sentence(&s).map_err(|e| e.to_string())?;
         n += 1;
         if let Some(k) = l.preferred_keyword() {
-            match raw_follow(k.keyword, &k.rest) {
+            match raw_follow(k.keyword, l.rest(k)) {
                 RawFollow::None => {}
                 RawFollow::Lines(c) => {
                     src.take_raw(c, s.last_line, true)

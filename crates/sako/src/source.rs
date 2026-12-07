@@ -172,7 +172,10 @@ fn class_of(ch: char) -> Option<CharClass> {
 /// windowsowych go zawierają. Decyzja interpretera, nie reguła G; nie dotyczy wierszy
 /// surowych (`TEKST` itd.), które nie przechodzą przez tę klasyfikację.
 pub(crate) fn is_insignificant(ch: char) -> bool {
-    ch == '\t' || class_of(ch) == Some(CharClass::Insignificant)
+    if ch.is_ascii() {
+        return kw6::ASCII_LEX[ch as usize] == kw6::LEX_INSIGNIFICANT;
+    }
+    class_of(ch) == Some(CharClass::Insignificant)
 }
 
 /// Znaki istotne wiersza, wielkimi literami.
@@ -183,13 +186,15 @@ fn significant_upper(text: &str) -> Vec<char> {
         .collect()
 }
 
-fn is_blank(text: &str) -> bool {
-    text.chars().all(is_insignificant)
+/// Znaki istotne wiersza, wielkimi literami (bez alokacji).
+fn significant_iter(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars()
+        .filter(|&c| !is_insignificant(c))
+        .map(|c| c.to_ascii_uppercase())
 }
 
-/// Wiersz komentarza: `:` lub `K)` jako pierwsze znaki istotne (02 §5, [G 177]).
-fn is_comment(sig: &[char]) -> bool {
-    sig.first() == Some(&':') || (sig.first() == Some(&'K') && sig.get(1) == Some(&')'))
+fn is_blank(text: &str) -> bool {
+    text.chars().all(is_insignificant)
 }
 
 /// Czy wiersz kończy czołówkę: `TRANSLACJA` lub `TRANSLACJA : …` (02 §6.4).
@@ -233,9 +238,9 @@ fn looks_like_program(sig: &[char]) -> bool {
 /// Indeks wiersza `TRANSLACJA` kończącego czołówkę. Czołówka to wiersze przed pierwszym
 /// zdaniem programu (S1): `TRANSLACJA` w wierszu surowym `TEKST` albo w danych po `DANE`
 /// nie liczy się. Szukamy do pierwszego wiersza wyglądającego na program.
-fn find_header_end(lines: &[RawLine]) -> Option<usize> {
+fn find_header_end(text: &str, lines: &[Line]) -> Option<usize> {
     for (i, l) in lines.iter().enumerate() {
-        let sig = significant_upper(&l.text);
+        let sig = significant_upper(l.of(text));
         if is_translacja(&sig) {
             return Some(i);
         }
@@ -246,10 +251,33 @@ fn find_header_end(lines: &[RawLine]) -> Option<usize> {
     None
 }
 
+/// Wiersz fizyczny jako zakres bajtów w tekście źródła (bez kopiowania każdego wiersza).
+#[derive(Clone, Copy, Debug)]
+struct Line {
+    no: u32,
+    start: u32,
+    end: u32,
+}
+
+impl Line {
+    fn of(self, text: &str) -> &str {
+        &text[self.start as usize..self.end as usize]
+    }
+
+    fn raw(self, text: &str) -> RawLine {
+        RawLine {
+            no: self.no,
+            text: self.of(text).to_string(),
+        }
+    }
+}
+
 /// Kursor po źródle programu.
 #[derive(Clone, Debug)]
 pub struct Source {
-    lines: Vec<RawLine>,
+    /// Tekst źródła bez BOM (jedna kopia); wiersze to zakresy w nim.
+    text: String,
+    lines: Vec<Line>,
     header: Vec<HeaderSentence>,
     pos: usize,
     data_from: Option<usize>,
@@ -262,25 +290,28 @@ impl Source {
     pub fn new(text: &str) -> Source {
         // Wiodący BOM UTF-8 nie jest znakiem programu (S4).
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        let mut lines: Vec<RawLine> = text
-            .split('\n')
-            .enumerate()
-            .map(|(i, l)| RawLine {
+        let mut lines: Vec<Line> = Vec::with_capacity(text.len() / 24 + 1);
+        for (i, l) in text.split('\n').enumerate() {
+            let start = l.as_ptr() as usize - text.as_ptr() as usize;
+            let l = l.strip_suffix('\r').unwrap_or(l);
+            lines.push(Line {
                 no: i as u32 + 1,
-                text: l.strip_suffix('\r').unwrap_or(l).to_string(),
-            })
-            .collect();
+                start: start as u32,
+                end: (start + l.len()) as u32,
+            });
+        }
         if text.is_empty() || text.ends_with('\n') {
             lines.pop();
         }
-        let header_end = find_header_end(&lines);
+        let header_end = find_header_end(text, &lines);
         let mut header = Vec::new();
         let mut pos = 0;
         if let Some(end) = header_end {
-            header = Self::build_header(&lines[..=end]);
+            header = Self::build_header(text, &lines[..=end]);
             pos = end + 1;
         }
         Source {
+            text: text.to_string(),
             lines,
             header,
             pos,
@@ -295,11 +326,11 @@ impl Source {
         &self.header
     }
 
-    fn build_header(lines: &[RawLine]) -> Vec<HeaderSentence> {
+    fn build_header(text: &str, lines: &[Line]) -> Vec<HeaderSentence> {
         let mut out: Vec<HeaderSentence> = Vec::new();
         let mut open: Option<HeaderSentence> = None;
         for l in lines {
-            let t = l.text.trim();
+            let t = l.of(text).trim();
             if t.is_empty() {
                 continue;
             }
@@ -337,7 +368,7 @@ impl Source {
         let from = self.data_from?;
         let mut s = String::new();
         for l in &self.lines[from..] {
-            s.push_str(&l.text);
+            s.push_str(l.of(&self.text));
             s.push('\n');
         }
         Some(s)
@@ -368,72 +399,86 @@ impl Source {
                 let Some(line) = self.lines.get(self.pos) else {
                     return Ok(self.leftover(labels, stars, stars_after));
                 };
-                let sig = significant_upper(&line.text);
-                if sig.is_empty() || is_comment(&sig) {
+                let mut sig = significant_iter(line.of(&self.text));
+                let Some(c0) = sig.next() else {
+                    self.pos += 1;
+                    continue;
+                };
+                let c1 = sig.next();
+                // Komentarz: `:` lub `K)` jako pierwsze znaki istotne (02 §5, [G 177]).
+                if c0 == ':' || (c0 == 'K' && c1 == Some(')')) {
                     self.pos += 1;
                     continue;
                 }
                 // Separator danych: `DANE` albo `DANE:` (jak pierwszy wiersz arkuszy danych SB, np. SB 54).
-                if sig == ['D', 'A', 'N', 'E'] || sig == ['D', 'A', 'N', 'E', ':'] {
-                    self.data_from = Some(self.pos + 1);
-                    self.pos = self.lines.len();
-                    return Ok(self.leftover(labels, stars, stars_after));
+                if c0 == 'D' {
+                    let rest: Vec<char> = c1.into_iter().chain(sig.take(5)).collect();
+                    if rest == ['A', 'N', 'E'] || rest == ['A', 'N', 'E', ':'] {
+                        self.data_from = Some(self.pos + 1);
+                        self.pos = self.lines.len();
+                        return Ok(self.leftover(labels, stars, stars_after));
+                    }
                 }
                 break self.pos;
             };
 
             // 2. Zebranie zdania z przeniesieniami.
             let start_line = self.lines[first].no;
-            let mut body: Vec<SrcChar> = Vec::new();
+            let mut body: Vec<SrcChar> = Vec::with_capacity(
+                self.lines[first].end as usize - self.lines[first].start as usize,
+            );
             let mut last_line: u32;
             loop {
                 let line = &self.lines[self.pos];
                 last_line = line.no;
-                let mut chars: Vec<SrcChar> = line
-                    .text
-                    .chars()
-                    .enumerate()
-                    .map(|(i, ch)| SrcChar {
-                        ch,
-                        line: line.no,
-                        col: i as u32 + 1,
-                    })
-                    .collect();
-                let mut count = 0;
-                for c in &chars {
-                    if !is_insignificant(c.ch) {
+                let line_no = line.no;
+                let text = line.of(&self.text);
+                // Jedno przejście: pozycje dwóch ostatnich znaków istotnych i limit 02 §2.
+                let mut count = 0usize;
+                let (mut last, mut prev): (Option<usize>, Option<usize>) = (None, None);
+                let (mut last_ch, mut prev_ch) = ('\0', '\0');
+                for (i, ch) in text.chars().enumerate() {
+                    if !is_insignificant(ch) {
                         count += 1;
                         if count == MAX_SIGNIFICANT + 1 {
                             return Err(SourceError {
-                                line: c.line,
-                                col: c.col,
+                                line: line_no,
+                                col: i as u32 + 1,
                                 kind: SourceErrorKind::LineTooLong {
-                                    significant: line
-                                        .text
+                                    significant: text
                                         .chars()
                                         .filter(|&c| !is_insignificant(c))
                                         .count(),
                                 },
                             });
                         }
+                        prev = last;
+                        prev_ch = last_ch;
+                        last = Some(i);
+                        last_ch = ch;
                     }
                 }
                 self.pos += 1;
-                let sig_idx: Vec<usize> = (0..chars.len())
-                    .filter(|&i| !is_insignificant(chars[i].ch))
-                    .collect();
-                let continued = sig_idx.len() >= 2
-                    && chars[sig_idx[sig_idx.len() - 1]].ch == '-'
-                    && chars[sig_idx[sig_idx.len() - 2]].ch == ',';
-                if continued {
-                    chars.remove(sig_idx[sig_idx.len() - 1]);
-                }
-                body.extend(chars);
+                let mut chars = text.chars();
+                let continued = prev.is_some() && last_ch == '-' && prev_ch == ',';
+                let skip = if continued { last } else { None };
+                body.reserve(text.len());
+                body.extend(chars.by_ref().enumerate().filter_map(|(i, ch)| {
+                    (Some(i) != skip).then_some(SrcChar {
+                        ch,
+                        line: line_no,
+                        col: i as u32 + 1,
+                    })
+                }));
                 if !continued {
                     break;
                 }
                 // Następny niepusty wiersz (02 §10 pkt 4).
-                while self.lines.get(self.pos).is_some_and(|l| is_blank(&l.text)) {
+                while self
+                    .lines
+                    .get(self.pos)
+                    .is_some_and(|l| is_blank(l.of(&self.text)))
+                {
                     self.pos += 1;
                 }
                 if self.pos >= self.lines.len() {
@@ -452,7 +497,7 @@ impl Source {
 
             // 3. Prefiks: gwiazdki i etykiety.
             let rest = Self::split_prefix(&body, &mut labels, &mut stars, &mut stars_after)?;
-            let body = body.split_off(rest);
+            body.drain(..rest);
             if body.iter().all(|c| is_insignificant(c.ch)) {
                 // Same etykiety/gwiazdki: dotyczą następnego zdania (02 §4).
                 continue;
@@ -560,7 +605,7 @@ impl Source {
     /// Następny wiersz fizyczny dosłownie (bez pomijania pustych i komentarzy),
     /// dla `TEKST` i podobnych (02 §2, 07 §3). `None` na końcu źródła.
     pub fn next_raw(&mut self) -> Option<RawLine> {
-        let l = self.lines.get(self.pos)?.clone();
+        let l = self.lines.get(self.pos)?.raw(&self.text);
         self.pos += 1;
         Some(l)
     }
@@ -587,7 +632,10 @@ impl Source {
                 },
             });
         }
-        let v = self.lines[self.pos..end].to_vec();
+        let v = self.lines[self.pos..end]
+            .iter()
+            .map(|l| l.raw(&self.text))
+            .collect();
         self.pos = end;
         Ok(v)
     }

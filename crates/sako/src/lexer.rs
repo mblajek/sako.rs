@@ -59,12 +59,113 @@ pub enum Tok {
     Dot,
 }
 
+/// Tekst tokenu: krótkie (do 22 bajtów, czyli prawie wszystkie) leżą w samym tokenie,
+/// bez alokacji; dłuższe na stercie. Zachowuje się jak `&str` (`Deref`).
+#[derive(Clone)]
+pub enum TokText {
+    Inline { len: u8, buf: [u8; 22] },
+    Heap(Box<str>),
+}
+
+impl TokText {
+    fn from_chars(cs: &[C]) -> TokText {
+        let mut buf = [0u8; 22];
+        let mut n = 0;
+        for c in cs {
+            let l = c.ch.len_utf8();
+            if n + l > buf.len() {
+                return TokText::Heap(text_of(cs).into_boxed_str());
+            }
+            c.ch.encode_utf8(&mut buf[n..]);
+            n += l;
+        }
+        TokText::Inline { len: n as u8, buf }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            // SAFETY: bufor wypełniono wyłącznie przez `encode_utf8` (poprawne UTF-8).
+            TokText::Inline { len, buf } => unsafe {
+                std::str::from_utf8_unchecked(&buf[..usize::from(*len)])
+            },
+            TokText::Heap(b) => b,
+        }
+    }
+}
+
+impl std::ops::Deref for TokText {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Debug for TokText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl fmt::Display for TokText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl PartialEq for TokText {
+    fn eq(&self, o: &TokText) -> bool {
+        self.as_str() == o.as_str()
+    }
+}
+
+impl Eq for TokText {}
+
+impl PartialEq<str> for TokText {
+    fn eq(&self, o: &str) -> bool {
+        self.as_str() == o
+    }
+}
+
+impl PartialEq<&str> for TokText {
+    fn eq(&self, o: &&str) -> bool {
+        self.as_str() == *o
+    }
+}
+
+impl From<&str> for TokText {
+    fn from(t: &str) -> TokText {
+        let b = t.as_bytes();
+        if b.len() <= 22 {
+            let mut buf = [0u8; 22];
+            buf[..b.len()].copy_from_slice(b);
+            TokText::Inline {
+                len: b.len() as u8,
+                buf,
+            }
+        } else {
+            TokText::Heap(t.into())
+        }
+    }
+}
+
+impl From<String> for TokText {
+    fn from(t: String) -> TokText {
+        TokText::from(t.as_str())
+    }
+}
+
+impl From<&TokText> for String {
+    fn from(t: &TokText) -> String {
+        t.as_str().to_string()
+    }
+}
+
 /// Token z pozycją pierwszego znaku.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Token {
     pub tok: Tok,
     /// Tekst bez spacji, wielkimi literami, w postaci kanonicznej.
-    pub text: String,
+    pub text: TokText,
     pub line: u32,
     pub col: u32,
 }
@@ -216,7 +317,10 @@ const KEYWORDS: &[(&str, Keyword)] = &[
 pub struct KeywordMatch {
     pub keyword: Keyword,
     pub len: usize,
-    pub rest: Vec<Token>,
+    /// Tokeny reszty: ogon `Lexed::tokens` od tego indeksu, gdy zwrot kończy się na granicy
+    /// tokenu (leksyka od początku tokenu daje te same tokeny); inaczej `own`.
+    from: usize,
+    own: Option<Vec<Token>>,
 }
 
 /// Zdanie po leksyce.
@@ -224,8 +328,6 @@ pub struct KeywordMatch {
 pub struct Lexed {
     /// Apostrof lub `?` na początku zdania: translacja warunkowa [G 221].
     pub conditional: bool,
-    /// Znaki istotne treści (wielkie litery, postać kanoniczna), bez znaku warunkowego.
-    pub compact: String,
     /// Tokeny całej treści; zwrot nie jest wydzielony.
     pub tokens: Vec<Token>,
     /// Kandydaci na zwrot, najdłuższy pierwszy (11 §5: najdłuższe dopasowanie).
@@ -235,6 +337,11 @@ pub struct Lexed {
 }
 
 impl Lexed {
+    /// Tokeny reszty zdania po zwrocie `k`.
+    pub fn rest<'a>(&'a self, k: &'a KeywordMatch) -> &'a [Token] {
+        k.own.as_deref().unwrap_or(&self.tokens[k.from..])
+    }
+
     /// Najdłuższy zwrot, jeśli zdanie nie wygląda na przypisanie. Parser może
     /// przy niepowodzeniu spróbować dalszych kandydatów z [`Lexed::keywords`],
     /// a na końcu przypisania.
@@ -258,13 +365,35 @@ struct C {
 
 fn compact_chars(body: &[SrcChar]) -> Result<Vec<C>, LexError> {
     let mut out = Vec::with_capacity(body.len());
+    compact_chars_into(body, &mut out)?;
+    Ok(out)
+}
+
+fn compact_chars_into(body: &[SrcChar], out: &mut Vec<C>) -> Result<(), LexError> {
+    out.clear();
+    out.reserve(body.len());
     for sc in body {
+        // Znaki ASCII: jedno wyszukanie w tablicy (tabulator = nieistotny, S4).
+        if sc.ch.is_ascii() {
+            let v = kw6::ASCII_LEX[sc.ch as usize];
+            if v < 64 {
+                out.push(C {
+                    ch: kw6::to_char(v).unwrap_or(sc.ch),
+                    code: v,
+                    line: sc.line,
+                    col: sc.col,
+                });
+                continue;
+            }
+            if v == kw6::LEX_INSIGNIFICANT {
+                continue;
+            }
+        }
         let err = |kind| LexError {
             line: sc.line,
             col: sc.col,
             kind,
         };
-        // Tabulator = znak nieistotny (S4, patrz source::is_insignificant).
         if sc.ch == '\t' {
             continue;
         }
@@ -285,7 +414,7 @@ fn compact_chars(body: &[SrcChar]) -> Result<Vec<C>, LexError> {
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 fn is_letter(c: &C) -> bool {
@@ -297,7 +426,9 @@ fn is_digit(c: &C) -> bool {
 }
 
 fn text_of(cs: &[C]) -> String {
-    cs.iter().map(|c| c.ch).collect()
+    let mut s = String::with_capacity(cs.len());
+    s.extend(cs.iter().map(|c| c.ch));
+    s
 }
 
 /// Wykładnik `E[±]cyfry` od pozycji `j` (litera `E`); zwraca koniec wykładnika.
@@ -366,7 +497,12 @@ fn scan_numeric(cs: &[C], i: usize) -> Result<(Tok, usize), LexError> {
 }
 
 fn tokenize_chars(cs: &[C]) -> Result<Vec<Token>, LexError> {
-    let mut out = Vec::new();
+    tokenize_chars_starts(cs, &mut Vec::new())
+}
+
+/// Jak [`tokenize_chars`]; `starts` dostaje indeks pierwszego znaku każdego tokenu.
+fn tokenize_chars_starts(cs: &[C], starts: &mut Vec<usize>) -> Result<Vec<Token>, LexError> {
+    let mut out = Vec::with_capacity(cs.len() / 2 + 1);
     let mut i = 0;
     while i < cs.len() {
         let c = cs[i];
@@ -400,9 +536,10 @@ fn tokenize_chars(cs: &[C]) -> Result<Vec<Token>, LexError> {
                 })
             }
         };
+        starts.push(i);
         out.push(Token {
             tok,
-            text: text_of(&cs[i..end]),
+            text: TokText::from_chars(&cs[i..end]),
             line: c.line,
             col: c.col,
         });
@@ -436,27 +573,53 @@ pub fn looks_like_assignment(tokens: &[Token]) -> bool {
 
 /// Leksyka zdania: błędy znaków, tokeny, kandydaci na zwrot (po usunięciu spacji).
 pub fn lex_sentence(s: &Sentence) -> Result<Lexed, LexError> {
-    let all = compact_chars(&s.body)?;
+    thread_local! {
+        /// Bufory robocze używane przy każdym zdaniu (bez alokacji na zdanie).
+        static SCRATCH: std::cell::RefCell<(Vec<C>, Vec<usize>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+    }
+    SCRATCH.with(|sc| {
+        let (all, starts) = &mut *sc.borrow_mut();
+        lex_sentence_with(s, all, starts)
+    })
+}
+
+fn lex_sentence_with(
+    s: &Sentence,
+    all: &mut Vec<C>,
+    starts: &mut Vec<usize>,
+) -> Result<Lexed, LexError> {
+    compact_chars_into(&s.body, all)?;
     let (conditional, cs) = match all.first() {
         Some(c) if c.code == 12 => (true, &all[1..]),
         _ => (false, &all[..]),
     };
-    let tokens = tokenize_chars(cs)?;
+    starts.clear();
+    let tokens = tokenize_chars_starts(cs, starts)?;
     let assignment = looks_like_assignment(&tokens);
-    let compact = text_of(cs);
-    let mut keywords: Vec<KeywordMatch> = KEYWORDS
-        .iter()
-        .filter(|(sp, _)| compact.starts_with(sp))
-        .filter_map(|&(sp, keyword)| {
-            let len = sp.len();
-            let rest = tokenize_chars(&cs[len..]).ok()?;
-            Some(KeywordMatch { keyword, len, rest })
-        })
-        .collect();
+    let mut keywords: Vec<KeywordMatch> = Vec::new();
+    for &(sp, keyword) in KEYWORDS {
+        let len = sp.len();
+        if cs.len() < len || !sp.bytes().zip(cs).all(|(b, c)| u32::from(b) == c.ch as u32) {
+            continue;
+        }
+        let (from, own) = match starts.binary_search(&len) {
+            Ok(k) => (k, None),
+            Err(_) if len == cs.len() => (tokens.len(), None),
+            Err(_) => match tokenize_chars(&cs[len..]) {
+                Ok(t) => (0, Some(t)),
+                Err(_) => continue,
+            },
+        };
+        keywords.push(KeywordMatch {
+            keyword,
+            len,
+            from,
+            own,
+        });
+    }
     keywords.sort_by_key(|k| std::cmp::Reverse(k.len));
     Ok(Lexed {
         conditional,
-        compact,
         tokens,
         keywords,
         assignment,
@@ -517,7 +680,7 @@ mod tests {
     #[test]
     fn spaced_keyword() {
         let a = lex("L I N I A");
-        assert_eq!(a.compact, "LINIA");
+        assert_eq!(a.tokens[0].text, "LINIA");
         assert_eq!(a.preferred_keyword().unwrap().keyword, Keyword::Linia);
         assert_eq!(texts(&a), texts(&lex("LINIA")));
     }
@@ -529,8 +692,9 @@ mod tests {
             let l = lex(src);
             let k = l.preferred_keyword().unwrap();
             assert_eq!(k.keyword, Keyword::SkoczDo, "{src}");
-            assert_eq!(k.rest.len(), 1);
-            assert_eq!((k.rest[0].tok, k.rest[0].text.as_str()), (Tok::Label, "1A"));
+            let rest = l.rest(k);
+            assert_eq!(rest.len(), 1);
+            assert_eq!((rest[0].tok, rest[0].text.as_str()), (Tok::Label, "1A"));
         }
     }
 
@@ -562,7 +726,7 @@ mod tests {
         assert!(!g.assignment);
         let k = g.preferred_keyword().unwrap();
         assert_eq!(k.keyword, Keyword::Gdy);
-        assert_eq!(k.rest[0].text, "A");
+        assert_eq!(g.rest(k)[0].text, "A");
         // GDY BYL NADMIAR: najdłuższy zwrot pierwszy, GDY dalej jako kandydat
         let n = lex("GDY BYL NADMIAR : 1A, INACZEJ 2");
         assert_eq!(n.keywords[0].keyword, Keyword::GdyBylNadmiar);
@@ -624,17 +788,15 @@ mod tests {
         );
         // `-` to osobny token (znak liczby decyduje parser, 02 §9 #9)
         let l = lex("DRUKUJ(1):-7.2E-4");
-        assert_eq!(l.keywords[0].rest.last().unwrap().text, "7.2E-4");
-        assert_eq!(
-            l.keywords[0].rest[l.keywords[0].rest.len() - 2].tok,
-            Tok::Minus
-        );
+        let rest = l.rest(&l.keywords[0]);
+        assert_eq!(rest.last().unwrap().text, "7.2E-4");
+        assert_eq!(rest[rest.len() - 2].tok, Tok::Minus);
     }
 
     #[test]
     fn labels_vs_numbers() {
         let l = lex("SKOCZ WEDLUG I-1 : 1A, NASTEPNY, 1, 2A7, 1E, 3E5");
-        let r = &l.keywords[0].rest;
+        let r = l.rest(&l.keywords[0]);
         let lab: Vec<(Tok, &str)> = r
             .iter()
             .filter(|t| matches!(t.tok, Tok::Label | Tok::Number(_)))
@@ -714,13 +876,13 @@ mod tests {
     fn raw_follow_rules() {
         let l = lex("TEKST WIERSZY 3 :");
         let k = l.preferred_keyword().unwrap();
-        assert_eq!(raw_follow(k.keyword, &k.rest), RawFollow::Lines(3));
+        assert_eq!(raw_follow(k.keyword, l.rest(k)), RawFollow::Lines(3));
         let l = lex("tekst wierszy 1:");
         let k = l.preferred_keyword().unwrap();
-        assert_eq!(raw_follow(k.keyword, &k.rest), RawFollow::Lines(1));
+        assert_eq!(raw_follow(k.keyword, l.rest(k)), RawFollow::Lines(1));
         let l = lex("TEKST WIERSZY");
         let k = l.preferred_keyword().unwrap();
-        assert_eq!(raw_follow(k.keyword, &k.rest), RawFollow::None);
+        assert_eq!(raw_follow(k.keyword, l.rest(k)), RawFollow::None);
         assert_eq!(raw_follow(Keyword::Tekst, &[]), RawFollow::Lines(1));
         assert_eq!(raw_follow(Keyword::Tablica, &[]), RawFollow::UntilStar);
         assert_eq!(raw_follow(Keyword::Stop, &[]), RawFollow::None);

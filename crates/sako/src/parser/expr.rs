@@ -178,7 +178,7 @@ impl<'a> Cur<'a> {
                         self.pos += 1;
                         out.push(Item::Num(Number {
                             int: int_value(&t.text, kind),
-                            text: t.text.clone(),
+                            text: t.text.to_string(),
                             kind,
                             line: t.line,
                             col: t.col,

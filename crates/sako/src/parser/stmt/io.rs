@@ -19,7 +19,7 @@ fn split_decimal_points(inner: &[Token]) -> Vec<Token> {
             if !cur.is_empty() {
                 out.push(Token {
                     tok: Tok::Number(NumKind::Int),
-                    text: std::mem::take(cur),
+                    text: std::mem::take(cur).into(),
                     line: t.line,
                     col: start,
                 });

@@ -114,7 +114,7 @@ fn int_literal_fits(text: &str) -> bool {
 }
 
 fn name_of(t: &Token) -> Name {
-    Name::new(t.text.clone(), t.line, t.col)
+    Name::new(t.text.to_string(), t.line, t.col)
 }
 
 /// Maksymalne zagnieżdżenie nawiasów i wywołań funkcji w jednym wyrażeniu. Przekroczenie to
@@ -240,8 +240,8 @@ pub fn parse_sentence(s: &Sentence, lexed: &Lexed) -> R<(Stmt, RawFollow)> {
         let (res, follow) = match cand {
             Cand::Assign => (parse_assignment(tokens, eof), RawFollow::None),
             Cand::Kw(k) => (
-                parse_keyword(k.keyword, k.len, &k.rest, eof),
-                lexer::raw_follow(k.keyword, &k.rest),
+                parse_keyword(k.keyword, k.len, lexed.rest(k), eof),
+                lexer::raw_follow(k.keyword, lexed.rest(k)),
             ),
         };
         match res {

@@ -26,6 +26,10 @@ pub struct RunSettings {
     /// Zamiast interpretera: kompilator K1 i emulator ZAM-41 (docs/kompilator.md). Limit kroków
     /// to wtedy rozkazy emulatora; bęben, taśmy i POST MORTEM nie są jeszcze obsługiwane.
     pub compiled: bool,
+    /// Gospodarz kończy proces zaraz po przebiegu: program (AST) i interpreter nie są zwalniane
+    /// (pamięć oddaje system), co oszczędza ok. 1–2 ms na dużych programach. Dla bibliotek,
+    /// które uruchamiają wiele przebiegów w jednym procesie, zostaje `false` (wyciek).
+    pub leak_at_exit: bool,
 }
 
 /// Faza, w której zakończył się błędem (do komunikatów i JSON-a).
@@ -128,7 +132,11 @@ where
         }
     };
     if settings.compiled {
-        return run_compiled(&program, settings, &keys, input, out);
+        let outcome = run_compiled(&program, settings, &keys, input, out);
+        if settings.leak_at_exit {
+            std::mem::forget(program);
+        }
+        return outcome;
     }
     let mut interp = match Interp::new(&program) {
         Ok(i) => i,
@@ -173,7 +181,8 @@ where
     };
     let res = interp.run(input.as_mut(), out);
     let release_errors = interp.release_reels().err().unwrap_or_default();
-    RunOutcome {
+    drop(input);
+    let outcome = RunOutcome {
         result: res.map_err(|error| RunFailure {
             phase: Phase::Execution,
             error,
@@ -185,7 +194,12 @@ where
             .as_ref()
             .map(|_| interp.drum().to_vec()),
         release_errors,
+    };
+    if settings.leak_at_exit {
+        std::mem::forget(interp);
+        std::mem::forget(program);
     }
+    outcome
 }
 
 /// Kompiluje program na kod ZAM-41 (faza `Translation`); błąd to `Unsupported`, gdy program

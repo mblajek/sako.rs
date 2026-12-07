@@ -806,6 +806,8 @@ fn execute(
         compiled: settings.compile,
         // Czołówka `KLUCZE` ma pierwszeństwo przed plikiem konfiguracji (§4.5).
         keys: settings.keys.clone(),
+        // Proces kończy się zaraz po przebiegu: nie zwalniaj AST i interpretera.
+        leak_at_exit: true,
         ..Default::default()
     };
     let mut drum_file = None;

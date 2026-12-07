@@ -39,13 +39,66 @@ const TABLE: [char; 64] = [
 /// a programy w JL są drukowane małymi literami (01 §2, 02 §1). Zwraca `None`
 /// dla znaków spoza KW6.
 pub fn from_char(c: char) -> Option<u8> {
-    let c = c.to_ascii_uppercase();
+    if c.is_ascii() {
+        // Tablica 128 wpisów zamiast przeszukiwania liniowego (wczytywanie programu).
+        let v = ASCII_CODES[c as usize];
+        return (v != NONE).then_some(v);
+    }
     match c {
         '×' | '◇' => Some(MUL),
         '≡' => Some(14),
-        _ => TABLE.iter().position(|&t| t == c).map(|p| p as u8),
+        '◊' => Some(MUL),
+        '¤' => Some(61),
+        _ => None,
     }
 }
+
+const NONE: u8 = 255;
+
+/// Wynik klasyfikacji znaku ASCII dla leksera: kod kanoniczny (0–63) znaku istotnego albo
+/// jedna ze stałych [`LEX_INSIGNIFICANT`], [`LEX_FORBIDDEN`], [`LEX_UNKNOWN`].
+pub const LEX_INSIGNIFICANT: u8 = 254;
+pub const LEX_FORBIDDEN: u8 = 253;
+pub const LEX_UNKNOWN: u8 = NONE;
+
+/// Tablica `from_char` + `class` + `canonical` dla ASCII w jednym wyszukaniu (wczytywanie).
+/// Tabulator liczy się jako nieistotny (S4, `source::is_insignificant`).
+pub const ASCII_LEX: [u8; 128] = {
+    let mut t = [LEX_UNKNOWN; 128];
+    let mut i = 0;
+    while i < 128 {
+        let code = ASCII_CODES[i];
+        if code != NONE {
+            t[i] = match class(code) {
+                CharClass::Significant => canonical(code),
+                CharClass::Insignificant => LEX_INSIGNIFICANT,
+                CharClass::Forbidden => LEX_FORBIDDEN,
+            };
+        }
+        i += 1;
+    }
+    t[9] = LEX_INSIGNIFICANT;
+    t
+};
+
+/// Kody dla znaków ASCII (małe litery jak wielkie); `NONE` = spoza KW6.
+const ASCII_CODES: [u8; 128] = {
+    let mut t = [NONE; 128];
+    let mut i = 0;
+    while i < 64 {
+        let c = TABLE[i];
+        if c.is_ascii() {
+            t[c as usize] = i as u8;
+        }
+        i += 1;
+    }
+    let mut l = b'a';
+    while l <= b'z' {
+        t[l as usize] = t[(l - 32) as usize];
+        l += 1;
+    }
+    t
+};
 
 #[cfg(test)]
 mod case_tests {
@@ -64,7 +117,7 @@ pub fn to_char(code: u8) -> Option<char> {
 }
 
 /// Klasa znaku. Kod spoza 0–63 traktowany jest jako niedozwolony.
-pub fn class(code: u8) -> CharClass {
+pub const fn class(code: u8) -> CharClass {
     match code {
         7 => CharClass::Forbidden,
         0 | 1 | 16 | 19 | 20 | 47 | 60 | 61 | 62 | 63 => CharClass::Insignificant,
@@ -75,7 +128,7 @@ pub fn class(code: u8) -> CharClass {
 
 /// Sprowadza do kodu kanonicznego pary znaków równoważnych [G 296]:
 /// `?` (18) → `'` (12), `>` (17) → `]` (15). Pozostałe bez zmian.
-pub fn canonical(code: u8) -> u8 {
+pub const fn canonical(code: u8) -> u8 {
     match code {
         18 => 12,
         17 => 15,
