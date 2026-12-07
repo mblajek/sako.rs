@@ -8,9 +8,16 @@ edition = "2021"
 license = "MIT"
 repository = "https://github.com/mblajek/sako.rs"
 
+# Natywnie (CLI, pliki z -z) liczy się prędkość: opt-level 3 jest o ok. 25% szybszy na pętlach
+# niż "s" przy binarce większej o ok. 20%. WASM budujemy profilem `wasm` (rozmiar).
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Moduł WASM dla playgroundu: mały plik ważniejszy niż ostatnie procenty prędkości (web/build.sh).
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
