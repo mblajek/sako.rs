@@ -1,0 +1,15 @@
+p:sako,program,zako;
+t:indeks ujemny w obrebie pola: element sasiedniego bloku (G 70).
+translacja
+rozdzial:0
+calkowite:i,a,b
+ blok(3):a
+ blok(3):b
+ b(3)=44
+ i=-1
+ drukuj(4):a(i)
+ a(i)=55
+ drukuj(4):b(3),a(i-3)
+ linia
+ stop 1
+koniec:0

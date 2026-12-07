@@ -1,0 +1,11 @@
+p:sako,program,zako;
+t:indeks ujemny poza pole bloków: różnica z interpreterem (wierność maszynie).
+translacja
+rozdzial:0
+calkowite:i,b
+ blok(3):b
+ i=-1
+ drukuj(4):b(i)
+ linia
+ stop 1
+koniec:0

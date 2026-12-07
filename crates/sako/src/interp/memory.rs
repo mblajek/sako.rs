@@ -651,11 +651,13 @@ impl Interp<'_> {
 
     fn out_of_pool(&self, line: u32) -> Result<(), RunError> {
         if OUT_OF_POOL_IS_ERROR {
-            Err(program_error(
+            let mut e = program_error(
                 line,
                 None,
                 "dostęp poza pamięć programu (nielegalny rozkaz, przyczyna 511; G 70, 396)",
-            ))
+            );
+            e.cause = Some(DEFAULT_ERROR_CAUSE);
+            Err(e)
         } else {
             Ok(())
         }
@@ -850,78 +852,19 @@ impl Interp<'_> {
         Ok(())
     }
 
-    /// Wartość wyrażenia logicznego [G 140–151, 04 §5.2]: słowo krótkie (24 bity) albo długie
-    /// (48 bitów); iloczyn i suma sprowadzają krótkie do długiego dopisując zerowe słowo [G 146].
+    /// Wartość wyrażenia logicznego [G 140–151, 04 §5.2] (`logic_eval`).
     pub(super) fn eval_logic(&self, e: &LogExpr, line: u32) -> Result<OctWord, RunError> {
-        use crate::num::octal::rotate;
-        let mut st: Vec<OctWord> = Vec::with_capacity(8);
-        let pop = |st: &mut Vec<OctWord>| st.pop().expect("RPN logiczne: brak operandu");
-        for it in &e.items {
-            match it {
-                LogItem::Const(w) => st.push(*w),
-                LogItem::Var(n) => {
-                    let v = if self.ctx.has_block(key4(n)) {
-                        self.read_elem(n, &[], line)?
-                    } else {
-                        self.var_value(n)
-                    };
-                    st.push(match v {
-                        Value::Int(i) => OctWord::Short(i.to_word()),
-                        Value::Flt(f) => {
-                            let (a, b) = f.to_words();
-                            OctWord::Long(a, b)
-                        }
-                    });
-                }
-                LogItem::ShiftConst(_) | LogItem::ShiftVar { .. } => {
-                    let n = match it {
-                        LogItem::ShiftConst(n) => *n,
-                        LogItem::ShiftVar { name, neg } => {
-                            let Value::Int(i) = self.var_value(name) else {
-                                return Err(err_tr(line, 38, "ułamkowa liczba przesunięć"));
-                            };
-                            let v = i64::from(i.to_i32());
-                            if *neg {
-                                -v
-                            } else {
-                                v
-                            }
-                        }
-                        _ => unreachable!(),
-                    };
-                    let r = match pop(&mut st) {
-                        OctWord::Short(w) => OctWord::Short(rotate(u64::from(w), n, 24) as u32),
-                        l => OctWord::from_long(rotate(l.to_long(), n, 48)),
-                    };
-                    st.push(r);
-                }
-                LogItem::Not => {
-                    let r = match pop(&mut st) {
-                        OctWord::Short(w) => OctWord::Short(!w & 0xFF_FFFF),
-                        l => OctWord::from_long(!l.to_long() & 0xFFFF_FFFF_FFFF),
-                    };
-                    st.push(r);
-                }
-                LogItem::And | LogItem::Or => {
-                    let b = pop(&mut st);
-                    let a = pop(&mut st);
-                    let f = |x: u64, y: u64| {
-                        if matches!(it, LogItem::And) {
-                            x & y
-                        } else {
-                            x | y
-                        }
-                    };
-                    st.push(match (a, b) {
-                        (OctWord::Short(x), OctWord::Short(y)) => {
-                            OctWord::Short(f(u64::from(x), u64::from(y)) as u32)
-                        }
-                        (a, b) => OctWord::from_long(f(a.to_long(), b.to_long())),
-                    });
-                }
-            }
-        }
-        Ok(st.pop().expect("RPN logiczne: puste wyrażenie"))
+        logic_eval(
+            e,
+            &|n, block_aware| {
+                Ok(if block_aware && self.ctx.has_block(key4(n)) {
+                    self.read_elem(n, &[], line)?
+                } else {
+                    self.var_value(n)
+                })
+            },
+            line,
+        )
     }
 
     /// `a [ b`: słowo krótkie rozszerzone do długiego (druga połowa zero), z długiego do
@@ -1045,11 +988,13 @@ impl Interp<'_> {
                 s.push(c);
             }
         }
-        Err(program_error(
+        let mut e = program_error(
             line,
             None,
             format!("DRUKUJ WIERSZ {name}: brak NL w bloku (przyczyna 511, G 127–128)"),
-        ))
+        );
+        e.cause = Some(DEFAULT_ERROR_CAUSE);
+        Err(e)
     }
 
     /// `CZYTAJ : *A`: liczby do wiersza z `*`, dokładnie tyle co elementów [G 129–132, 07 §4.1–4.2].
@@ -1063,67 +1008,175 @@ impl Interp<'_> {
         let key = key4(name);
         let int = self.ctx.blk(key).int;
         let size: usize = self.dims_of(&key).iter().product();
-        let mut nums: Vec<String> = Vec::new();
-        'read: loop {
-            let Some(text) = input.next_line() else {
-                // BK (`CZYTAJ`) / NC (`CZYTAJ OKTALNIE`): przyczyna 62 [G 387–388].
-                return Err(program_error(
-                    line,
-                    Some(if octal { HCode::Nc } else { HCode::Bk }),
-                    "koniec danych w CZYTAJ (przyczyna 62)",
-                ));
-            };
-            let toks = scan_data_line(&text, false);
-            let toks = if octal { join_dots(toks) } else { toks };
-            for t in toks {
-                match t {
-                    DataTok::Star => break 'read,
-                    DataTok::Num(s) => nums.push(s),
-                }
-            }
+        let data = read_block_values(input, &name.to_string(), int, size, line, octal)?;
+        for code in &data.soft {
+            self.soft(*code, line);
         }
-        if nums.len() != size {
-            let msg = format!(
-                "IL: liczba danych bloku {name} ({}) różna od rozmiaru ({size})",
-                nums.len()
-            );
-            if IL_IS_FATAL {
-                return Err(program_error(line, Some(HCode::Il), msg));
-            }
-            self.soft(HCode::Il, line);
+        let Some(values) = data.values else {
             return Ok(());
-        }
-        let b = &self.ctx.blk(key);
-        let base = b.base as i64;
-        for (k, t) in nums.iter().enumerate() {
-            let mut skipped = None;
-            let parsed = if octal {
-                parse_octal_value(t, int, &mut skipped)
-            } else {
-                parse_data_number(t)
-                    .and_then(|n| {
-                        if int {
-                            n.to_int().map(Value::Int)
-                        } else {
-                            Ok(Value::Flt(n.to_flt()))
-                        }
-                    })
-                    .map_err(|e| e.code())
-            };
-            if let Some(code) = skipped {
-                self.soft(code, line);
-            }
-            // `BC` w elemencie bloku: błąd miękki, element dostaje 0 [G 387, 07 §5].
-            let v = parsed.unwrap_or_else(|code| {
-                self.soft(code, line);
-                if int {
-                    Value::Int(Int24::ZERO)
-                } else {
-                    Value::Flt(Flt48::ZERO)
-                }
-            });
+        };
+        let base = self.ctx.blk(key).base as i64;
+        for (k, v) in values.into_iter().enumerate() {
             self.store(base + (k as i64) * if int { 1 } else { 2 }, v, line)?;
         }
         Ok(())
     }
+}
+
+/// Wynik czytania danych bloku ([`read_block_values`]): wartości (`None` = liczba danych różna od
+/// rozmiaru, błąd miękki `IL`) i błędy miękkie w kolejności zgłoszenia.
+pub(crate) struct BlockData {
+    pub values: Option<Vec<Value>>,
+    pub soft: Vec<HCode>,
+}
+
+/// Czyta dane `CZYTAJ : *A` aż do wiersza z `*`: dokładnie `size` liczb [G 129–132, 07 §4.1–4.2].
+/// Wspólne dla interpretera i usługi gospodarza kompilatora; `name` tylko do komunikatu.
+pub(crate) fn read_block_values(
+    input: &mut dyn Input,
+    name: &str,
+    int: bool,
+    size: usize,
+    line: u32,
+    octal: bool,
+) -> Result<BlockData, RunError> {
+    let mut nums: Vec<String> = Vec::new();
+    'read: loop {
+        let Some(text) = input.next_line() else {
+            // BK (`CZYTAJ`) / NC (`CZYTAJ OKTALNIE`): przyczyna 62 [G 387–388].
+            return Err(program_error(
+                line,
+                Some(if octal { HCode::Nc } else { HCode::Bk }),
+                "koniec danych w CZYTAJ (przyczyna 62)",
+            ));
+        };
+        let toks = scan_data_line(&text, false);
+        let toks = if octal { join_dots(toks) } else { toks };
+        for t in toks {
+            match t {
+                DataTok::Star => break 'read,
+                DataTok::Num(s) => nums.push(s),
+            }
+        }
+    }
+    let mut soft = Vec::new();
+    if nums.len() != size {
+        let msg = format!(
+            "IL: liczba danych bloku {name} ({}) różna od rozmiaru ({size})",
+            nums.len()
+        );
+        if IL_IS_FATAL {
+            return Err(program_error(line, Some(HCode::Il), msg));
+        }
+        soft.push(HCode::Il);
+        return Ok(BlockData { values: None, soft });
+    }
+    let mut values = Vec::with_capacity(size);
+    for t in &nums {
+        let mut skipped = None;
+        let parsed = if octal {
+            parse_octal_value(t, int, &mut skipped)
+        } else {
+            parse_data_number(t)
+                .and_then(|n| {
+                    if int {
+                        n.to_int().map(Value::Int)
+                    } else {
+                        Ok(Value::Flt(n.to_flt()))
+                    }
+                })
+                .map_err(|e| e.code())
+        };
+        if let Some(code) = skipped {
+            soft.push(code);
+        }
+        // `BC` w elemencie bloku: błąd miękki, element dostaje 0 [G 387, 07 §5].
+        values.push(parsed.unwrap_or_else(|code| {
+            soft.push(code);
+            if int {
+                Value::Int(Int24::ZERO)
+            } else {
+                Value::Flt(Flt48::ZERO)
+            }
+        }));
+    }
+    Ok(BlockData {
+        values: Some(values),
+        soft,
+    })
+}
+
+/// Wartość wyrażenia logicznego [G 140–151, 04 §5.2]: słowo krótkie (24 bity) albo długie
+/// (48 bitów); iloczyn i suma sprowadzają krótkie do długiego dopisując zerowe słowo [G 146].
+/// `get(nazwa, blok)` daje wartość zmiennej; `blok` = nazwa bloku znaczy element zerowy
+/// (operand), inaczej to zmienna przesunięcia. Wspólne dla interpretera i usługi kompilatora.
+pub(crate) fn logic_eval(
+    e: &LogExpr,
+    get: &dyn Fn(&Name, bool) -> Result<Value, RunError>,
+    line: u32,
+) -> Result<OctWord, RunError> {
+    use crate::num::octal::rotate;
+    let mut st: Vec<OctWord> = Vec::with_capacity(8);
+    let pop = |st: &mut Vec<OctWord>| st.pop().expect("RPN logiczne: brak operandu");
+    for it in &e.items {
+        match it {
+            LogItem::Const(w) => st.push(*w),
+            LogItem::Var(n) => {
+                st.push(match get(n, true)? {
+                    Value::Int(i) => OctWord::Short(i.to_word()),
+                    Value::Flt(f) => {
+                        let (a, b) = f.to_words();
+                        OctWord::Long(a, b)
+                    }
+                });
+            }
+            LogItem::ShiftConst(_) | LogItem::ShiftVar { .. } => {
+                let n = match it {
+                    LogItem::ShiftConst(n) => *n,
+                    LogItem::ShiftVar { name, neg } => {
+                        let Value::Int(i) = get(name, false)? else {
+                            return Err(err_tr(line, 38, "ułamkowa liczba przesunięć"));
+                        };
+                        let v = i64::from(i.to_i32());
+                        if *neg {
+                            -v
+                        } else {
+                            v
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                let r = match pop(&mut st) {
+                    OctWord::Short(w) => OctWord::Short(rotate(u64::from(w), n, 24) as u32),
+                    l => OctWord::from_long(rotate(l.to_long(), n, 48)),
+                };
+                st.push(r);
+            }
+            LogItem::Not => {
+                let r = match pop(&mut st) {
+                    OctWord::Short(w) => OctWord::Short(!w & 0xFF_FFFF),
+                    l => OctWord::from_long(!l.to_long() & 0xFFFF_FFFF_FFFF),
+                };
+                st.push(r);
+            }
+            LogItem::And | LogItem::Or => {
+                let b = pop(&mut st);
+                let a = pop(&mut st);
+                let f = |x: u64, y: u64| {
+                    if matches!(it, LogItem::And) {
+                        x & y
+                    } else {
+                        x | y
+                    }
+                };
+                st.push(match (a, b) {
+                    (OctWord::Short(x), OctWord::Short(y)) => {
+                        OctWord::Short(f(u64::from(x), u64::from(y)) as u32)
+                    }
+                    (a, b) => OctWord::from_long(f(a.to_long(), b.to_long())),
+                });
+            }
+        }
+    }
+    Ok(st.pop().expect("RPN logiczne: puste wyrażenie"))
 }

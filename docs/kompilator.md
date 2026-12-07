@@ -1,6 +1,6 @@
 # Kompilator SAKO → ZAM-41: projekt (M9)
 
-Stan: etapy K1 (§8) i K2 (§9) zrobione, K3–K5 w projekcie. Skróty linków jak w [interpreter.md](interpreter.md): `06`, `08`, `13`, `ARCH` = [zam-41/architektura.md](zam-41/architektura.md), `ROZK` = [zam-41/rozkazy.md](zam-41/rozkazy.md), `PO` = [pytania-otwarte](sako/pytania-otwarte.md).
+Stan: etapy K1 (§8), K2 (§9) i K3 (§10) zrobione, K4–K5 w projekcie. Skróty linków jak w [interpreter.md](interpreter.md): `06`, `08`, `13`, `ARCH` = [zam-41/architektura.md](zam-41/architektura.md), `ROZK` = [zam-41/rozkazy.md](zam-41/rozkazy.md), `PO` = [pytania-otwarte](sako/pytania-otwarte.md).
 
 ## 1. Cel
 
@@ -81,7 +81,7 @@ Zmienne proste mają w skompilowanym programie stałe adresy, więc wstawki SAS 
 |---|---|---|
 | K1 **[zrobiony, §8]** | szkielet: moduł `compile/`, generator do SAS-owej postaci symbolicznej, konsolidacja i obraz, usługi `RT_n`, `sako -k`, `--sas`; całkowite wyrażenia, przypisanie, `DRUKUJ` całkowite, `TEKST`, `LINIA`, `SPACJA`, `SKOCZ DO`, `GDY`, `STOP`, `KONIEC`; harness różnicowy | pierwsze programy korpusu zgodne |
 | K2 **[zrobiony, §9]** | ułamkowe, konwersje, funkcje standardowe (usługi), `POWTORZ` z gwiazdkami, `GDY BYL NADMIAR`, `GDY KLUCZ` | większość programów bez bloków i podprogramów |
-| K3 | bloki, `TABLICA`, `STRUKTURA`, `CZYTAJ`/`DRUKUJ` bloków, przypisanie wielokrotne | JL 2–8 |
+| K3 **[zrobiony, §10]** | bloki, `TABLICA`, `STRUKTURA`, `CZYTAJ`/`DRUKUJ` bloków, przypisanie wielokrotne, zdania logiczne | JL 2–8 |
 | K4 | podprogramy, funkcje, funkcje formalne, `PODSTAW`, wstawki SAS bez kopiowania | JL 9–11, SB |
 | K5 | rozdziały, bęben, taśmy, `CZYTAJ`, POST MORTEM, plik wykonywalny `-z -k` | cały korpus |
 
@@ -97,25 +97,25 @@ Kod: `crates/sako/src/compile/` (`mod.rs`, `asm.rs`, `gen.rs`, `rt.rs`), widok a
 
 | Adresy | Zawartość |
 |---|---|
-| 0–855 | obszar SO jak w interpreterze (`init_so_area`), ale wektory 4 i 5 to `STO 504`/`STO 505` (K1 nie ma działań ułamkowych); wejścia usług w 96–111 |
+| 0–855 | obszar SO jak w interpreterze (`init_so_area`), ale wektory 4 i 5 to `STO 504`/`STO 505` (K1 nie ma działań ułamkowych); wejścia usług od K3 w 58–97 |
 | 856… | kod programu głównego, od pierwszego zdania; na końcu `RT_KONIEC` albo `RT_KONIEC_TEKSTU` |
 | za kodem | pula stałych (bez powtórzeń), miejsca robocze (stos wartości pośrednich wyrażeń), zmienne proste (jedno słowo każda, kolejność slotów interpretera, stałe adresy) |
 | dalej | pole bloków: w K1 puste. Układ bloków ma być jak w interpreterze (`shift` = 856 + kod + stałe + miejsca robocze + zmienne), od K3 |
 
 Pamięć programu zaczyna wyzerowana, więc zmienna bez wartości daje 0 jak w interpreterze [G 58].
 
-**Wejścia usług `RT_n`** (adres = 96 + 2n; słowo `RT_n` dostaje ULR od `SSL`, słowo `RT_n + 1` to pułapka gospodarza, w obrazie `STO 508`). Słowa 96–111 leżą w SO poza wejściami P_kl (≤ 31), słowem 35 (pułapka powrotu interpretera), 38 i 57 (SWW) i obszarem rozdzielacza we/wy od 128 [ROZK §7.1]:
+**Wejścia usług `RT_n`** (adres = 58 + 2n od K3, w K1 i K2 było 96 + 2n; słowo `RT_n` dostaje ULR od `SSL`, słowo `RT_n + 1` to pułapka gospodarza, w obrazie `STO 508`). Słowa 58–97 (K3; w K1 96–111) leżą w SO poza wejściami P_kl (≤ 31), słowem 35 (pułapka powrotu interpretera), 38 i 57 (SWW) i obszarem rozdzielacza we/wy od 128 [ROZK §7.1]:
 
 | n | Adres | Usługa | Parametry (po `SSL RT_n`) |
 |---|---|---|---|
-| 0 | 96 | `DRUKUJ (a1) x` całkowite | adres `a1`, adres `x` |
-| 1 | 98 | `TEKST` | indeks tekstu w tablicy gospodarza (`Image::texts`) |
-| 2 | 100 | `LINIA n` | adres `n` (0 → CR, inaczej wartość bezwzględna NL) |
-| 3 | 102 | `SPACJA n` | adres `n` |
-| 4 | 104 | `STOP` | 0 = bez etykiety, inaczej indeks + 1 w `Image::stop_labels` |
-| 5 | 106 | `KONIEC` | brak |
-| 6 | 108 | koniec tekstu programu | brak |
-| 7 | 110 | błąd wykonania | indeks opisu w `Image::errors` (komunikat, kod H, wiersz) |
+| 0 | 58 | `DRUKUJ (a1) x` całkowite | adres `a1`, adres `x` |
+| 1 | 60 | `TEKST` | indeks tekstu w tablicy gospodarza (`Image::texts`) |
+| 2 | 62 | `LINIA n` | adres `n` (0 → CR, inaczej wartość bezwzględna NL) |
+| 3 | 64 | `SPACJA n` | adres `n` |
+| 4 | 66 | `STOP` | 0 = bez etykiety, inaczej indeks + 1 w `Image::stop_labels` |
+| 5 | 68 | `KONIEC` | brak |
+| 6 | 70 | koniec tekstu programu | brak |
+| 7 | 72 | błąd wykonania | indeks opisu w `Image::errors` (komunikat, kod H, wiersz) |
 
 **Konwencja wywołania.** `SSL RT_n`, potem słowa parametrów. Parametr adresowy to słowo z samym adresem (ma postać `SKO adres`, jak parametry ramki [G 355]) i bitami B/P, które gospodarz czyta przez `Cpu::effective_address`; parametr natychmiastowy to liczba. Gospodarz wykrywa LR = `RT_n + 1`, bierze adres rozkazu `SSL` z ULR w słowie `RT_n`, wykonuje usługę i ustawia LR na pierwsze słowo za parametrami (`SSL + 1 + liczba parametrów`). Usługę można później zastąpić podprogramem SAS pod `RT_n` (`WRO RT_n`) bez zmiany kodu wywołującego. Wydruk idzie przez ten sam `Output` i te same funkcje formatowania (`fmt_int`) co w interpreterze. Limit kroków i `AbortCheck` liczą rozkazy emulatora (wejście w pułapkę usługi to też krok); domyślny limit to 4 × limit zdań interpretera.
 
@@ -149,16 +149,16 @@ Kod: `compile/gen.rs` (generator), `rt.rs` (usługi), `asm.rs` (układ, stałe d
 - `POWTORZ` [05 §6, exec]: zdanie z gwiazdkami ma wejścia `S<i>` (przejście: wszystkie inicjalizacje), `J<i>`/etykieta (skok: tylko po etykiecie) i etykiety powrotu `P<p>` tuż za `i = j` pętli `p`. Test po ciele: całkowite `i = l` (`POB`), ułamkowe `|k/2| > |i − l|`; krok `i + k`, powrót `SKO P<p>`. Skok do wnętrza zasięgu z zewnątrz jest znany przy kompilacji i idzie na wywołanie błędu (jak interpreter).
 - Nieobsługiwane nadal: bloki, podprogramy, `SUM`/`ILN`, `CHR`/`BTM`, `GDY KLUCZ` z wyrażeniem, `CZYTAJ` bloków, rozdziały, taśmy, bęben.
 
-**Nowe usługi** (wejścia 112–123; parametr adresowy to słowo z adresem):
+**Nowe usługi** (wejścia od K3 w 58–97; parametr adresowy to słowo z adresem):
 
 | n | Adres | Usługa | Parametry | Wynik |
 |---|---|---|---|---|
-| 8 | 112 | `Itof` | adres całkowitej, adres wyniku (2 słowa) | zapis wyniku |
-| 9 | 114 | `Ftoi` | adres ułamkowej | A = zaokrąglona całkowita (`NEG_HALF`), N przy nadmiarze |
-| 10 | 116 | `Fcmp` | adres a, adres b; za nimi `SKO <`, `SKO >`, `SKO =` | powrót na jedno z trzech `SKO` |
-| 11 | 118 | `DrukujFlt` | opis (bity 0–7: liczba parametrów 2/3, bit 8: x całkowite), adresy a1 a2 a3 x | wydruk jak `print_value` interpretera |
-| 12 | 120 | `Czytaj` | 1 = całkowita / 0 = ułamkowa, adres zmiennej | zapis; błąd miękki `BC` jak interpreter |
-| 13 | 122 | `Std` | opis (bity 0–7 kod funkcji z `STD_FUNCS` albo `STD_POW`, 8–15 argc, 16–23 maska argumentów całkowitych), adres wyniku, argumenty | zapis wyniku; N przy nadmiarze, błędy miękkie w `Machine::soft` |
+| 8 | 74 | `Itof` | adres całkowitej, adres wyniku (2 słowa) | zapis wyniku |
+| 9 | 76 | `Ftoi` | adres ułamkowej | A = zaokrąglona całkowita (`NEG_HALF`), N przy nadmiarze |
+| 10 | 78 | `Fcmp` | adres a, adres b; za nimi `SKO <`, `SKO >`, `SKO =` | powrót na jedno z trzech `SKO` |
+| 11 | 80 | `DrukujFlt` | opis (bity 0–7: liczba parametrów 2/3, bit 8: x całkowite), adresy a1 a2 a3 x | wydruk jak `print_value` interpretera |
+| 12 | 82 | `Czytaj` | 1 = całkowita / 0 = ułamkowa, adres zmiennej | zapis; błąd miękki `BC` jak interpreter |
+| 13 | 84 | `Std` | opis (bity 0–7 kod funkcji z `STD_FUNCS` albo `STD_POW`, 8–15 argc, 16–23 maska argumentów całkowitych), adres wyniku, argumenty | zapis wyniku; N przy nadmiarze, błędy miękkie w `Machine::soft` |
 
 **Przykład pętli** (`*) S=S+I / POWTORZ : I = 1(1)8000000`; `sako --sas`):
 
@@ -182,3 +182,43 @@ PS1)    UMA I                     /* krok i + 1 */
 **Czasy** (`--limit S:0`, release): `k1.sako` interpreter 0,65 s, `-k` 0,58 s (K1: 0,96 s); `b1` 0,39 s / 0,78 s; `b2` 0,18 s / 0,25 s; `b3` (bloki) nieobsługiwane. Zmiany jakości kodu: `ZAM` zamiast `PMM`+`UMA` w `×` i `DIV`, `ZBA` zamiast zapisu do pamięci przy normalizacji porównań, porównania z zerem bez odejmowania. `PZA` zeruje A, więc `PZA X` + `UMA X` nie da się zastąpić pominięciem ładowania.
 
 **Najpilniejsze dla K3:** bloki i `TABLICA` (32 odmowy), adresowanie `UMA baza +` z B, `CZYTAJ`/`DRUKUJ` bloków, przypisanie wielokrotne.
+
+## 10. Stan K3
+
+Kod: `compile/gen/blocks.rs` (bloki, `STRUKTURA`, przypisanie wielokrotne, `CZYTAJ`/`DRUKUJ` bloków, zdania logiczne), `asm.rs` (pole bloków, dane początkowe, stałe-adresy, śledzenie B), `rt.rs` (nowe usługi), `interp/k1.rs` (układ bloków z interpretera: `K1Block`, `K1View::{blocks, pool_len, pool_top, tables, zero_flt}`). Interpreter przekazał kompilatorowi wspólny kod: `read_block_values` (dane `CZYTAJ : *A`) i `logic_eval` (zdania logiczne); zachowanie bez zmian.
+
+**Układ pamięci.** Pole bloków leży na końcu obrazu: `[kod][stałe][stałe-adresy][miejsca robocze][zmienne][pole bloków]` (`Layout::pool_base`, `Sym::Pool(rel)`). Układ wewnątrz pola jest ten sam co w interpreterze (adresy względne z `Interp`, §3.4 `interpreter.md`), więc aliasy z G 70 działają (`K(4)` niszczy `J(0)`, `L(2,2)` ≡ `K(2)`). Różni się tylko adres bezwzględny: `ADR(A)` to adres w obrazie (po kodzie), nie `856 + …` jak w interpreterze; różnice `ADR(x) − ADR(y)` są te same. `TABLICA` i zero kanoniczne bloków ułamkowych są w obrazie od początku (obraz = stan po wejściu do rozdziału [G 215]). Pole większe niż pamięć adresowalna (adres i B mają 15 bitów) to `Unsupported`.
+
+**Elementy.** Pozycja liczona wierszami [06 §3.6]: `((i0·d1 + i1)·d2 + i2)…` bez nadmiaru (`UMM`/`MNM`/`ZAM`, `DOA`); stałe indeksy dają stały adres (operand w pamięci, bez B). Zmienny indeks idzie do B (`UMB i`, z A: `ZBA`), potem `UMA baza +` (całkowite) albo `UAD baza +` (ułamkowe, podwójne B, ROZK §2); zapis `PZA`/`PAD baza +`. Pozycja jest liczona przed wartością prawej strony i, gdy trzeba (wartość używa A), odkładana do miejsca roboczego. Asembler pomija powtórny `UMB x`, gdy B już ma wartość `x` (etykieta, usługa i zapis do `x` czyszczą pamięć B). Element przy dostępie poza obraz daje błąd 511 (`Stop::Memory`, jak interpreter); stały adres poza polem daje wywołanie błędu przy kompilacji. Indeks ujemny nie jest kontrolowany [G 70]: w obrębie pola trafia w sąsiedni blok jak w interpreterze, poniżej pola kod czyta słowa zmiennych obrazu, a interpreter obszar SO (`KNOWN_DIFF`: `bloki_ujemny_poza`).
+
+**Listing** (`E(I) = E(I) + 1.5`, blok ułamkowy `E`):
+
+```
+        UMB I                     /* 8 */
+        UAD E_B +
+        DOZ K2
+        PAD E_B +
+```
+
+**`STRUKTURA`.** Blok ze zdaniem `STRUKTURA` ma w pamięci po jednym słowie na wymiar (zmienne `A_1`, `A_2`…, wartości początkowe z `BLOK`; liczba słów = największa liczba wymiarów z `BLOK` i `STRUKTURA`, nadmiarowe słowa mają 1, więc `ELM` to iloczyn słów). Każdy dostęp do takiego bloku liczy pozycję z tych słów, zdanie wywołuje usługę `Struktura` (kontrola zakresu i granicy pola [G 82] jak w interpreterze). Różnica: interpreter wybiera wymiary po tekstowo ostatnim *wykonanym* zdaniu `STRUKTURA` przed zdaniem, kompilat po ostatnim wykonanym w czasie (skok wstecz przez późniejsze zdanie widzi nowszy kształt), a indeks poza bieżącą rangą (błąd 24 w interpreterze) liczy według słów.
+
+**Przypisanie wielokrotne** `A(l1,=i2,…) = w`: zagnieżdżone pętle zmiennych kontrolujących od zakresu do 0 (zakres z `BLOK` albo słowa `STRUKTURA`), wyrażenia indeksowe liczone na głębokości jak w interpreterze i trzymane w miejscach roboczych. **Zdania:** `A` bez indeksów to element zerowy (operand w pamięci), `ELM` stałe albo iloczyn słów wymiarów, `ADR` stała-adres w puli.
+
+**Nowe usługi** (adres = 58 + 2n; parametr adresowy to słowo z adresem):
+
+| n | Adres | Usługa | Parametry |
+|---|---|---|---|
+| 14 | 86 | `CzytajBlok` (`CZYTAJ [OKTALNIE] *A`) | opis (bit 0 całkowity, bit 1 oktalnie, bity 8–15 liczba wymiarów n), adres bloku, n adresów wymiarów |
+| 15 | 88 | `Struktura` | opis (n zakresów, m słów wymiarów), indeks w `Image::structs`, n adresów zakresów, m adresów wymiarów |
+| 16 | 90 | `CzytajWiersz` | adres bloku |
+| 17 | 92 | `DrukujWiersz` | adres bloku |
+| 18 | 94 | `DrukujOkt` | 1 = całkowite, adres x |
+| 19 | 96 | `Logika` (zdanie logiczne `a [ w`) | opis (indeks w `Image::logics`, bit 23 cel całkowity), adres celu, adresy zmiennych w kolejności występowania |
+
+`Czytaj` dostało bit 1 (oktalnie). Wejścia usług przesunięto z 96… na 58… (20 usług nie mieści się w 96–123, wolne słowa SO to 39–56 i 58–95 [ROZK §7.1]). `STRONA` i `TEKST WIERSZY` to usługa `Tekst` z gotowym tekstem. Odmowy nie zmieniły się dla: podprogramów, rozdziałów, `SUM`/`ILN`, bębna i taśm, wstawek SAS, zdań warunkowych.
+
+**Wynik harnessu:** ZGODNE 145, RÓŻNE 1 (znane: `bloki_ujemny_poza`), NIEOBSŁUGIWANE 20, POMINIĘTE 22 (razem 188; własne programy K3: `tests/compile/bloki_*.sako`). Odmowy: podprogramy 7, rozdziały 5, `PISZ NA BEBEN` 3, zdania warunkowe 2, `KONIEC : n` w innym rozdziale 1, `PROBLEM` z wieloma wykonaniami 1, wstawka SAS 1.
+
+**Czasy** (`--limit S:0`, release): `b3` (blok 1000, 1 mln przypisań `A(I)=A(I)+I+J`) interpreter 0,10 s, `-k` 0,085 s; `b1` 0,41 s / 0,73 s; `k1` 0,62 s / 0,51 s.
+
+**Najpilniejsze dla K4:** podprogramy i ramki [G 354–356] (7 odmów), bloki jako argumenty (`SKO baza +`, wymiary przez nazwę), funkcje formalne, `SUM`/`ILN` (pętla po elementach), wstawki SAS z adresami zmiennych obrazu; później rozdziały (5) i bęben (3).

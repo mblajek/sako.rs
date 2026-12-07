@@ -10,11 +10,13 @@
 //! konwersje, porównania ułamkowych, funkcje standardowe i `DRUKUJ`/`CZYTAJ` ułamkowe to usługi
 //! gospodarza ([`Service`]).
 
+mod blocks;
+
 use super::asm::{LabelId, Operand, Param, Program, RtError, Sym};
 use super::rt::{std_code, Service, STD_MAX_ARGS, STD_POW};
 use crate::ast::{BinOp, Expr, LValue, Labeled, Program as Ast, ReadItem, Rel, Stmt, Target};
 use crate::interp::{
-    stmt_label, tekst_of, ErrorKind, K1Op, K1Tgt, K1View, RunError, StdFnId,
+    stmt_label, tekst_of, tekst_wierszy_of, ErrorKind, K1Op, K1Tgt, K1View, RunError, StdFnId,
     JUMP_INTO_LOOP_IS_ERROR,
 };
 use crate::num::flt48::Flt48;
@@ -38,6 +40,11 @@ enum Loc {
     Work(u32),
     /// Wartość w A (całkowita) albo AM (ułamkowa).
     Acc,
+    /// Słowo pola bloków (adres względem jego początku, może być ujemny): element o stałej
+    /// pozycji albo element zerowy.
+    Pool(i32),
+    /// Stała-adres z puli (`ADR(A)`).
+    AddrConst(u32),
 }
 
 /// Operand czasu kompilacji: miejsce i typ.
@@ -77,7 +84,7 @@ fn unsupported(line: u32, what: impl std::fmt::Display) -> RunError {
         translator_code: None,
         cause: None,
         line,
-        message: format!("nieobsługiwane przez kompilator (K2): {what}"),
+        message: format!("nieobsługiwane przez kompilator (K3): {what}"),
     }
 }
 
@@ -94,6 +101,10 @@ struct Gen<'a> {
     stack: Vec<Val>,
     /// Zajęte miejsca robocze.
     work_used: Vec<bool>,
+    /// Miejsca robocze, których `release` nie zwalnia (indeksy przypisania wielokrotnego).
+    pinned: Vec<u32>,
+    /// Słowa wymiarów bloków ze zdaniem `STRUKTURA` (numery zmiennych), puste dla pozostałych.
+    dim_vars: Vec<Vec<u32>>,
     /// Wejścia na końcowe wywołania błędów (skoki do wnętrza zasięgu, zły numer w `SKOCZ WEDLUG`).
     stubs: Vec<(LabelId, u32)>,
     line: u32,
@@ -111,6 +122,8 @@ pub(super) fn generate(ast: &Ast, view: &K1View) -> Result<Program, RunError> {
         back: Default::default(),
         stack: Vec::new(),
         work_used: Vec::new(),
+        pinned: Vec::new(),
+        dim_vars: Vec::new(),
         stubs: Vec::new(),
         line: 0,
         seq: 0,
@@ -146,6 +159,7 @@ impl Gen<'_> {
             self.out
                 .add_var_words(name.clone(), if int { 1 } else { 2 });
         }
+        self.setup_blocks();
         // Etykiety zdań. Nazwa ze źródła (jeśli jest), inaczej numer zdania. Zdanie z inicjalizacjami
         // zasięgów `*)` ma dwa wejścia: przez przejście i przez skok.
         for i in v.start..=v.end {
@@ -256,9 +270,9 @@ impl Gen<'_> {
     fn loop_var(&self, start: &Expr) -> Result<(u32, bool), RunError> {
         match &self.view.targets[start.id as usize] {
             K1Tgt::Slot { slot, int } => Ok((*slot, *int)),
-            K1Tgt::Other(w) => Err(unsupported(
+            K1Tgt::Other(_) | K1Tgt::Block { .. } | K1Tgt::Elem { .. } => Err(unsupported(
                 self.line,
-                format!("POWTORZ ze zmienną sterującą: {w}"),
+                "POWTORZ ze zmienną sterującą spoza zmiennych prostych",
             )),
         }
     }
@@ -280,8 +294,45 @@ impl Gen<'_> {
                     let v = self.pop();
                     self.store_var(slot, int, v);
                 }
+                K1Tgt::Block { id } => {
+                    let id = *id;
+                    let int = self.view.blocks[id as usize].int;
+                    let dst = self.block0(id);
+                    self.expr(value)?;
+                    let v = self.pop();
+                    let Loc::Pool(r) = dst.loc else {
+                        unreachable!("element zerowy bloku")
+                    };
+                    self.store_to(Operand::new(Sym::Pool(0)).plus(r), int, v);
+                }
+                K1Tgt::Elem { id } => {
+                    let Stmt::Assign {
+                        target: LValue::Elem { indices, .. },
+                        ..
+                    } = &s.node
+                    else {
+                        unreachable!("cel elementu tylko dla LValue::Elem")
+                    };
+                    self.assign_indexed(*id, indices, value)?;
+                }
                 K1Tgt::Other(w) => return Err(unsupported(line, format!("przypisanie: {w}"))),
             },
+            Stmt::AssignMulti {
+                name,
+                indices,
+                value,
+            } => self.assign_multi(name, indices, value)?,
+            Stmt::Struktura { dims, names } => self.struktura(dims, names)?,
+            Stmt::Blok { .. } | Stmt::Tablica { .. } | Stmt::TablicaOktalna { .. } => {}
+            Stmt::CzytajOktalnie(items) => {
+                for it in items {
+                    self.czytaj_item(it, true)?;
+                }
+            }
+            Stmt::CzytajWiersz(names) => self.wiersz(names, true)?,
+            Stmt::DrukujWiersz(names) => self.wiersz(names, false)?,
+            Stmt::DrukujOktalnie(items) => self.drukuj_oktalnie(items)?,
+            Stmt::LogicAssign { target, value } => self.logic_assign(target, value)?,
             Stmt::SkoczDo(t) => {
                 if !matches!(t, Target::Next) {
                     let l = self.dest(t, pc);
@@ -313,19 +364,7 @@ impl Gen<'_> {
             Stmt::Drukuj { params, items } => self.drukuj(params, items)?,
             Stmt::Czytaj(items) => {
                 for it in items {
-                    let ReadItem::Var(LValue::Var(name)) = it else {
-                        return Err(unsupported(line, "CZYTAJ bloku lub elementu"));
-                    };
-                    let Some((slot, int)) = self.view.simple_var(name) else {
-                        return Err(unsupported(line, "CZYTAJ bloku lub elementu"));
-                    };
-                    self.out.call(
-                        Service::Czytaj,
-                        &[
-                            Param::Imm(u32::from(int)),
-                            Param::Addr(Operand::new(Sym::Var(slot))),
-                        ],
-                    );
+                    self.czytaj_item(it, false)?;
                 }
             }
             Stmt::Tekst { lines } => {
@@ -334,6 +373,14 @@ impl Gen<'_> {
                     let i = self.out.add_text(t);
                     self.out.call(Service::Tekst, &[Param::Imm(i)]);
                 }
+            }
+            Stmt::TekstWierszy { lines, .. } => {
+                let i = self.out.add_text(tekst_wierszy_of(lines));
+                self.out.call(Service::Tekst, &[Param::Imm(i)]);
+            }
+            Stmt::Strona => {
+                let i = self.out.add_text("\x0c");
+                self.out.call(Service::Tekst, &[Param::Imm(i)]);
             }
             Stmt::Linia(arg) | Stmt::Spacja(arg) => {
                 let svc = if matches!(s.node, Stmt::Linia(_)) {
@@ -835,12 +882,17 @@ impl Gen<'_> {
 
     fn release(&mut self, v: Val) {
         if let Loc::Work(i) = v.loc {
-            self.work_used[i as usize] = false;
+            if !self.pinned.contains(&i) {
+                self.work_used[i as usize] = false;
+            }
         }
     }
 
     /// Adres operandu w pamięci (nie `Acc`).
     fn addr(&mut self, v: Val) -> Operand {
+        if let Loc::Pool(r) = v.loc {
+            return Operand::new(Sym::Pool(0)).plus(r);
+        }
         Operand::new(match v.loc {
             Loc::Const(a, b) => {
                 if v.flt {
@@ -851,7 +903,8 @@ impl Gen<'_> {
             }
             Loc::Var(s) => Sym::Var(s),
             Loc::Work(i) => Sym::Work(i),
-            Loc::Acc => unreachable!("operand w akumulatorze nie ma adresu"),
+            Loc::AddrConst(i) => Sym::AddrConst(i),
+            Loc::Pool(_) | Loc::Acc => unreachable!("operand bez adresu symbolicznego"),
         })
     }
 
@@ -943,7 +996,11 @@ impl Gen<'_> {
 
     /// Przypisanie do zmiennej prostej z konwersją typu [03 §6.3, G 61–62; exec: `convert`].
     fn store_var(&mut self, slot: u32, int_target: bool, v: Val) {
-        let dst = Operand::new(Sym::Var(slot));
+        self.store_to(Operand::new(Sym::Var(slot)), int_target, v);
+    }
+
+    /// Zapis do słowa (dwóch słów) pod adresem stałym `dst` z konwersją typu.
+    fn store_to(&mut self, dst: Operand, int_target: bool, v: Val) {
         match (int_target, v.flt) {
             (true, false) => {
                 self.load_acc(v);
@@ -1006,6 +1063,17 @@ impl Gen<'_> {
                     loc: Loc::Var(*slot),
                     flt: !int,
                 }),
+                K1Op::Block0(id) => {
+                    let v = self.block0(*id);
+                    self.stack.push(v);
+                }
+                K1Op::Elem { id, argc } => self.op_elem(*id, *argc)?,
+                K1Op::Elm(id) => self.op_elm(*id),
+                K1Op::Adr(id) => self.op_adr(*id),
+                K1Op::ElmOne => {
+                    self.pop();
+                    self.stack.push(Val::int_const(Int24::ONE.to_word()));
+                }
                 K1Op::Neg => self.neg(),
                 K1Op::Bin(op) => self.binop(*op)?,
                 K1Op::Std { f, argc } => self.std_call(*f, *argc)?,

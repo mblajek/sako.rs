@@ -1,0 +1,29 @@
+p:sako,program,zako;
+t:struktura.
+translacja
+rozdzial:0
+calkowite:i,j,n,z
+ blok(99):a
+ a(99)=199
+ struktura(9,9):a
+ z=a(9,9)
+ drukuj(4):z,elm(a)
+ linia
+ i=3
+ j=4
+ struktura(i-1,j):a
+ a(i-2,2)=1.7
+ drukuj(4):elm(a)
+ drukuj(8,3):a(1,2),a(7)
+ linia
+ struktura(2,3,1):a
+ a(1,1,1)=5
+ drukuj(8,3):a(11)
+ drukuj(4):elm(a)
+ linia
+ struktura(4-1,6-1):a
+ a(2,1)=2◊6+1
+ drukuj(8,2):a(13),a(2,1)
+ linia
+ stop 1
+koniec:0

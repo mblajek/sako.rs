@@ -45,7 +45,8 @@ pub(crate) use error::{flt_error, program_error};
 pub(crate) use format::fmt_int;
 pub use io::{Input, Output, StringInput};
 pub(crate) use io_stmts::{print_value as print_value_fn, read_number as read_number_value};
-pub(crate) use k1::{stmt_label, tekst_of, K1Op, K1Tgt, K1View};
+pub(crate) use k1::{stmt_label, tekst_of, tekst_wierszy_of, K1Block, K1Op, K1Tgt, K1View};
+pub(crate) use memory::{logic_eval, read_block_values};
 mod dbl;
 mod drum;
 mod system;
@@ -255,6 +256,8 @@ pub struct Interp<'p> {
     mem: Vec<u32>,
     /// Wierzchołek pola bloków programu głównego; bloki główne leżą poniżej [06 §6.3].
     pool_top: usize,
+    /// Słowa przed polem bloków (`shift` przydziału pamięci); kompilator liczy od niego adresy względne.
+    pool_shift: usize,
     /// Procesor ZAM-41 wstawek SAS; rejestry trwają między wstawkami [§3.7].
     cpu: Cpu,
     /// Indeks zdania `JEZYK SAS` → ułożona wstawka.
@@ -516,6 +519,7 @@ impl<'p> Interp<'p> {
             stmt_special,
             mem: vec![0; mem_len],
             pool_top,
+            pool_shift: shift,
             cpu: Cpu::default(),
             sas_inserts: inserts,
             sas_surr: surr,

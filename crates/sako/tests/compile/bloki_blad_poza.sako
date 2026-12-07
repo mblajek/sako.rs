@@ -1,0 +1,10 @@
+p:sako,program,zako;
+t:dostep poza pamiec.
+translacja
+rozdzial:0
+calkowite:i,a
+ blok(3):a
+ i=100000
+ drukuj(4):a(i)
+ stop 1
+koniec:0

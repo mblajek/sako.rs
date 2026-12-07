@@ -39,6 +39,10 @@ pub enum Sym {
     Work(u32),
     /// Wejście usługi gospodarza `RT_n`.
     Rt(Service),
+    /// Stała-adres z puli ([`Program::addr_constant`]): słowo z adresem rozwiązanym przy konsolidacji.
+    AddrConst(u32),
+    /// Słowo pola bloków: adres względem jego początku (za zmiennymi prostymi).
+    Pool(u32),
 }
 
 /// Adres rozkazu: symbol z przesunięciem.
@@ -96,6 +100,33 @@ pub struct RtError {
     pub line: u32,
 }
 
+/// Blok pola bloków: nazwa, adres względny i liczba słów (do listingu).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolBlock {
+    pub name: String,
+    pub rel: u32,
+    pub words: u32,
+}
+
+/// Opis zdania `STRUKTURA` dla bloku (usługa `Struktura`): granice obszaru bloku w polu
+/// [G 82, 06 §5.5]. Adresy względne w [`Program`], bezwzględne w [`Image`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StructDesc {
+    pub name: String,
+    pub int: bool,
+    /// Adres pierwszego słowa bloku i pierwszy adres za dozwolonym obszarem.
+    pub base: u32,
+    pub limit: u32,
+}
+
+/// Wyrażenie logiczne usługi `Logika`: pozycje i typ (ułamkowa = dwa słowa) każdej zmiennej
+/// w kolejności występowania (operandy i zmienne przesunięć).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogicDesc {
+    pub expr: crate::ast::LogExpr,
+    pub flt: Vec<bool>,
+}
+
 /// Program symboliczny.
 #[derive(Clone, Debug, Default)]
 pub struct Program {
@@ -103,6 +134,8 @@ pub struct Program {
     /// Nazwa i znacznik „zawsze drukuj” (etykiety ze źródła) po numerze etykiety.
     labels: Vec<(String, bool)>,
     consts: Vec<u32>,
+    /// Stałe-adresy (np. `ADR(A)`): leżą w puli tuż za stałymi.
+    addr_consts: Vec<Operand>,
     /// Liczba miejsc roboczych; każde ma dwa słowa (liczba ułamkowa), `Sym::Work(i)` to `W + 2i`.
     work: u32,
     /// Zmienne proste: nazwa i liczba słów (1 całkowita, 2 ułamkowa).
@@ -115,6 +148,17 @@ pub struct Program {
     /// Etykiety `STOP` (parametr usługi `STOP` to indeks + 1, 0 = bez etykiety).
     pub stop_labels: Vec<String>,
     pub errors: Vec<RtError>,
+    /// Pole bloków: długość w słowach, bloki (do listingu) i dane początkowe `(adres względny, słowa)`.
+    pub pool_len: u32,
+    pub pool_blocks: Vec<PoolBlock>,
+    pub pool_init: Vec<(u32, Vec<u32>)>,
+    /// Dane początkowe zmiennych (indeks zmiennej, słowa); reszta zmiennych to zera.
+    var_inits: Vec<(u32, Vec<u32>)>,
+    pub structs: Vec<StructDesc>,
+    pub logics: Vec<LogicDesc>,
+    /// Operand, którego wartość leży w B po ostatnim `UMB` (powtórny `UMB` tego samego operandu
+    /// bez zmiany B i operandu jest pomijany); czyszczone na etykiecie i po usłudze.
+    b_cache: Option<Operand>,
 }
 
 /// Podział pamięci obrazu.
@@ -124,6 +168,8 @@ pub struct Layout {
     pub const_base: u32,
     pub work_base: u32,
     pub var_base: u32,
+    /// Początek pola bloków (`Sym::Pool(0)`).
+    pub pool_base: u32,
     /// Pierwszy wolny adres (długość obrazu).
     pub end: u32,
 }
@@ -138,6 +184,9 @@ pub struct Image {
     pub texts: Vec<String>,
     pub stop_labels: Vec<String>,
     pub errors: Vec<RtError>,
+    /// Opisy `STRUKTURA` (adresy bezwzględne) i wyrażeń logicznych.
+    pub structs: Vec<StructDesc>,
+    pub logics: Vec<LogicDesc>,
     pub mode: OverflowMode,
     pub header_keys: Option<u32>,
     /// `(adres, wiersz źródła)` rosnąco po adresie.
@@ -189,6 +238,7 @@ impl Program {
 
     /// Ustawia etykietę na następnym słowie.
     pub fn place(&mut self, l: LabelId) {
+        self.b_cache = None;
         self.items.push(Item::Label(l));
     }
 
@@ -203,15 +253,29 @@ impl Program {
 
     pub fn ins_mod(&mut self, op: &'static str, arg: impl Into<Operand>, b: bool, p: bool) {
         debug_assert!(opcodes::by_name(op).is_some(), "nieznany rozkaz {op}");
-        self.items.push(Item::Ins {
-            op,
-            arg: arg.into(),
-            b,
-            p,
-        });
+        let arg = arg.into();
+        // Śledzenie B: pomijamy powtórny `UMB x`, gdy B już ma wartość z `x`. Rozkazy spoza listy
+        // bezpiecznych (zmieniające B albo nieznane skutki) czyszczą pamięć.
+        const KEEPS_B: &[&str] = &[
+            "UMA", "UAM", "UAD", "DOA", "ODA", "DOM", "ODM", "DOZ", "ODZ", "MNZ", "DZZ", "MNM",
+            "DZD", "MNL", "DOL", "OSL", "POL", "UMM", "ZAM", "SZA", "SMA", "SKO", "POB", "PZN",
+            "PPB", "PEB", "CKA", "PZA", "PAM", "PAD", "PMM", "PMB",
+        ];
+        if op == "UMB" && !b && !p {
+            if self.b_cache == Some(arg) {
+                return;
+            }
+            self.b_cache = Some(arg);
+        } else if !KEEPS_B.contains(&op)
+            || (matches!(op, "PZA" | "PAM" | "PAD" | "PMM" | "PMB") && self.b_cache == Some(arg))
+        {
+            self.b_cache = None;
+        }
+        self.items.push(Item::Ins { op, arg, b, p });
     }
 
     pub fn push(&mut self, item: Item) {
+        self.b_cache = None;
         self.items.push(item);
     }
 
@@ -237,6 +301,18 @@ impl Program {
     pub fn add_var_words(&mut self, name: impl Into<String>, words: u32) -> Sym {
         self.vars.push((name.into(), words));
         Sym::Var((self.vars.len() - 1) as u32)
+    }
+
+    /// Stała, której wartością jest adres (np. `ADR(A)`); bez powtórzeń.
+    pub fn addr_constant(&mut self, o: Operand) -> Sym {
+        let i = match self.addr_consts.iter().position(|&c| c == o) {
+            Some(i) => i,
+            None => {
+                self.addr_consts.push(o);
+                self.addr_consts.len() - 1
+            }
+        };
+        Sym::AddrConst(i as u32)
     }
 
     /// Stała dwusłowowa (liczba ułamkowa) w puli: dwa kolejne słowa, bez powtórzeń.
@@ -271,6 +347,7 @@ impl Program {
     pub fn call(&mut self, svc: Service, params: &[Param]) {
         debug_assert!(svc.params().is_none_or(|n| n == params.len()));
         self.ins("SSL", Sym::Rt(svc));
+        self.b_cache = None;
         for p in params {
             self.items.push(match *p {
                 Param::Addr(o) => Item::AddrWord(o),
@@ -297,12 +374,15 @@ impl Program {
         let code = self.words();
         let var_words: u32 = self.vars.iter().map(|v| v.1).sum();
         let work_words = 2 * self.work;
+        let n_const = (self.consts.len() + self.addr_consts.len()) as u32;
+        let pool_base = CODE_BASE + code + n_const + work_words + var_words;
         let layout = Layout {
             code_base: CODE_BASE,
             const_base: CODE_BASE + code,
-            work_base: CODE_BASE + code + self.consts.len() as u32,
-            var_base: CODE_BASE + code + self.consts.len() as u32 + work_words,
-            end: CODE_BASE + code + self.consts.len() as u32 + work_words + var_words,
+            work_base: CODE_BASE + code + n_const,
+            var_base: CODE_BASE + code + n_const + work_words,
+            pool_base,
+            end: pool_base + self.pool_len,
         };
         // Adres pierwszego słowa każdej zmiennej.
         let mut var_addr: Vec<u32> = Vec::with_capacity(self.vars.len());
@@ -312,10 +392,13 @@ impl Program {
             next += v.1;
         }
         if layout.end as usize > ADDR_LIMIT {
-            return Err(link_error(format!(
-                "obraz programu ({} słów) przekracza pamięć adresowalną ({ADDR_LIMIT} słów)",
+            // Adres i B mają 15 bitów: większy obraz nie daje się zaadresować (K3).
+            let mut e = link_error(format!(
+                "nieobsługiwane przez kompilator (K3): obraz programu ({} słów) przekracza pamięć adresowalną ({ADDR_LIMIT} słów)",
                 layout.end
-            )));
+            ));
+            e.kind = ErrorKind::Unsupported;
+            return Err(e);
         }
         // Adresy etykiet.
         let mut label_addr: Vec<Option<u32>> = vec![None; self.labels.len()];
@@ -338,8 +421,10 @@ impl Program {
                 })?),
                 Sym::Var(i) => i64::from(var_addr[i as usize]),
                 Sym::Const(i) => i64::from(layout.const_base + i),
+                Sym::AddrConst(i) => i64::from(layout.const_base + self.consts.len() as u32 + i),
                 Sym::Work(i) => i64::from(layout.work_base + 2 * i),
                 Sym::Rt(s) => i64::from(s.entry()),
+                Sym::Pool(r) => i64::from(layout.pool_base + r),
             };
             let v = base + i64::from(o.offset);
             if !(0..ADDR_LIMIT as i64).contains(&v) {
@@ -396,7 +481,28 @@ impl Program {
         for (i, c) in self.consts.iter().enumerate() {
             mem[layout.const_base as usize + i] = *c;
         }
+        for (i, o) in self.addr_consts.iter().enumerate() {
+            mem[layout.const_base as usize + self.consts.len() + i] = resolve(*o)?;
+        }
+        for (v, words) in &self.var_inits {
+            let at = var_addr[*v as usize] as usize;
+            mem[at..at + words.len()].copy_from_slice(words);
+        }
+        for (rel, words) in &self.pool_init {
+            let at = (layout.pool_base + rel) as usize;
+            mem[at..at + words.len()].copy_from_slice(words);
+        }
         Ok(Image {
+            structs: self
+                .structs
+                .iter()
+                .map(|d| StructDesc {
+                    base: layout.pool_base + d.base,
+                    limit: layout.pool_base + d.limit,
+                    ..d.clone()
+                })
+                .collect(),
+            logics: self.logics.clone(),
             mem,
             entry: CODE_BASE,
             layout,
@@ -422,11 +528,32 @@ impl Program {
             Sym::Label(l) => self.labels[l as usize].0.clone(),
             Sym::Var(i) => self.vars[i as usize].0.clone(),
             Sym::Const(i) => format!("K{}", i + 1),
+            Sym::AddrConst(i) => format!("K{}", self.consts.len() as u32 + i + 1),
             Sym::Work(0) => "W".to_string(),
             Sym::Work(i) => return plus_text("W", 2 * i64::from(i) + i64::from(o.offset)),
             Sym::Rt(s) => s.name().to_string(),
+            Sym::Pool(r) => return self.pool_name(i64::from(r) + i64::from(o.offset)),
         };
         plus_text(&base, i64::from(o.offset))
+    }
+
+    /// Adres w polu bloków jako `NAZWA + k` (blok, w którym leży) albo `POLE + k`.
+    fn pool_name(&self, rel: i64) -> String {
+        match self
+            .pool_blocks
+            .iter()
+            .find(|b| (i64::from(b.rel)..i64::from(b.rel + b.words)).contains(&rel))
+        {
+            Some(b) => plus_text(&b.name, rel - i64::from(b.rel)),
+            None => plus_text("POLE", rel),
+        }
+    }
+
+    /// Dane początkowe zmiennej (`Image` zeruje resztę); słowa od pierwszego słowa zmiennej.
+    pub fn init_var(&mut self, v: Sym, words: Vec<u32>) {
+        if let Sym::Var(i) = v {
+            self.var_inits.push((i, words));
+        }
     }
 
     /// Listing w składni SAS: `ETYK) ope adres [+] [*]`, numer wiersza źródła w komentarzu
@@ -447,7 +574,7 @@ impl Program {
                 }
             }
         }
-        let mut s = String::from("/* SAKO -> ZAM-41, kompilator K2: listing SAS */\n");
+        let mut s = String::from("/* SAKO -> ZAM-41, kompilator K3: listing SAS */\n");
         s.push_str("/* usługi gospodarza (SSL RT_n, potem słowa parametrów): */\n");
         for svc in Service::ALL {
             s.push_str(&format!(
@@ -534,10 +661,17 @@ impl Program {
         for l in pending.drain(..) {
             s.push_str(&format!("{l})\n"));
         }
-        if !self.consts.is_empty() {
+        if !self.consts.is_empty() || !self.addr_consts.is_empty() {
             s.push_str("/* stałe */\n");
             for (i, c) in self.consts.iter().enumerate() {
                 tail(&mut s, format!("K{}", i + 1), word_text(*c));
+            }
+            for (i, o) in self.addr_consts.iter().enumerate() {
+                tail(
+                    &mut s,
+                    format!("K{}", self.consts.len() + i + 1),
+                    self.sym_name(*o),
+                );
             }
         }
         if self.work > 0 {
@@ -546,11 +680,37 @@ impl Program {
         }
         if !self.vars.is_empty() {
             s.push_str("/* zmienne proste */\n");
-            for (n, words) in &self.vars {
-                tail(&mut s, n.clone(), "0".into());
-                for _ in 1..*words {
-                    tail(&mut s, String::new(), "0".into());
+            for (i, (n, words)) in self.vars.iter().enumerate() {
+                let init = self
+                    .var_inits
+                    .iter()
+                    .find(|(v, _)| *v as usize == i)
+                    .map(|(_, w)| w.as_slice());
+                let word = |k: u32| init.and_then(|w| w.get(k as usize)).map_or(0, |&x| x);
+                tail(&mut s, n.clone(), word_text(word(0)));
+                for k in 1..*words {
+                    tail(&mut s, String::new(), word_text(word(k)));
                 }
+            }
+        }
+        if self.pool_len > 0 {
+            s.push_str("/* pole bloków (dane: TABLICA, zero ułamkowe; reszta zera) */\n");
+            for b in &self.pool_blocks {
+                let mut data: Vec<String> = Vec::new();
+                for (rel, w) in &self.pool_init {
+                    if (b.rel..b.rel + b.words).contains(rel) {
+                        data = w.iter().take(8).map(|&x| word_text(x)).collect();
+                        if w.len() > 8 {
+                            data.push("…".into());
+                        }
+                    }
+                }
+                let note = if data.is_empty() {
+                    String::new()
+                } else {
+                    format!(" /* dane: {} */", data.join(" "))
+                };
+                tail(&mut s, b.name.clone(), format!("REZE {}{note}", b.words));
             }
         }
         s

@@ -1,0 +1,22 @@
+p:sako,program,zako;
+t:zdania logiczne i oktalnie.
+translacja
+rozdzial:0
+calkowite:i,j,k
+ blok(1):b
+ i=12
+ j=10
+ k [ i ◊ j
+ drukuj oktalnie:i,j,k
+ linia
+ k [ i + j
+ drukuj oktalnie:k
+ linia
+ k [ -i
+ drukuj oktalnie:k
+ linia
+ x [ i + j
+ drukuj oktalnie:x
+ linia
+ stop 1
+koniec:0

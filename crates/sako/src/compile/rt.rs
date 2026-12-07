@@ -10,23 +10,27 @@
 
 use super::asm::Image;
 use crate::ast::BinOp;
+use crate::hcode::HCode;
 use crate::interp::{
-    arith_binary, arith_convert, flt_error, fmt_int, print_value_fn, read_number_value, std_eval,
-    AbortCheck, Env, ErrorKind, Input, Output, RunError, SoftError, StdFnId, Termination, Value,
+    arith_binary, arith_convert, flt_error, fmt_int, logic_eval, print_value_fn, read_block_values,
+    read_number_value, std_eval, AbortCheck, Env, ErrorKind, Input, Output, RunError, SoftError,
+    StdFnId, Termination, Value,
 };
+use crate::kw6;
 use crate::num::flt48::{Flt48, FltError};
 use crate::num::int24::{Int24, OverflowFlag};
+use crate::num::octal::{fmt_octal_long, fmt_octal_short, OctWord};
 use crate::zam41::cpu::{Cpu, Stop};
 use std::cmp::Ordering;
 
-/// Adres wejścia pierwszej usługi w obszarze SO. Słowa 96–111 leżą w SO między wejściami
-/// P_kl (≤ 31), słowami 35 (pułapka `WRO` interpretera) i 38/57 (SWW) a polem rozdzielacza
-/// symbolicznych we/wy (128–855) [rozkazy §7.1].
-pub const RT_BASE: u32 = 96;
+/// Adres wejścia pierwszej usługi w obszarze SO. Słowa 58–97 leżą w SO za SWW (38, 57) i przed
+/// słowem 123 (podprogramy SO) i polem rozdzielacza we/wy (128–855) [rozkazy §7.1]; K1/K2 miały
+/// wejścia od 96, ale od K3 usług jest 20 (zakres 96–123 starczał na 14).
+pub const RT_BASE: u32 = 58;
 /// Odstęp wejść: słowo `RT_n` (ULR) i słowo pułapki `RT_n + 1`.
 pub const RT_STRIDE: u32 = 2;
-/// Liczba usług (słowa 96–123; 124–127 wolne, od 128 pole rozdzielacza we/wy).
-pub const RT_COUNT: usize = 14;
+/// Liczba usług (słowa 58–97).
+pub const RT_COUNT: usize = 20;
 /// Pierwszy adres za wejściami usług.
 const RT_END: u32 = RT_BASE + RT_STRIDE * RT_COUNT as u32;
 
@@ -79,6 +83,23 @@ pub enum Service {
     /// całkowitych, bit `k` = argument `k`), adres wyniku (1 słowo dla całkowitego, 2 dla
     /// ułamkowego), adresy argumentów.
     Std,
+    /// `CZYTAJ *A` / `CZYTAJ OKTALNIE *A` bloku. Parametry: opis (bit 0: całkowity, bit 1:
+    /// oktalnie, bity 8–15: liczba wymiarów `n`), adres elementu zerowego, adresy `n` słów
+    /// wymiarów (zakres + 1; rozmiar to ich iloczyn).
+    CzytajBlok,
+    /// `STRUKTURA`. Parametry: opis (bity 0–7: liczba zakresów `n`, bity 8–15: liczba słów
+    /// wymiarów bloku `m ≥ n`), indeks w [`Image::structs`], adresy `n` obliczonych zakresów,
+    /// adresy `m` słów wymiarów bloku (wpisuje tam zakres + 1, a nadmiarowe słowa dostają 1).
+    Struktura,
+    /// `CZYTAJ WIERSZ : a`. Parametr: adres elementu zerowego bloku.
+    CzytajWiersz,
+    /// `DRUKUJ WIERSZ : a`. Parametr: adres elementu zerowego bloku.
+    DrukujWiersz,
+    /// `DRUKUJ OKTALNIE x`. Parametry: 1 = całkowite, 0 = ułamkowe; adres `x`.
+    DrukujOkt,
+    /// Zdanie logiczne `a [ wyrażenie`. Parametry: opis (indeks w [`Image::logics`], bit 23: cel
+    /// całkowity), adres celu, adresy zmiennych wyrażenia w kolejności występowania.
+    Logika,
 }
 
 impl Service {
@@ -97,6 +118,12 @@ impl Service {
         Service::DrukujFlt,
         Service::Czytaj,
         Service::Std,
+        Service::CzytajBlok,
+        Service::Struktura,
+        Service::CzytajWiersz,
+        Service::DrukujWiersz,
+        Service::DrukujOkt,
+        Service::Logika,
     ];
 
     pub fn index(self) -> u32 {
@@ -117,7 +144,8 @@ impl Service {
             Service::DrukujInt | Service::Itof | Service::Fcmp | Service::Czytaj => Some(2),
             Service::Koniec | Service::KoniecTekstu => Some(0),
             Service::DrukujFlt => Some(5),
-            Service::Std => None,
+            Service::Std | Service::CzytajBlok | Service::Struktura | Service::Logika => None,
+            Service::DrukujOkt => Some(2),
             _ => Some(1),
         }
     }
@@ -143,6 +171,12 @@ impl Service {
             Service::DrukujFlt => "DRUKUJ (a1,a2[,a3]) x: opis, adresy a1 a2 a3 x",
             Service::Czytaj => "CZYTAJ x: 1 = całkowita, adres zmiennej",
             Service::Std => "funkcja standardowa: opis (kod, argc, maska), adres wyniku, argumenty",
+            Service::CzytajBlok => "CZYTAJ *A: opis (typ, tryb, n), adres bloku, adresy wymiarów",
+            Service::Struktura => "STRUKTURA: opis (n, indeks), adresy zakresów, adresy wymiarów",
+            Service::CzytajWiersz => "CZYTAJ WIERSZ: adres bloku",
+            Service::DrukujWiersz => "DRUKUJ WIERSZ: adres bloku",
+            Service::DrukujOkt => "DRUKUJ OKTALNIE: 1 = całkowite, adres x",
+            Service::Logika => "zdanie logiczne: opis (indeks, cel), adres celu, adresy zmiennych",
         }
     }
 
@@ -354,9 +388,19 @@ fn exec(
                 let n = match svc.params() {
                     Some(n) => n as u32,
                     None => {
-                        // `Std`: 2 + liczba argumentów z opisu.
+                        // Usługi o zmiennej liczbie parametrów: liczba wynika ze słowa opisu.
                         let h = imm(m, first).map_err(|s| stop_error(s, at_line))?;
-                        2 + ((h >> 8) & 0xFF)
+                        match svc {
+                            Service::Std | Service::CzytajBlok => 2 + ((h >> 8) & 0xFF),
+                            Service::Struktura => 2 + (h & 0xFF) + ((h >> 8) & 0xFF),
+                            _ => {
+                                let d =
+                                    img.logics.get((h & 0x7F_FFFF) as usize).ok_or_else(|| {
+                                        run_error(at_line, format!("zdanie logiczne {h}"))
+                                    })?;
+                                2 + d.flt.len() as u32
+                            }
+                        }
                     }
                 };
                 match service(img, m, svc, first, input, out, at_line)? {
@@ -529,8 +573,8 @@ fn service(
             out.put_str(&print_value_fn(x, &a[..n], line)?);
         }
         Service::Czytaj => {
-            let int = imm(m, first).map_err(st)? != 0;
-            let (v, soft) = read_number_value(input, line, int, false)?;
+            let h = imm(m, first).map_err(st)?;
+            let (v, soft) = read_number_value(input, line, h & 1 != 0, h & 2 != 0)?;
             if let Some(code) = soft {
                 m.soft.push(SoftError { code, line });
             }
@@ -563,6 +607,149 @@ fn service(
                 std_eval(&mut env, StdFnId::from_key(name), &args, line)?
             };
             m.cpu.n |= ovf.is_set();
+            store_value(m, first + 1, v).map_err(st)?;
+        }
+        Service::CzytajBlok => {
+            let h = imm(m, first).map_err(st)?;
+            let (int, octal, n) = (h & 1 != 0, h & 2 != 0, (h >> 8) & 0xFF);
+            let base = param_addr(m, first + 1).map_err(st)?;
+            let mut size = 1usize;
+            for k in 0..n {
+                let d = addr_value(m, first + 2 + k).map_err(st)?.to_i32();
+                size = size.saturating_mul(d.max(0) as usize);
+            }
+            let data = read_block_values(input, "bloku", int, size, line, octal)?;
+            for code in data.soft {
+                m.soft.push(SoftError { code, line });
+            }
+            for (k, v) in data.values.unwrap_or_default().into_iter().enumerate() {
+                let at = base + (k as u32) * if int { 1 } else { 2 };
+                match v {
+                    Value::Int(i) => put(m, at, i.to_word()).map_err(st)?,
+                    Value::Flt(f) => {
+                        let (a, b) = f.to_words();
+                        put(m, at, a).map_err(st)?;
+                        put(m, at + 1, b).map_err(st)?;
+                    }
+                }
+            }
+        }
+        Service::Struktura => {
+            let h = imm(m, first).map_err(st)?;
+            let (n, mw) = (h & 0xFF, (h >> 8) & 0xFF);
+            let idx = imm(m, first + 1).map_err(st)? as usize;
+            let desc = img
+                .structs
+                .get(idx)
+                .ok_or_else(|| run_error(line, format!("STRUKTURA {idx}")))?;
+            let mut dims = Vec::with_capacity(n as usize);
+            for k in 0..n {
+                let v = addr_value(m, first + 2 + k).map_err(st)?.to_i32();
+                if v < 0 {
+                    return Err(run_error(line, format!("STRUKTURA: ujemny zakres {v}")));
+                }
+                dims.push(v as usize + 1);
+            }
+            // Nowy rozmiar nie może wyjść poza pole [G 82, 06 §5.5].
+            let elems = dims.iter().try_fold(1usize, |a, &x| a.checked_mul(x));
+            let words = elems.and_then(|e| e.checked_mul(if desc.int { 1 } else { 2 }));
+            if words.is_none_or(|w| desc.base as usize + w > desc.limit as usize) {
+                return Err(run_error(
+                    line,
+                    format!(
+                        "STRUKTURA {}: obszar przekracza pole bloków (G 82)",
+                        desc.name
+                    ),
+                ));
+            }
+            for k in 0..mw {
+                let a = param_addr(m, first + 2 + n + k).map_err(st)?;
+                let d = dims.get(k as usize).copied().unwrap_or(1);
+                put(m, a, Int24::from_i64(d as i64).0.to_word()).map_err(st)?;
+            }
+        }
+        Service::CzytajWiersz => {
+            let base = param_addr(m, first).map_err(st)?;
+            let Some(text) = input.next_line() else {
+                let mut e = run_error(line, "koniec danych w CZYTAJ WIERSZ (przyczyna 62)");
+                e.code = Some(HCode::Nu);
+                return Err(e);
+            };
+            let codes = text
+                .chars()
+                .map(|c| u32::from(kw6::from_char(c).unwrap_or(kw6::SP)))
+                .chain([u32::from(kw6::NL)]);
+            for (k, code) in codes.enumerate() {
+                put(m, base + k as u32, Int24::from_i32(code as i32).0.to_word()).map_err(st)?;
+            }
+        }
+        Service::DrukujWiersz => {
+            let base = param_addr(m, first).map_err(st)? as usize;
+            let mut s = String::new();
+            let mut closed = false;
+            for &w in &m.mem[base.min(m.mem.len())..] {
+                if w == u32::from(kw6::NL) {
+                    s.push('\n');
+                    closed = true;
+                    break;
+                }
+                if let Some(c) = kw6::to_char((w & 0o77) as u8) {
+                    s.push(c);
+                }
+            }
+            if !closed {
+                let mut e = run_error(
+                    line,
+                    "DRUKUJ WIERSZ: brak NL w bloku (przyczyna 511, G 127–128)",
+                );
+                e.cause = Some(crate::interp::DEFAULT_ERROR_CAUSE);
+                return Err(e);
+            }
+            out.put_str(&s);
+        }
+        Service::DrukujOkt => {
+            let int = imm(m, first).map_err(st)? != 0;
+            let text = if int {
+                fmt_octal_short(addr_value(m, first + 1).map_err(st)?.to_word())
+            } else {
+                let f = addr_flt(m, first + 1).map_err(st)?;
+                let (a, b) = f.to_words();
+                fmt_octal_long(a, b)
+            };
+            out.put_str(&text);
+        }
+        Service::Logika => {
+            let h = imm(m, first).map_err(st)?;
+            let desc = &img.logics[(h & 0x7F_FFFF) as usize];
+            let mut vals: Vec<Value> = Vec::with_capacity(desc.flt.len());
+            for (k, &flt) in desc.flt.iter().enumerate() {
+                let at = first + 2 + k as u32;
+                vals.push(if flt {
+                    Value::Flt(addr_flt(m, at).map_err(st)?)
+                } else {
+                    Value::Int(addr_value(m, at).map_err(st)?)
+                });
+            }
+            // Zmienne w kolejności występowania: `logic_eval` pyta o nie w tej samej kolejności.
+            let next = std::cell::Cell::new(0usize);
+            let w = logic_eval(
+                &desc.expr,
+                &|_, _| {
+                    let i = next.get();
+                    next.set(i + 1);
+                    Ok(vals[i])
+                },
+                line,
+            )?;
+            let (hi, lo) = match w {
+                OctWord::Short(a) => (a, 0),
+                OctWord::Long(a, b) => (a, b),
+            };
+            let v = if h & 0x80_0000 != 0 {
+                Value::Int(Int24::from_word(hi))
+            } else {
+                Value::Flt(Flt48::from_words(hi, lo))
+            };
             store_value(m, first + 1, v).map_err(st)?;
         }
     }

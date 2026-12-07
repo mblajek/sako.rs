@@ -1,0 +1,21 @@
+p:sako,program,zako;
+t:przypisanie wielokrotne.
+translacja
+rozdzial:0
+calkowite:i,j,k,n,a
+ blok(3,2):a
+ blok(2):v
+ n=2
+ a(=i,=j)=7
+ v(=i)=1.5
+ drukuj(3):a(0,0),a(3,2),a(2,1),i,j
+ linia
+ drukuj(8,2):v(0),v(2)
+ linia
+ a(1,=j)=j+10
+ a(n,=j)=j◊2
+ a(=i,0)=i+100
+ drukuj(4):a(1,0),a(1,1),a(1,2),a(2,2),a(3,0),a(0,0),j
+ linia
+ stop 1
+koniec:0

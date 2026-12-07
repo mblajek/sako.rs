@@ -1,0 +1,58 @@
+p:sako,program,zako;
+t:elementy w wyrazeniach, indeksach, warunkach i parametrach.
+translacja
+rozdzial:0
+calkowite:i,j,k,m,a,b
+ blok(5):a
+ blok(5):b
+ blok(5):x
+ blok(2,3,1):c
+ blok(4):y
+ *) a(i)=i◊3-2
+ powtorz:i=0(1)5
+ b(0)=2
+ b(1)=0
+ b(2)=5
+ b(3)=1
+ b(4)=3
+ b(5)=4
+ *) x(i)=a(b(i))◊0.5+b(a(0)+i-i+1)
+ powtorz:i=0(1)5
+ drukuj(5):a(b(2)),b(a(1)+1)
+ drukuj(8,2):x(0),x(3),x(5)
+ linia
+ c(1,2,1)=a(2)◊a(3)+b(1)
+ c(2,1,0)=-a(5)
+ c(0,0,0)=c(1,2,1)-c(2,1,0)
+ drukuj(8,2):c(1,2,1),c(2,1,0),c(0,0,0)
+ linia
+ i=2
+ j=a(i)
+ k=b(j)
+ gdy a(i)>b(k):1,inaczej 2
+1) drukuj(3):1
+ skocz do 3
+2) drukuj(3):2
+3) gdy x(i)>x(i+1):4,inaczej 5
+4) drukuj(3):3
+ skocz do 6
+5) drukuj(3):4
+6) drukuj(5):a(1),a(2)
+ linia
+ m=0
+ **) m=m+a(i)◊b(j)
+ powtorz:j=0(1)3
+ powtorz:i=0(1)b(3)
+ drukuj(6):m,i,j
+ linia
+ y(=i)=x(i)+i
+ drukuj(8,2):y(0),y(2),y(4)
+ linia
+ j=a(3)
+ y(j-5)=-y(j-5)◊2.5+x(2)
+ drukuj(8,2):y(0),y(2)
+ linia
+ drukuj(a(1),a(2)):x(1)
+ linia
+ stop 1
+koniec:0

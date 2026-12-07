@@ -1,0 +1,21 @@
+p:sako,program,zako;
+t:czytaj bloki.
+translacja
+rozdzial:0
+calkowite:n,i,k
+ czytaj:n
+ blok(99):a
+ struktura(n):a
+ czytaj:*a
+ k=1
+ czytaj:a(k)
+ czytaj:i,a(0)
+ *) drukuj(8,2):a(i)
+ powtorz:i=0(1)n
+ linia
+ blok(2):v
+ czytaj:*v
+ drukuj(8,2):v(0),v(1),v(2)
+ linia
+ stop 1
+koniec:0

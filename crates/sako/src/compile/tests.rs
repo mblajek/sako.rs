@@ -415,7 +415,7 @@ fn unsupported_msg(body: &str) -> String {
     assert_eq!(e.kind, ErrorKind::Unsupported, "{e}");
     assert!(
         e.message
-            .starts_with("nieobsługiwane przez kompilator (K2): "),
+            .starts_with("nieobsługiwane przez kompilator (K3): "),
         "{e}"
     );
     e.message
@@ -423,7 +423,6 @@ fn unsupported_msg(body: &str) -> String {
 
 #[test]
 fn unsupported_constructs_are_reported() {
-    assert!(unsupported_msg(" blok(5):e\n e(1)=2\n stop 1\n").contains("BLOK"));
     assert!(unsupported_msg(" a=sum(i,3,i)\n stop 1\n").contains("SUM"));
 }
 
@@ -479,4 +478,107 @@ fn powtorz_listing_has_back_label() {
         &RunConfig::default(),
     );
     assert_eq!(m.int_var(&img, "A"), Some(10));
+}
+
+/// Słowa pola bloków uruchomionego programu: `(obraz, maszyna)`.
+fn run_src(body: &str) -> (Image, Machine) {
+    let img = compile(&parse_program(&wrap(body)).unwrap()).unwrap();
+    let (r, m) = run_machine(
+        &img,
+        &mut StringInput::new(""),
+        &mut String::new(),
+        &RunConfig::default(),
+    );
+    r.unwrap();
+    (img, m)
+}
+
+/// K3: element całkowity ze zmiennym indeksem to `UMB i` i `UMA baza +`, ułamkowy `UAD baza +`
+/// (podwójne B, [ROZK §2]); powtórny `UMB` tej samej zmiennej jest pomijany.
+#[test]
+fn block_element_listing() {
+    let img = compile(
+        &parse_program(&wrap(
+            " blok(9):e\n i=2\n e(i)=e(i)+1.5\n j=3\n e(j)=i\n stop 1\n",
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let l = &img.listing;
+    assert!(l.contains("UAD E_B +"), "{l}");
+    assert!(l.contains("PAD E_B +"), "{l}");
+    assert_eq!(l.matches("UMB I").count(), 1, "{l}");
+}
+
+/// K3, 06 §9.2 [G 69–71]: układ pola bloków jak w interpreterze (aliasy G 70). `K(4)` zajmuje
+/// słowa `J(0)`, `J(1)`; `L(2,2)` to `K(2)`; `I(2)` to pierwsze słowo `K(7)`.
+#[test]
+fn g70_aliases_share_words() {
+    let (img, m) = run_src(
+        " blok(2):m,n,i\n blok(3):j,k\n blok(1,2):l\n j(0)=5\n j(1)=2\n k(4)=12.1\n k(2)=7.5\n i(2)=9\n stop 1\n",
+    );
+    // Adresy względne wg 06 §6.3: L 0–11, K 12–19, J 20–23 (całkowite w CALKOWITE: i, j), I 24–26.
+    let at = |rel: u32| m.mem[(img.layout.pool_base + rel) as usize];
+    // K(4) leży na adresie 12 + 8 = 20 (słowa J(0), J(1)); K(2) na 16 = L(2,2).
+    let l22 = (at(16), at(17));
+    let k2 = crate::num::flt48::Flt48::from_words(l22.0, l22.1);
+    assert_eq!(k2.to_f64(), 7.5);
+    assert_eq!(at(26), crate::num::int24::Int24::from_i32(9).0.to_word());
+}
+
+/// K3, 06 §9.6 pkt 1 [G 81]: `STRUKTURA` zmienia wymiary w słowach pamięci; `ELM` to ich iloczyn.
+#[test]
+fn struktura_updates_dimension_words() {
+    let (img, m) = run_src(
+        " calkowite:n\n blok(99):a\n a(99)=199\n struktura(9,9):a\n z=a(9,9)\n n=elm(a)\n stop 1\n",
+    );
+    assert_eq!(m.int_var(&img, "N"), Some(100));
+    assert_eq!(m.flt_var(&img, "Z").map(|f| f.to_f64()), Some(199.0));
+    let l = &img.listing;
+    assert!(l.contains("SSL RT15"), "{l}");
+}
+
+/// K3: przypisanie wielokrotne `A(=i,=j) = w` zostawia zmienne kontrolujące równe 0 [G 100].
+#[test]
+fn multi_assignment_leaves_controls_zero() {
+    let (img, m) =
+        run_src(" calkowite:a,s\n blok(3,2):a\n a(=i,=j)=7\n s=a(0,0)+a(3,2)+a(2,1)\n stop 1\n");
+    assert_eq!(m.int_var(&img, "S"), Some(21));
+    assert_eq!(m.int_var(&img, "I"), Some(0));
+    assert_eq!(m.int_var(&img, "J"), Some(0));
+}
+
+/// K3: dostęp poza pamięć programu to błąd 511 jak w interpreterze.
+#[test]
+fn out_of_pool_is_error_511() {
+    let img = compile(
+        &parse_program(&wrap(
+            " calkowite:a\n blok(3):a\n i=100000\n j=a(i)\n stop 1\n",
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let e = run(
+        &img,
+        &mut StringInput::new(""),
+        &mut String::new(),
+        &RunConfig::default(),
+    )
+    .unwrap_err();
+    assert_eq!(e.cause, Some(crate::interp::DEFAULT_ERROR_CAUSE));
+}
+
+/// K3: `ADR(A)` to adres pierwszego słowa bloku w obrazie.
+#[test]
+fn adr_is_block_address() {
+    let (img, m) = run_src(" calkowite:a,n\n blok(3):a\n n=adr(a)\n stop 1\n");
+    assert_eq!(m.int_var(&img, "N"), Some(img.layout.pool_base as i32));
+}
+
+/// K3: `TABLICA` trafia do obrazu przy konsolidacji (dane początkowe pola bloków).
+#[test]
+fn tablica_data_is_in_image() {
+    let (img, m) = run_src(" calkowite:b,s\n tablica(1,1):b\n1 2\n3 4\n*\n s=b(1,1)\n stop 1\n");
+    assert_eq!(m.int_var(&img, "S"), Some(4));
+    assert_eq!(img.mem[img.layout.pool_base as usize + 2], 3);
 }

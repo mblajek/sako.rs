@@ -1,0 +1,9 @@
+p:sako,program,zako;
+t:struktura poza pole.
+translacja
+rozdzial:0
+ blok(9):a
+ struktura(5,5):a
+ drukuj(4):elm(a)
+ stop 1
+koniec:0

@@ -23,10 +23,15 @@ use std::path::{Path, PathBuf};
 /// Znane RÓŻNE: (`plik#numer`, przyczyna). Każdy wpis musi mieć opis przyczyny.
 const KNOWN_DIFF: &[(&str, &str)] = &[
     // PO 1.2 (nadmiar całkowity) rozstrzygnięty: interpreter obcina moduł jak maszyna.
+    (
+        "tests/compile/bloki_ujemny_poza.sako#1",
+        "indeks ujemny poza pole bloków: kompilat czyta słowo pod polem (zmienne proste obrazu), \
+         interpreter słowo obszaru SO; kod nie sprawdza zakresów jak maszyna [G 70, K3]",
+    ),
 ];
 
 /// Najmniejsza liczba ZGODNYCH (osiągnięty wynik; zmniejszenie oznacza regresję kompilatora).
-const MIN_AGREE: usize = 92;
+const MIN_AGREE: usize = 145;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Class {
@@ -203,8 +208,9 @@ fn compiler_agrees_with_interpreter() {
             Class::Differ => differ.push((name.clone(), msg)),
             Class::Agree => agree_names.push(name.clone()),
             Class::Unsupported => {
+                eprintln!("ODMOWA {name}: {msg}");
                 let reason = msg
-                    .trim_start_matches("nieobsługiwane przez kompilator (K2): ")
+                    .trim_start_matches("nieobsługiwane przez kompilator (K3): ")
                     .to_string();
                 *unsupported_reasons.entry(reason).or_default() += 1;
             }

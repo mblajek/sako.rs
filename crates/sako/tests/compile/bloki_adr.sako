@@ -1,0 +1,16 @@
+p:sako,program,zako;
+t:adr: kolejnosc blokow w pamieci (G 308).
+translacja
+rozdzial:0
+calkowite:i,b,a,n,m,p
+ blok(7):a,b,c
+ n=adr(b)-adr(a)
+ m=adr(a)-adr(c)
+ p=elm(c)
+ drukuj(4):n,m,p
+ c(4)=1.25
+ i=adr(c)+8
+ drukuj(8,2):c(4)
+ linia
+ stop 1
+koniec:0

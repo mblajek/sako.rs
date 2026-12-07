@@ -2,7 +2,7 @@
 //! `sako [-k] [--sas PLIK] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--limit S:N|K:N] [--postmortem] kod.sako`.
 //! Z `-z PLIK` zamiast uruchomić program buduje samodzielny plik wykonywalny (§8.3).
 //! `-k`/`--kompiluj` uruchamia program przez kompilator (kod maszynowy ZAM-41 na emulatorze
-//! zamiast interpretera; docs/kompilator.md, etap K1: podzbiór języka), `--sas PLIK` zapisuje
+//! zamiast interpretera; docs/kompilator.md, etap K3: podzbiór języka), `--sas PLIK` zapisuje
 //! listing SAS skompilowanego programu (i włącza `-k`).
 //!
 //! Wynik programu idzie na stdout, błędy na stderr. Kod wyjścia: 0 = program zakończony,
@@ -106,7 +106,7 @@ impl Output for StdoutOutput {
 const USAGE: &str =
     "użycie: sako [-k] [--sas PLIK] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--limit S:N|K:N] [--postmortem] kod.sako
   -k, --kompiluj      wykonaj kod maszynowy ZAM-41 z kompilatora zamiast interpretera
-                      (etap K1: całkowite, GDY, SKOCZ DO, DRUKUJ, TEKST…; reszta: kod wyjścia 3)
+                      (etap K3: bez podprogramów, rozdziałów, bębna i taśm; reszta: kod wyjścia 3)
       --sas PLIK      zapisz listing SAS skompilowanego programu (włącza -k)
   -z, --zbuduj PLIK   zamiast uruchamiać, zbuduj samodzielny plik wykonywalny
       --limit S:N     limit czasu w sekundach, także ułamek (domyślnie S:60, S:0 = bez limitu)

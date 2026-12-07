@@ -1,0 +1,33 @@
+p:sako,program,zako;
+t:bloki wielowymiarowe, petle, ulamkowe.
+translacja
+rozdzial:0
+calkowite:i,j,k,s,t,a,c
+ blok(2,3):a
+ blok(1,2,3):c
+ blok(2,3):b
+ s=0
+ **) a(i,j)=i◊10+j
+ powtorz:j=0(1)3
+ powtorz:i=0(1)2
+ ***) c(k,i,j)=k◊100+i◊10+j
+ powtorz:j=0(1)3
+ powtorz:i=0(1)2
+ powtorz:k=0(1)1
+ **) b(i,j)=a(i,j)◊0.5+a(i,j)/4
+ powtorz:j=0(1)3
+ powtorz:i=0(1)2
+ s=0
+ **) s=s+c(1,i,j)+a(i,j)
+ powtorz:j=0(1)3
+ powtorz:i=0(1)2
+ drukuj(5):s,a(2,3),c(1,2,3),c(0,1,2)
+ linia
+ drukuj(8,3):b(2,3),b(1,1),b(2,0)
+ linia
+ t=a(1,1)+a(2,2)
+ a(t-32,j-3)=a(t-31,j-2)+1
+ drukuj(5):a(1,j-3),a(2,2),a(i-2,0),t
+ linia
+ stop 1
+koniec:0

@@ -1,0 +1,24 @@
+p:sako,program,zako;
+t:struktura zmienia ranga, elm, czytaj po strukturze.
+translacja
+rozdzial:0
+calkowite:i,j,n,a
+ blok(23):a
+ a(12)=12
+ drukuj(4):a(12),elm(a)
+ struktura(4-1,6-1):a
+ a(2,1)=2◊6+1
+ drukuj(4):a(13),elm(a),a(2,1)
+ struktura(3-1,4-1,2-1):a
+ a(1,2,1)=99
+ drukuj(4):a(1,2,1),a(11+1+3),elm(a)
+ linia
+ n=1
+ struktura(n,n+1,n+2):a
+ a(n,n+1,n+2)=n+40
+ drukuj(4):a(23),elm(a)
+ a(=i,=j,0)=i◊10+j
+ drukuj(4):a(1,2,0),a(1,1,0),a(0,0,3),i,j
+ linia
+ stop 1
+koniec:0

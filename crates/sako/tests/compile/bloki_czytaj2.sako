@@ -1,0 +1,22 @@
+p:sako,program,zako;
+t:czytaj elementy, oktalnie, wiersze.
+translacja
+rozdzial:0
+calkowite:i,k,a,w
+ blok(3):a
+ blok(1,1):f
+ blok(20):w
+ czytaj:a(2),i
+ k=3
+ czytaj:a(k),f(1,i-6)
+ czytaj oktalnie:a(0),*a
+ drukuj(5):a(0),a(1),a(2),a(3),i
+ linia
+ drukuj(8,2):f(1,1),f(1,0)
+ linia
+ czytaj wiersz:w
+ drukuj wiersz:w
+ czytaj wiersz:w
+ drukuj wiersz:w
+ stop 1
+koniec:0

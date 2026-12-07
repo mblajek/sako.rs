@@ -21,6 +21,18 @@ pub(crate) enum K1Op {
         slot: u32,
         int: bool,
     },
+    /// Nazwa bloku bez indeksów: element zerowy (numer bloku).
+    Block0(u32),
+    /// Element bloku z `argc` indeksami na stosie.
+    Elem {
+        id: u32,
+        argc: u32,
+    },
+    /// `ELM(A)` (liczba elementów bloku), `ADR(A)` (adres bloku); argument `A` leży na stosie.
+    Elm(u32),
+    Adr(u32),
+    /// `ELM(x)` zmiennej prostej: 1.
+    ElmOne,
     Neg,
     Bin(BinOp),
     /// Funkcja standardowa (poza `CHR`/`BTM`) na `argc` argumentach.
@@ -34,8 +46,33 @@ pub(crate) enum K1Op {
 /// Cel przypisania.
 #[derive(Clone, Debug)]
 pub(crate) enum K1Tgt {
-    Slot { slot: u32, int: bool },
+    Slot {
+        slot: u32,
+        int: bool,
+    },
+    /// Nazwa bloku bez indeksów: element zerowy.
+    Block {
+        id: u32,
+    },
+    /// Element bloku z indeksami (wyrażenia w `LValue::Elem`).
+    Elem {
+        id: u32,
+    },
     Other(String),
+}
+
+/// Blok lub tablica programu głównego z układem pamięci interpretera (adresy względem początku
+/// pola bloków).
+#[derive(Clone, Debug)]
+pub(crate) struct K1Block {
+    pub name: String,
+    pub int: bool,
+    /// Wymiary z `BLOK`/`TABLICA` (zakres + 1).
+    pub dims: Vec<usize>,
+    /// Adres pierwszego słowa względem początku pola bloków.
+    pub rel: usize,
+    /// Czy blok ma zdanie `STRUKTURA` (wymiary mogą się zmieniać).
+    pub has_struct: bool,
 }
 
 /// Dane programu o jednym rozdziale i jednym programie głównym potrzebne generatorowi.
@@ -61,6 +98,14 @@ pub(crate) struct K1View {
     /// `NIWELUJ NADMIARY` i klucze z czołówki (`None` = brak zdania `KLUCZE`).
     pub mode: OverflowMode,
     pub header_keys: Option<u32>,
+    /// Bloki po numerze, długość pola bloków i jego wierzchołek dla bloków programu głównego
+    /// (`pool_top`, granica `STRUKTURA` [G 82]) w słowach, dane `TABLICA` i bloki ułamkowe bez
+    /// danych (zero kanoniczne) jako `(adres względny, słowa)`.
+    pub blocks: Vec<K1Block>,
+    pub pool_len: usize,
+    pub pool_top: usize,
+    pub tables: Vec<(usize, Vec<u32>)>,
+    pub zero_flt: Vec<(usize, usize)>,
     /// Zasięgi `POWTORZ` [05 §6.2]: inicjalizacje po zdaniu z gwiazdką `(POWTORZ, po_etykiecie)`
     /// (kolejność: od zewnętrznego) i zasięgi
     /// `(początek, POWTORZ)`, do których wnętrza należy zdanie.
@@ -68,6 +113,7 @@ pub(crate) struct K1View {
     pub loop_spans: Vec<Vec<(usize, usize)>>,
     var_slots: HashMap<NameKey, u32>,
     block_names: HashSet<NameKey>,
+    block_ids: HashMap<NameKey, u32>,
     labels: HashMap<NameKey, usize>,
 }
 
@@ -81,6 +127,11 @@ impl K1View {
         self.var_slots
             .get(&k)
             .map(|&s| (s, self.var_int[s as usize]))
+    }
+
+    /// Numer bloku o danej nazwie.
+    pub(crate) fn block_id(&self, n: &Name) -> Option<u32> {
+        self.block_ids.get(&key4(n)).copied()
     }
 
     /// Indeks zdania z etykietą (istnienie etykiet sprawdziła analiza).
@@ -106,9 +157,14 @@ fn k1_op(op: &Op) -> K1Op {
             ..
         } => K1Op::Other(format!("funkcja {}", f.name())),
         Op::Std { f, argc } => K1Op::Std { f: *f, argc: *argc },
-        Op::Block0(_) | Op::Elem { .. } | Op::ElmBlock(_) | Op::AdrBlock(_) | Op::ElmOne => {
-            K1Op::Other("blok (element, ELM, ADR)".into())
-        }
+        Op::Block0(id) => K1Op::Block0(*id),
+        Op::Elem { id, argc, .. } => K1Op::Elem {
+            id: *id,
+            argc: *argc,
+        },
+        Op::ElmBlock(id) => K1Op::Elm(*id),
+        Op::AdrBlock(id) => K1Op::Adr(*id),
+        Op::ElmOne => K1Op::ElmOne,
         Op::Sum(s) => K1Op::Other(if s.product { "ILN" } else { "SUM" }.into()),
         Op::Call(c) => K1Op::Other(format!("wywołanie funkcji definiowanej {}", c.name)),
     }
@@ -125,10 +181,39 @@ impl Interp<'_> {
                 slot: *slot,
                 int: *int,
             },
-            Tgt::Block { .. } | Tgt::Elem { .. } => K1Tgt::Other("blok (element)".into()),
+            Tgt::Block { id, .. } => K1Tgt::Block { id: *id },
+            Tgt::Elem { id, .. } => K1Tgt::Elem { id: *id },
             Tgt::None => K1Tgt::Other("nieznany cel".into()),
         };
+        let shift = self.pool_shift;
+        let blocks: Vec<K1Block> = (0..unit.proto.blocks.len() as u32)
+            .map(|b| {
+                let d = &unit.proto.blocks[b as usize];
+                K1Block {
+                    name: syms.block_key(b).text(),
+                    int: d.int,
+                    dims: d.dims.clone(),
+                    rel: d.base.wrapping_sub(shift),
+                    has_struct: !unit.proto.struct_stmts[b as usize].is_empty(),
+                }
+            })
+            .collect();
         K1View {
+            blocks,
+            pool_len: self.mem.len() - shift,
+            pool_top: self.pool_top - shift,
+            tables: ch
+                .tables
+                .iter()
+                .filter(|(a, _)| *a >= shift)
+                .map(|(a, w)| (a - shift, w.clone()))
+                .collect(),
+            zero_flt: ch
+                .zero_flt
+                .iter()
+                .filter(|(a, _)| *a >= shift)
+                .map(|&(a, n)| (a - shift, n))
+                .collect(),
             chapters: self.chapters.len(),
             units: ch.units.len(),
             chapter_number: ch.number,
@@ -159,6 +244,9 @@ impl Interp<'_> {
             block_names: (0..unit.proto.blocks.len() as u32)
                 .map(|b| syms.block_key(b))
                 .collect(),
+            block_ids: (0..unit.proto.blocks.len() as u32)
+                .map(|b| (syms.block_key(b), b))
+                .collect(),
             labels: unit.proto.labels.clone(),
         }
     }
@@ -170,6 +258,11 @@ pub(crate) fn tekst_of(lines: &[RawLine]) -> String {
         .iter()
         .map(|l| io_stmts::trim_insignificant(&l.text))
         .collect()
+}
+
+/// Tekst zdania `TEKST WIERSZY`: wszystkie znaki, każdy wiersz kończy NL [G 125].
+pub(crate) fn tekst_wierszy_of(lines: &[RawLine]) -> String {
+    lines.iter().map(|l| format!("{}\n", l.text)).collect()
 }
 
 /// Nazwa rodzaju zdania do komunikatów (nazwa wariantu AST wielkimi literami, np. `POWTORZ`).

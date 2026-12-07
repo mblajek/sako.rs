@@ -1,4 +1,4 @@
-//! Kompilator SAKO → kod maszynowy ZAM-41, etap K1 (docs/kompilator.md).
+//! Kompilator SAKO → kod maszynowy ZAM-41, etap K3 (docs/kompilator.md).
 //!
 //! Program przechodzi tę samą analizę co w interpreterze ([`Interp::new`]: te same błędy
 //! translacji), a generator ([`gen`]) tłumaczy zdania z postaci pośredniej na symboliczne
