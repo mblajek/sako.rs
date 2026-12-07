@@ -52,7 +52,7 @@ Program `sako` jest w kontenerze na `PATH` (`docker compose exec sako sako [opcj
 Jak pisać programy w SAKO: [docs/sako/00-przewodnik.md](docs/sako/00-przewodnik.md), gotowe przykłady w [examples/](examples/README.md).
 
 ```
-sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--limit S:N|K:N] [--postmortem] kod.sako
+sako [--interpretuj] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--limit S:N|K:N] [--postmortem] kod.sako
 ```
 
 | Opcja | Znaczenie |
@@ -65,9 +65,14 @@ sako [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S]
 | `--limit S:N`, `--limit K:N` | Limit czasu (`S:2` = 2 s, ułamki dozwolone, `S:0.5`) albo kroków (`K:20k` = 20 000; przyrostki `k` = ×1000, `M` = ×1 000 000). Opcję można podać dwa razy (czas i kroki naraz), każdy rodzaj najwyżej raz; kończy ten limit, który padnie pierwszy. `0` = bez tego limitu; goła liczba (`--limit 5`) jest błędem. Czas pracy programu nie obejmuje oczekiwania na wejście ani na blokady plików (`--czekaj`). Domyślnie `S:60`, bez limitu kroków. Po przekroczeniu błąd wykonania (kod 1; w POST MORTEM przyczyna 513). Także `limit=` w `sako.ini`; wbudowywane w plik `-z`. |
 | `--postmortem` | Po zakończeniu wypisuje wartości zmiennych programu głównego (bloki do 15 elementów). |
 | `-m`, `--maszyna PLIK` | Plik konfiguracji maszyny. Bez tej opcji używany jest `sako.ini` z bieżącego katalogu, jeśli istnieje. |
-| `-k`, `--kompiluj` | Wykonuje program przez kompilator: kod maszynowy ZAM-41 na emulatorze zamiast interpretera. Obsługuje cały język interpretera (rozdziały, podprogramy, bęben, taśmy, `CZYTAJ`, zdania logiczne jako rozkazy, POST MORTEM, wielokrotne `PROGRAM`); obraz musi się zmieścić w pamięci adresowalnej 32768 słów, inaczej błąd „nieobsługiwane przez kompilator (K5)” i kod 3 ([docs/kompilator.md](docs/kompilator.md) §12). Limit kroków (`--limit K:N`) liczy rozkazy emulatora. Wydruk jest taki sam jak z interpretera, z wyjątkami z kompilator.md §12. |
-| `--sas PLIK` | Zapisuje listing SAS skompilowanego programu (włącza `-k`). |
-| `-z`, `--zbuduj PLIK` | Zamiast uruchomić program, buduje samodzielny plik wykonywalny (niżej). `-z` z `-k` buduje plik wykonywalny z gotowym kodem maszynowym ZAM-41 (ładunek `SAKOEXE2`): program jest tłumaczony przy budowie, a plik uruchamia obraz na emulatorze bez parsowania i analizy; bęben, taśmy, klucze, limit i dane jak przy `-z` bez `-k`. |
+| *(domyślnie)* | **Kompilacja**: program jest tłumaczony na kod maszynowy ZAM-41 i wykonywany na emulatorze procesora. Obsługuje cały język (rozdziały, podprogramy, bęben, taśmy, `CZYTAJ`, zdania logiczne jako rozkazy, POST MORTEM, wielokrotne `PROGRAM`); obraz musi się zmieścić w pamięci adresowalnej 32768 słów, inaczej kompilator odmawia (błąd translacji 99 albo „nieobsługiwane przez kompilator (K5)”), a komunikat kończy się podpowiedzią o `--interpretuj` ([docs/kompilator.md](docs/kompilator.md) §12). Limit kroków (`--limit K:N`) liczy rozkazy emulatora. |
+| `--interpretuj` | Eksperymentalne: wykonanie interpreterem zamiast kompilatora (bez limitu rozmiaru programu). Z `-z` buduje plik z tekstem programu (`SAKOEXE1`). |
+| `-k`, `--kompiluj` | Przestarzałe, eksperymentalne: przyjmowane bez skutku (kompilacja jest domyślna); z `--interpretuj` to błąd wywołania. |
+| `--sas PLIK` | Zapisuje listing SAS skompilowanego programu (wymusza kompilację; z `--interpretuj` błąd wywołania). |
+| `-z`, `--zbuduj PLIK` | Zamiast uruchomić program, buduje samodzielny plik wykonywalny (niżej). Domyślnie program jest tłumaczony przy budowie i plik uruchamia obraz kodu ZAM-41 bez parsowania (`SAKOEXE2`); z `--interpretuj` plik niesie tekst programu (`SAKOEXE1`). Bęben, taśmy, klucze, limit i dane w obu wariantach jak niżej. |
+| `--pomoc [TEMAT]` | Pomoc po polsku, w sekcjach (Uruchamianie, Dane i wydruk, Bęben, Taśmy, Limity, Plik wykonywalny, Tryby, `sako.ini`). `TEMAT` to nazwa sekcji albo opcja (`--pomoc -t`, `--pomoc tasmy`, `--pomoc ini`) i wypisuje tylko tę sekcję; nieznany temat wypisuje listę tematów (kod 2). Bez argumentów `sako` wypisuje krótkie użycie ze wskazówką o `--pomoc`. |
+| `--help` | Ta sama pomoc po angielsku. Opcji `-h` nie ma. |
+| `--wersja` | Wypisuje numer wersji (jeden wiersz, sama liczba). |
 
 Wynik programu idzie na standardowe wyjście, komunikaty o błędach na standardowe wyjście błędów.
 

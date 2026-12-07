@@ -329,7 +329,7 @@ fn limit_syntax_in_ini_is_strict() {
     }
 }
 
-/// `-k` wykonuje program przez kompilator (kod ZAM-41), `--sas` zapisuje listing i włącza `-k`;
+/// Tryb domyślny (kompilator, kod ZAM-41; `-k` bez skutku), `--sas` zapisuje listing;
 /// zdanie spoza K3 daje kod wyjścia 3 (docs/kompilator.md, etap K3).
 #[test]
 fn compile_option_and_sas_listing() {
@@ -350,4 +350,140 @@ fn compile_option_and_sas_listing() {
     assert_eq!((code, &out), (0, &plain), "{err}");
     let l = std::fs::read_to_string(&sas).unwrap();
     assert!(l.contains("MNM") && l.contains("SSL"), "{l}");
+}
+
+/// Program za duży dla pamięci ZAM-41 (blok 40000 słów): kompilator odmawia, interpreter nie.
+const TOO_BIG: &str =
+    "CALKOWITE : I\nBLOK (40000) : T\nT(5) = 7\nI = T(5)\nDRUKUJ (3) : I\nLINIA\nKONIEC\n";
+
+/// Tryb domyślny to kompilacja (odmowa kompilatora z podpowiedzią), `--interpretuj` wykonuje
+/// interpreterem, `-k` jest przyjmowane bez skutku, `--sas` z `--interpretuj` to błąd wywołania.
+#[test]
+fn default_mode_compiles_and_interpretuj_interprets() {
+    let d = dir("tryby");
+    let p = d.join("duzy.sako");
+    std::fs::write(&p, TOO_BIG).unwrap();
+    let (_, err, code) = run(Command::new(SAKO).arg(&p), b"");
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("nie mieści się"), "{err}");
+    assert!(err.trim_end().ends_with("--interpretuj."), "{err}");
+    // `-k` bez skutku: ta sama odmowa
+    let (_, err_k, code) = run(Command::new(SAKO).arg("-k").arg(&p), b"");
+    assert_eq!((code, &err_k), (1, &err));
+    let (out, err, code) = run(Command::new(SAKO).arg("--interpretuj").arg(&p), b"");
+    assert_eq!((code, out.trim()), (0, "7"), "{err}");
+    // `--sas` wymusza kompilację
+    let sas = d.join("x.sas");
+    let (_, err, code) = run(
+        Command::new(SAKO)
+            .arg("--interpretuj")
+            .arg("--sas")
+            .arg(&sas)
+            .arg(&p),
+        b"",
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(!sas.exists());
+    // `-z`: domyślnie `SAKOEXE2`, z `--interpretuj` `SAKOEXE1`
+    let q = d.join("q.sako");
+    std::fs::write(&q, "CALKOWITE : A\nA = 4\nDRUKUJ (3) : A\nLINIA\nKONIEC\n").unwrap();
+    for (flags, marker) in [(&[][..], "SAKOEXE2"), (&["--interpretuj"][..], "SAKOEXE1")] {
+        let exe = d.join("exe");
+        let (_, err, code) = run(
+            Command::new(SAKO).arg("-z").arg(&exe).args(flags).arg(&q),
+            b"",
+        );
+        assert_eq!(code, 0, "{err}");
+        let bytes = std::fs::read(&exe).unwrap();
+        assert_eq!(&bytes[bytes.len() - 8..], marker.as_bytes());
+        let (out, _, code) = run(&mut Command::new(&exe), b"");
+        assert_eq!((code, out.trim()), (0, "4"));
+    }
+    // `-z` z odmową kompilatora: błąd z podpowiedzią, brak pliku
+    let exe = d.join("duzy_exe");
+    let (_, err, code) = run(Command::new(SAKO).arg("-z").arg(&exe).arg(&p), b"");
+    assert_eq!(code, 2);
+    assert!(err.contains("--interpretuj"), "{err}");
+    assert!(!exe.exists());
+}
+
+#[test]
+fn help_version_and_unknown_options() {
+    let d = dir("pomoc");
+    let p = d.join("p.sako");
+    std::fs::write(&p, "KONIEC\n").unwrap();
+    let (out, _, code) = run(Command::new(SAKO).arg("--pomoc"), b"");
+    assert_eq!(code, 0);
+    for s in [
+        "Uruchamianie",
+        "Dane i wydruk",
+        "Bęben",
+        "Taśmy",
+        "Limity",
+        "Plik wykonywalny",
+        "Tryby",
+        "Plik sako.ini",
+        "tasma_h",
+        "klucze",
+    ] {
+        assert!(out.contains(s), "brak „{s}”");
+    }
+    // jedna sekcja: po opcji i po nazwie (też bez polskich znaków)
+    let (t_opt, _, code) = run(Command::new(SAKO).args(["--pomoc", "-t"]), b"");
+    assert_eq!(code, 0);
+    assert!(
+        t_opt.starts_with("Taśmy") && !t_opt.contains("Limity"),
+        "{t_opt}"
+    );
+    let (t_name, _, _) = run(Command::new(SAKO).args(["--pomoc", "tasmy"]), b"");
+    assert_eq!(t_name, t_opt);
+    let (ini, _, _) = run(Command::new(SAKO).args(["--pomoc", "ini"]), b"");
+    assert!(
+        ini.starts_with("Plik sako.ini") && ini.contains("postmortem"),
+        "{ini}"
+    );
+    // nieznany temat: lista tematów, kod 2
+    let (out, err, code) = run(Command::new(SAKO).args(["--pomoc", "nieznany"]), b"");
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(
+        err.contains("nieznany temat") && err.contains("tasmy"),
+        "{err}"
+    );
+    // --help: ta sama pomoc po angielsku
+    let (en, _, code) = run(Command::new(SAKO).arg("--help"), b"");
+    assert_eq!(code, 0);
+    assert!(en.contains("Running") && en.contains("Tapes") && en.contains("Executable file"));
+    assert!(!en.contains("Uruchamianie"));
+    // `-h` to nieznana opcja
+    let (_, err, code) = run(Command::new(SAKO).arg("-h").arg(&p), b"");
+    assert_eq!(code, 2);
+    assert!(err.contains("nieznana opcja -h"), "{err}");
+    // bez argumentów: krótka informacja ze wskazówką
+    let (out, err, code) = run(&mut Command::new(SAKO), b"");
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(
+        err.contains("sako --pomoc") && err.lines().count() <= 3,
+        "{err}"
+    );
+    // --wersja: w pierwszym wierszu sama liczba
+    let (out, _, code) = run(Command::new(SAKO).arg("--wersja"), b"");
+    assert_eq!(code, 0);
+    assert_eq!(out.lines().next().unwrap(), env!("CARGO_PKG_VERSION"));
+    assert_eq!(out.lines().count(), 1);
+}
+
+/// Zachowanie specyficzne dla interpretera (limit kroków liczy zdania), jawnie `--interpretuj`.
+#[test]
+fn interpreter_step_limit_counts_statements() {
+    let d = dir("interp_steps");
+    let p = d.join("loop.sako");
+    std::fs::write(&p, "1) SKOCZ DO 1\nKONIEC\n").unwrap();
+    let (_, err, code) = run(
+        Command::new(SAKO)
+            .args(["--interpretuj", "--limit", "K:1000"])
+            .arg(&p),
+        b"",
+    );
+    assert_eq!(code, 1);
+    assert!(err.contains("limit 1000 kroków"), "{err}");
 }

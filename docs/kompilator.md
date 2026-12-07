@@ -4,7 +4,7 @@ Stan: etapy K1 (§8), K2 (§9), K3 (§10), K4 (§11) i K5 (§12–15) zrobione; 
 
 ## 1. Cel
 
-`sako -k prog.sako` tłumaczy program SAKO na kod maszynowy ZAM-41 i wykonuje go na emulatorze procesora (`zam41/cpu.rs`). `--sas PLIK` zapisuje listing w języku SAS (do czytania i porównań). Później `-z` z `-k` zbuduje plik wykonywalny z emulatorem i obrazem pamięci (znacznik `SAKOEXE2`, §8.3 interpretera).
+`sako prog.sako` (kompilacja jest trybem domyślnym; `-k` jest przestarzałe i bez skutku, a `--interpretuj` wybiera interpreter) tłumaczy program SAKO na kod maszynowy ZAM-41 i wykonuje go na emulatorze procesora (`zam41/cpu.rs`). `--sas PLIK` zapisuje listing w języku SAS (do czytania i porównań). Później `-z` zbuduje plik wykonywalny z emulatorem i obrazem pamięci (znacznik `SAKOEXE2`, §8.3 interpretera).
 
 Interpreter zostaje **wzorcem**. Każdy program, który kompilator obsługuje, musi dać ten sam wydruk co interpreter. Różnica oznacza błąd kompilatora albo regułę, której interpreter nie modeluje jak maszyna. Ten drugi przypadek kończy się decyzją w PO i zmianą jednej ze stron.
 
@@ -90,7 +90,7 @@ Zmienne proste mają w skompilowanym programie stałe adresy, więc wstawki SAS 
 
 ## 8. Stan K1
 
-Kod: `crates/sako/src/compile/` (`mod.rs`, `asm.rs`, `gen.rs`, `rt.rs`), widok analizy interpretera `interp/k1.rs`. CLI: `sako -k prog.sako`, `sako --sas listing.sas prog.sako` (`--sas` włącza `-k`). Rdzeń: `compile::compile(&Program) -> Result<Image, RunError>`, `compile::run(&Image, input, out, &RunConfig) -> Result<Termination, RunError>`, `compile::run_machine` (zwraca też rejestry i pamięć do testów), `runner::run_program` z `RunSettings::compiled = true`, `runner::compile_source` (listing).
+Kod: `crates/sako/src/compile/` (`mod.rs`, `asm.rs`, `gen.rs`, `rt.rs`), widok analizy interpretera `interp/k1.rs`. CLI: `sako prog.sako`, `sako --sas listing.sas prog.sako` (`--sas` wymusza kompilację; z `--interpretuj` błąd wywołania). Przy odmowie kompilatora (błąd translacji 99, nieobsługiwane) komunikat kończy się podpowiedzią o `--interpretuj`. Rdzeń: `compile::compile(&Program) -> Result<Image, RunError>`, `compile::run(&Image, input, out, &RunConfig) -> Result<Termination, RunError>`, `compile::run_machine` (zwraca też rejestry i pamięć do testów), `runner::run_program` z `RunSettings::compiled = true`, `runner::compile_source` (listing).
 
 **Potok.** `compile` buduje `Interp::new(&program)`, więc błędy analizy statycznej (typy, etykiety, deklaracje) są te same co w interpreterze. Generator czyta z interpretera tylko przez `Interp::k1_view`: postać pośrednią wyrażeń (`Op` jako `K1Op`), sloty zmiennych, cele przypisań, etykiety i zakres programu głównego. Zdanie lub działanie spoza podzbioru to `ErrorKind::Unsupported` z tekstem „nieobsługiwane przez kompilator (K1): …”. Program z podprogramami, kilkoma rozdziałami, `PROBLEM` z wieloma wykonaniami albo `KONIEC : n` wskazującym inny rozdział też jest odrzucany.
 
@@ -286,7 +286,7 @@ Kod: `compile/gen/host.rs` (bęben, taśmy, `CHR`/`BTM`, `IDZ DO ROZDZIALU`), `g
 
 **Rozdziały.** Nakładają się w pamięci (§3): `Image::chapters` ma dla każdego obraz (`base`, `image`: kod, stałe, miejsca robocze, zmienne), tablicę wierszy i makra wstawek SAS oraz dane `TABLICA`/zero ułamkowe. Wejście (start, `IDZ DO ROZDZIALU`) kopiuje obraz pod `base` (regeneracja [G 215]), wpisuje tablice; bloki programu głównego zostają [G 216]. Brak rozdziału o danym numerze to błąd `RN` (także `KONIEC : n`). Zmienna ułamkowa bez wartości ma w obrazie zero kanoniczne (bęben i taśma dostają te same słowa co z interpretera).
 
-**`Host`** (`rt.rs`): bęben (`Vec<u32>`), `ReelSet` (taśmy i magazyn szpul), konsola, bieżący rozdział, kursor bębna. `run_host` wykonuje wszystkie wykonania `PROGRAM` (pamięć od nowa, bęben i taśmy zostają), rozdziały i POST MORTEM (`RunConfig::postmortem`; zmienna bez przypisania w programie głównym jest pomijana, przybliżenie statyczne). `runner::run_image` to wspólna ścieżka `-k` i `SAKOEXE2`: bęben w pliku z blokadą, taśmy i klucze ustawia CLI jak dla interpretera. Harness porównuje też końcowy bęben i kody błędów miękkich.
+**`Host`** (`rt.rs`): bęben (`Vec<u32>`), `ReelSet` (taśmy i magazyn szpul), konsola, bieżący rozdział, kursor bębna. `run_host` wykonuje wszystkie wykonania `PROGRAM` (pamięć od nowa, bęben i taśmy zostają), rozdziały i POST MORTEM (`RunConfig::postmortem`; zmienna bez przypisania w programie głównym jest pomijana, przybliżenie statyczne). `runner::run_image` to wspólna ścieżka trybu domyślnego i `SAKOEXE2`: bęben w pliku z blokadą, taśmy i klucze ustawia CLI jak dla interpretera. Harness porównuje też końcowy bęben i kody błędów miękkich.
 
 **Nowe usługi** (RT_COUNT = 23, adres 58 + 2n): 19 `Obrot` (zastąpiła `Logika`), 20 `Beben` (opis: operacja 0 ustaw kursor / 1 zapis / 2 odczyt, typ, blok, liczba parametrów), 21 `Tasma` (operacje `TAPE_*`: `OTWORZ`, `ZAPISZ` (numer bloku w A), `ZAMKNIJ`, `ZNAJDZ`, `POSUN`, `POBIERZ`, `ZMIEN`, `CHR`, `BTM` (wynik w A)), 22 `Rozdzial`. Elementy bloków z indeksem zmiennym idą przez miejsce robocze i B (jak `CZYTAJ`).
 
@@ -294,9 +294,9 @@ Kod: `compile/gen/host.rs` (bęben, taśmy, `CHR`/`BTM`, `IDZ DO ROZDZIALU`), `g
 
 **Wynik harnessu:** ZGODNE 190, RÓŻNE 1 (znane: `k4_sas_sin`; `bloki_ujemny_poza` zgadza się od nakładania rozdziałów), NIEOBSŁUGIWANE 0. Własne programy: `tests/compile/k5_*.sako`.
 
-## 13. Plik wykonywalny `-z -k` (`SAKOEXE2`)
+## 13. Plik wykonywalny `-z` (`SAKOEXE2`)
 
-`sako -z PLIK -k prog.sako` tłumaczy program przy budowie (błąd translacji = brak pliku) i dopisuje do binarki ładunek z obrazem (`Image::to_bytes`, format `SKIM` v1: pamięć po 3 bajty, teksty, błędy wykonania, opisy `STRUKTURA`, rozdziały, tablica wierszy, makra SAS, dane po `DANE`; bez listingu). Stopka: wersja 2, `SAKOEXE2`; flaga ładunku bit 4. Reszta ustawień (klucze, bęben, taśmy, czekanie, limit, POST MORTEM, `-d`) jak w `SAKOEXE1`. Uruchomienie nie parsuje ani nie analizuje programu; `Image::from_bytes` sprawdza zakresy. Testy: `sako-cli/tests/bundle.rs` (`compiled_bundle_*`), `bundle.rs` (znacznik ↔ rodzaj ładunku), `compile/tests.rs::image_bytes_roundtrip`.
+`sako -z PLIK prog.sako` (tryb domyślny; z `--interpretuj` powstaje `SAKOEXE1`) tłumaczy program przy budowie (błąd translacji = brak pliku) i dopisuje do binarki ładunek z obrazem (`Image::to_bytes`, format `SKIM` v1: pamięć po 3 bajty, teksty, błędy wykonania, opisy `STRUKTURA`, rozdziały, tablica wierszy, makra SAS, dane po `DANE`; bez listingu). Stopka: wersja 2, `SAKOEXE2`; flaga ładunku bit 4. Reszta ustawień (klucze, bęben, taśmy, czekanie, limit, POST MORTEM, `-d`) jak w `SAKOEXE1`. Uruchomienie nie parsuje ani nie analizuje programu; `Image::from_bytes` sprawdza zakresy. Testy: `sako-cli/tests/bundle.rs` (`compiled_bundle_*`), `bundle.rs` (znacznik ↔ rodzaj ładunku), `compile/tests.rs::image_bytes_roundtrip`.
 
 ## 14. Zdania logiczne jako rozkazy
 
@@ -311,7 +311,7 @@ Kod: `compile/gen/host.rs` (bęben, taśmy, `CHR`/`BTM`, `IDZ DO ROZDZIALU`), `g
 Czego brakuje (lista):
 1. Pole bloków (72–90 tys. słów statycznych bloków podprogramów) przekracza pamięć samo, bez kodu. Rozdziały się nakładają, więc podział programu na rozdziały (każdy z własnym kodem i blokami) to właściwy sposób; w jednym rozdziale limit zostaje.
 2. Kod: ok. 10,7 tys. gałęzi rozdzielacza funkcji formalnych (`FN…`, każde wywołanie przez funkcję formalną powtarza podstawienie argumentów dla każdego kandydata, ~200 tys. słów) oraz ok. 20,7 tys. wywołań błędów `SSL RT7` (2 słowa każde, w tym nieosiągalne niezgodności rodzajów). Zmniejszenie wymaga wspólnego podstawienia przez B (`PZA 2+2k +` względem `E'`) z kontrolą rodzaju w czasie wykonania i współdzielenia stubów błędów; nawet wtedy 1. blokuje.
-3. Diagnostyka: `sako -k --sas plik.sas` zapisuje listing także dla zbyt dużego obrazu, a komunikat odmowy podaje podział dla każdego rozdziału (kod/stałe/miejsca robocze/zmienne/bloki).
+3. Diagnostyka: `sako --sas plik.sas` zapisuje listing także dla zbyt dużego obrazu, a komunikat odmowy podaje podział dla każdego rozdziału (kod/stałe/miejsca robocze/zmienne/bloki).
 
 ## 16. Zmniejszanie kodu
 

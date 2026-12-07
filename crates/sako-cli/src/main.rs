@@ -1,9 +1,9 @@
-//! Wiersz poleceń interpretera SAKO (docs/interpreter.md §4.5):
-//! `sako [-k] [--sas PLIK] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--limit S:N|K:N] [--postmortem] kod.sako`.
+//! Wiersz poleceń programu SAKO (docs/interpreter.md §4.5):
+//! `sako [--interpretuj] [--sas PLIK] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--limit S:N|K:N] [--postmortem] kod.sako`.
+//! Domyślnie program jest kompilowany do kodu ZAM-41 i wykonywany na emulatorze;
+//! `--interpretuj` (eksperymentalne) wykonuje go interpreterem, `-k` jest przestarzałe i bez skutku,
+//! `--sas PLIK` zapisuje listing SAS (wymusza kompilację). `--pomoc [TEMAT]`, `--help`, `--wersja`: moduł `help`.
 //! Z `-z PLIK` zamiast uruchomić program buduje samodzielny plik wykonywalny (§8.3).
-//! `-k`/`--kompiluj` uruchamia program przez kompilator (kod maszynowy ZAM-41 na emulatorze
-//! zamiast interpretera; docs/kompilator.md, etap K3: podzbiór języka), `--sas PLIK` zapisuje
-//! listing SAS skompilowanego programu (i włącza `-k`).
 //!
 //! Wynik programu idzie na stdout, błędy na stderr. Kod wyjścia: 0 = program zakończony,
 //! 1 = błąd programu (składnia, typ, błąd wykonania), 2 = błąd wywołania lub pliku,
@@ -13,6 +13,7 @@
 
 mod bundle;
 mod files;
+mod help;
 mod ini;
 
 use files::{parse_wait, wait_text, Wait};
@@ -103,17 +104,6 @@ impl Output for StdoutOutput {
     }
 }
 
-const USAGE: &str =
-    "użycie: sako [-k] [--sas PLIK] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--limit S:N|K:N] [--postmortem] kod.sako
-  -k, --kompiluj      wykonaj kod maszynowy ZAM-41 z kompilatora zamiast interpretera
-                      (z -z: plik wykonywalny z gotowym kodem maszynowym, bez parsowania)
-      --sas PLIK      zapisz listing SAS skompilowanego programu (włącza -k)
-  -z, --zbuduj PLIK   zamiast uruchamiać, zbuduj samodzielny plik wykonywalny
-      --limit S:N     limit czasu w sekundach, także ułamek (domyślnie S:60, S:0 = bez limitu)
-      --limit K:N     limit kroków, przyrostki k, M (np. K:20k; domyślnie bez limitu)
-                      opcję można podać dwa razy (S:2 i K:20k); kończy ten limit, który padnie pierwszy
-      --czekaj S      czekaj najwyżej S s na plik zajęty przez inny proces (0 = nie czekaj)";
-
 struct Args {
     data: Option<String>,
     machine: Option<String>,
@@ -123,7 +113,7 @@ struct Args {
     wait: Option<Wait>,
     limit: Limits,
     build: Option<String>,
-    /// `-k`: kompilator zamiast interpretera.
+    /// Kompilator (domyślnie) zamiast interpretera (`--interpretuj`).
     compile: bool,
     /// `--sas PLIK`: listing SAS.
     sas: Option<String>,
@@ -360,7 +350,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let (mut data, mut machine, mut program) = (None, None, None);
     let (mut drum, mut postmortem, mut tapes) = (None, false, Vec::new());
     let (mut build, mut wait, mut limit) = (None, None, Limits::default());
-    let (mut compile, mut sas) = (false, None);
+    let (mut interpret, mut k_seen, mut sas) = (false, false, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -373,11 +363,10 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 tapes.push(t);
             }
             "-z" | "--zbuduj" => build = Some(it.next().ok_or("brak PLIKU po -z")?.clone()),
-            "-k" | "--kompiluj" => compile = true,
-            "--sas" => {
-                sas = Some(it.next().ok_or("brak PLIKU po --sas")?.clone());
-                compile = true;
-            }
+            // `-k` jest przestarzałe: kompilacja jest domyślna.
+            "-k" | "--kompiluj" => k_seen = true,
+            "--interpretuj" => interpret = true,
+            "--sas" => sas = Some(it.next().ok_or("brak PLIKU po --sas")?.clone()),
             "--czekaj" => wait = Some(parse_wait(it.next().ok_or("brak S po --czekaj")?)?),
             "--limit" => {
                 limit = limit.or(parse_limit(
@@ -385,14 +374,19 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 )?)
             }
             "--postmortem" => postmortem = true,
-            "-h" | "--help" => return Err(String::new()),
             s if s.starts_with('-') && s.len() > 1 => return Err(format!("nieznana opcja {s}")),
             _ if program.is_none() => program = Some(a.clone()),
             _ => return Err("podano więcej niż jeden plik programu".into()),
         }
     }
+    if interpret && sas.is_some() {
+        return Err("--sas wymaga kompilacji i nie łączy się z --interpretuj".into());
+    }
+    if interpret && k_seen {
+        return Err("-k (kompilacja) i --interpretuj wykluczają się".into());
+    }
     Ok(Args {
-        compile,
+        compile: !interpret,
         sas,
         build,
         data,
@@ -418,7 +412,7 @@ struct Settings {
     wait: Option<Wait>,
     /// Limity (`limit=`, `--limit`); niepodane = domyślne, `0` = bez limitu.
     limit: Limits,
-    /// `-k`: wykonanie przez kompilator i emulator ZAM-41.
+    /// Wykonanie przez kompilator i emulator ZAM-41 (domyślne; `--interpretuj` wyłącza).
     compile: bool,
     /// `--sas`: plik listingu SAS.
     sas: Option<String>,
@@ -501,13 +495,17 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
+    if argv.is_empty() {
+        eprintln!("{}", help::SHORT);
+        return ExitCode::from(2);
+    }
+    if let Some(code) = meta_option(&argv) {
+        return code;
+    }
     let args = match parse_args(&argv) {
         Ok(a) => a,
         Err(m) => {
-            if !m.is_empty() {
-                eprintln!("sako: {m}");
-            }
-            eprintln!("{USAGE}");
+            eprintln!("sako: {m}\n{}", help::SHORT);
             return ExitCode::from(2);
         }
     };
@@ -556,6 +554,39 @@ fn main() -> ExitCode {
     )
 }
 
+/// `--pomoc [TEMAT]`, `--help`, `--wersja`: wypisuje i kończy (`Some(kod)`), gdy któraś z nich
+/// występuje jako opcja (nie jako wartość innej opcji, np. nazwa pliku po `-d`).
+fn meta_option(argv: &[String]) -> Option<ExitCode> {
+    let mut it = argv.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-d" | "--dane" | "-m" | "--maszyna" | "-b" | "--beben" | "-t" | "--tasma" | "-z"
+            | "--zbuduj" | "--sas" | "--czekaj" | "--limit" => {
+                it.next();
+            }
+            "--pomoc" => {
+                let (text, known) = help::polish(it.next().map(String::as_str));
+                if known {
+                    print!("{text}");
+                    return Some(ExitCode::SUCCESS);
+                }
+                eprint!("{text}");
+                return Some(ExitCode::from(2));
+            }
+            "--help" => {
+                print!("{}", help::full(true));
+                return Some(ExitCode::SUCCESS);
+            }
+            "--wersja" => {
+                print!("{}", help::version());
+                return Some(ExitCode::SUCCESS);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Dodaje taśmy z opcji `-t`; opcja zastępuje wpis `tasma_x=` tej samej stacji.
 fn add_tapes(settings: &mut Settings, specs: &[String]) -> Result<(), String> {
     for t in specs {
@@ -592,7 +623,7 @@ fn make_bundle(args: &Args) -> Result<(), String> {
     // `-z -k`: ładunek niesie kod maszynowy ZAM-41 (`SAKOEXE2`), program jest tłumaczony teraz.
     let image = if args.compile {
         let img = sako::runner::compile_source(&source)
-            .map_err(|f| format!("{}: {}", args.program, f.error))?;
+            .map_err(|f| format!("{}: {}{}", args.program, f.error, hint(&f.error, true)))?;
         Some(img.to_bytes())
     } else {
         sako::parser::parse_program(&source).map_err(|e| format!("{}: {e}", args.program))?;
@@ -810,7 +841,7 @@ fn execute(
                 eprintln!("sako: {name}: {}", f.error.message);
                 return ExitCode::from(1);
             }
-            Err(f) => return report(name, &f.error),
+            Err(f) => return report(name, &f.error, settings.compile),
         }
     }
     let drum_spec = match settings.drum.as_deref().map(parse_drum) {
@@ -908,7 +939,7 @@ fn execute(
                 eprintln!("sako: {name}: {}", f.error.message);
                 return ExitCode::from(1);
             }
-            Phase::Translation => return report(name, &f.error),
+            Phase::Translation => return report(name, &f.error, settings.compile),
             Phase::Execution => {}
         }
     }
@@ -950,12 +981,22 @@ fn execute(
     }
     match outcome.result {
         Ok(_) => ExitCode::SUCCESS,
-        Err(f) => report(name, &f.error),
+        Err(f) => report(name, &f.error, settings.compile),
     }
 }
 
-fn report(file: &str, e: &sako::interp::RunError) -> ExitCode {
-    eprintln!("sako: {file}: {e}");
+/// Podpowiedź po odmowie kompilatora: program za duży dla pamięci ZAM-41 (błąd translacji 99)
+/// albo nieobsługiwane (docs/kompilator.md §12).
+fn hint(e: &sako::interp::RunError, compiled: bool) -> &'static str {
+    if compiled && (e.kind == ErrorKind::Unsupported || e.translator_code == Some(99)) {
+        "\nEksperymentalnie można spróbować wykonać program interpreterem: --interpretuj."
+    } else {
+        ""
+    }
+}
+
+fn report(file: &str, e: &sako::interp::RunError, compiled: bool) -> ExitCode {
+    eprintln!("sako: {file}: {e}{}", hint(e, compiled));
     ExitCode::from(match e.kind {
         ErrorKind::Unsupported => 3,
         ErrorKind::Program | ErrorKind::StepLimit => 1,
@@ -987,8 +1028,15 @@ mod tests {
         let r = parse_args(&a(&["-z", "prog", "p.sako"])).unwrap();
         assert_eq!(r.build.as_deref(), Some("prog"));
         assert!(parse_args(&a(&["-z"])).is_err());
+        let d = parse_args(&a(&["p.sako"])).unwrap();
+        assert!(d.compile && d.sas.is_none());
         let k = parse_args(&a(&["-k", "p.sako"])).unwrap();
         assert!(k.compile && k.sas.is_none());
+        let i = parse_args(&a(&["--interpretuj", "p.sako"])).unwrap();
+        assert!(!i.compile);
+        assert!(parse_args(&a(&["--interpretuj", "--sas", "l.sas", "p.sako"])).is_err());
+        assert!(parse_args(&a(&["--interpretuj", "-k", "p.sako"])).is_err());
+        assert!(parse_args(&a(&["-h", "p.sako"])).is_err());
         let s = parse_args(&a(&["--sas", "l.sas", "p.sako"])).unwrap();
         assert!(s.compile && s.sas.as_deref() == Some("l.sas"));
         assert!(parse_args(&a(&["--sas"])).is_err());

@@ -292,6 +292,7 @@ WASM: `wasm-bindgen`, API `new Interp(source, opts)`, `step(n)`, `take_output()`
 
 ```
 sako [opcje] kod.sako
+sako --pomoc [TEMAT]
 sako -b 2k:beben.bin -d arkusz.txt kod.sako
 sako -m zam.ini kod.sako
 ```
@@ -306,9 +307,14 @@ sako -m zam.ini kod.sako
 | `--postmortem` | Włącza POST MORTEM po zakończeniu programu (§5.2). |
 | `-t`, `--tasma S[:N]:PLIK` | Stacja taśmowa S (`A`–`H` = stacje 0–7 albo cyfra 0–7) z kompletem szpul w plikach (§3.6); opcję można powtarzać. `N` (0–99) jest największym numerem szpuli, w analogii do `BLOK(N)` (elementy 0…N): szpule 0…N, czyli N+1 plików. Nazwa pliku szpuli `i` = `PLIK` z `i` przed ostatnim rozszerzeniem (`plik_a.xxx` → `plik_a.2.xxx`; bez rozszerzenia `plik.2`; kropka w katalogu ani początkowa kropka nazwy nie jest rozszerzeniem). `-t A:0:PLIK` = jedna szpula w `PLIK.0`. Na starcie wczytuje istniejące pliki (brak lub pusty plik = pusta szpula) i zakłada szpulę 0; zakłada szpulę 0 (blokady dynamiczne, niżej). `ZMIEN` przełącza cyklicznie 0 → 1 → … → N → 0 (dla jednej szpuli zakłada ją ponownie). `-t S:PLIK` bez liczby = jedna szpula w pliku `PLIK` bez numeru. Złe `N` (spoza 0–99, nie liczba) = błąd wywołania (kod 2). |
 | `-m`, `--maszyna PLIK` | Plik konfiguracji maszyny (INI). Domyślnie `sako.ini` w bieżącym katalogu, jeśli istnieje. |
-| `-k`, `--kompiluj` | Wykonanie przez kompilator SAKO→ZAM-41 ([kompilator.md](kompilator.md), etap K5): ten sam interfejs, ale w środku kod maszynowy na emulatorze procesora zamiast interpretera; bęben, taśmy, rozdziały, `CZYTAJ`, POST MORTEM i wielokrotne `PROGRAM` jak w interpreterze. Obraz większy niż pamięć adresowalna (32768 słów) daje błąd „nieobsługiwane przez kompilator (K5)” i kod wyjścia 3. `--limit K:N` liczy wtedy rozkazy emulatora. `RunSettings::compiled` w rdzeniu, `runner::run_image` dla gotowego obrazu. |
-| `--sas PLIK` | Zapisuje listing SAS skompilowanego programu (składnia `ope adres [+] [*]`, etykiety `X)`, numer wiersza źródła w `/* … */`); włącza `-k`. |
-| `-z`, `--zbuduj PLIK` | Zamiast uruchomić program, buduje samodzielny plik wykonywalny z wbudowanym programem i ustawieniami (§8.3). `-z` razem z `-k` buduje plik z kodem maszynowym (`SAKOEXE2`, §8.3). |
+| *(domyślnie)* | **Kompilacja** SAKO→ZAM-41 ([kompilator.md](kompilator.md), etap K5): kod maszynowy na emulatorze procesora; bęben, taśmy, rozdziały, `CZYTAJ`, POST MORTEM i wielokrotne `PROGRAM` jak w interpreterze. Obraz większy niż pamięć adresowalna (32768 słów) daje błąd translacji 99 (albo „nieobsługiwane przez kompilator (K5)”, kod 3); komunikat kończy się podpowiedzią, że eksperymentalnie można spróbować `--interpretuj`. `--limit K:N` liczy rozkazy emulatora. `RunSettings::compiled` w rdzeniu, `runner::run_image` dla gotowego obrazu. |
+| `--interpretuj` | Eksperymentalne: wykonanie interpreterem (jak przed M9). Z `-z` buduje `SAKOEXE1`; łączone z `--sas` albo `-k` to błąd wywołania. WASM i playground zostają przy interpreterze. |
+| `-k`, `--kompiluj` | Przestarzałe, eksperymentalne: przyjmowane bez skutku, bo kompilacja jest domyślna. |
+| `--sas PLIK` | Zapisuje listing SAS skompilowanego programu (składnia `ope adres [+] [*]`, etykiety `X)`, numer wiersza źródła w `/* … */`); wymusza kompilację. |
+| `-z`, `--zbuduj PLIK` | Zamiast uruchomić program, buduje samodzielny plik wykonywalny z wbudowanym programem i ustawieniami (§8.3): domyślnie z kodem maszynowym (`SAKOEXE2`), z `--interpretuj` z tekstem programu (`SAKOEXE1`). |
+| `--pomoc [TEMAT]` | Pomoc po polsku w sekcjach (Uruchamianie, Dane i wydruk, Bęben, Taśmy, Limity, Plik wykonywalny, Tryby, `sako.ini`). `TEMAT` = nazwa sekcji albo opcja (`--pomoc -t`, `--pomoc tasmy`, `--pomoc ini`) wypisuje jedną sekcję; nieznany temat wypisuje listę tematów (kod 2). Bez argumentów: krótkie użycie i wskazówka o `--pomoc` (kod 2). Teksty: `crates/sako-cli/src/help.rs`. |
+| `--help` | Ta sama pomoc po angielsku (jedyny angielski tekst w CLI). Opcji `-h` nie ma (nieznana opcja, kod 2). |
+| `--wersja` | Pierwszy i jedyny wiersz: numer wersji (`sako::VERSION`). Plik zbudowany `-z` tej opcji ani `--pomoc` nie ma. |
 
 Plik konfiguracji opisuje „maszynę i pulpit operatora”, czyli to, co w oryginale ustawiał system albo operator:
 
@@ -586,10 +592,10 @@ Zależności w rdzeniu: `num` ← `lexer`/`parser` ← `interp`. Moduł `num` ni
 sako -z PLIK [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--limit S:N|K:N] [--postmortem] kod.sako
 ```
 
-Nazwa opcji opisuje wynik (plik wykonywalny), nie mechanizm. `-k`, `--kompiluj` (M9) uruchamia kod maszynowy ZAM-41 na emulatorze zamiast interpretera; połączenie `-z` z `-k` buduje plik z obrazem pamięci w ładunku (znacznik `SAKOEXE2`, niżej). Osobnego podpolecenia nie ma, więc program o nazwie `bundle` nie wymaga `./bundle`.
+Nazwa opcji opisuje wynik (plik wykonywalny), nie mechanizm. Domyślnie (kompilacja, M9) `-z` buduje plik z obrazem pamięci ZAM-41 w ładunku (znacznik `SAKOEXE2`, niżej); z `--interpretuj` buduje plik z tekstem programu (`SAKOEXE1`). Zbudowany plik zachowuje się jak `sako kod.sako` i nie ma `--wersja` ani `--pomoc`. Osobnego podpolecenia nie ma, więc program o nazwie `bundle` nie wymaga `./bundle`.
 
 - `-z PLIK` zamiast uruchamiać program buduje plik. Pozostałe opcje jak w §4.5; program jest sprawdzany parserem już przy tworzeniu. Plik wynikowy dostaje prawa 0755 na Uniksie.
-- **Wbudowane ustawienia domyślne** (po scaleniu `sako.ini`/`-m` z opcjami, opcje wygrywają): program (tekst); dane z `-d` (**zawartość** pliku); `klucze` (tekst); `postmortem`; `limit` (tekst w składni `--limit`, np. `S:2,K:20k`; uszkodzony tekst to błąd uruchomienia, kod 2); bęben (**tekst `N[:PLIK]`**, czyli rozmiar i ścieżka, nie zawartość pliku bębna); taśmy (**lista `S:N:PLIK` albo `S:PLIK`** z `-t` i `tasma_a`…`tasma_h`: ścieżki i liczba szpul kompletu, nie zawartość). Pliki bębna i taśm są czytane i zapisywane przy każdym uruchomieniu, jak w zwykłym `sako`, a ścieżki względne liczą się od bieżącego katalogu.
+- **Wbudowane ustawienia domyślne** (po scaleniu `sako.ini`/`-m` z opcjami, opcje wygrywają): program (tekst w `SAKOEXE1`, obraz w `SAKOEXE2`); dane z `-d` (**zawartość** pliku); `klucze` (tekst); `postmortem`; `limit` (tekst w składni `--limit`, np. `S:2,K:20k`; uszkodzony tekst to błąd uruchomienia, kod 2); bęben (**tekst `N[:PLIK]`**, czyli rozmiar i ścieżka, nie zawartość pliku bębna); taśmy (**lista `S:N:PLIK` albo `S:PLIK`** z `-t` i `tasma_a`…`tasma_h`: ścieżki i liczba szpul kompletu, nie zawartość). Pliki bębna i taśm są czytane i zapisywane przy każdym uruchomieniu, jak w zwykłym `sako`, a ścieżki względne liczą się od bieżącego katalogu.
 - Plik czyta przy starcie swoją stopkę (`current_exe`, odczyt z końca). Jeśli ma znacznik, wykonuje osadzony program; jeśli nie, działa jak zwykłe `sako`. Uszkodzony ładunek (zła suma, długość, wersja) kończy się błędem, kod wyjścia 2.
 - Ładunek jest doklejany do **czystej** binarki: gdy `-z` uruchomiono z pliku, który ma już ładunek, kopiowana jest tylko część przed nim, więc ładunki się nie dublują.
 - Argumenty pliku z ładunkiem nadpisują wbudowane wartości: `-d PLIK` (dane zamiast osadzonych), `-b N[:PLIK]` (bęben), `-t S[:N]:PLIK` (komplet tej stacji zastępuje wbudowany, inne zostają), `--limit S:N|K:N` , `--postmortem` (włącza); inne argumenty są błędem (w tym `-m`: konfiguracja jest wbudowana przy tworzeniu). Kolejność źródeł danych: `DANE` w programie, `-d`, dane osadzone, stdin.
@@ -598,7 +604,7 @@ Format (little-endian; kod w `crates/sako-cli/src/bundle.rs`): `[binarka][ładun
 Stopka: `długość ładunku u64 | CRC32 ładunku u32 | wersja u32 (=1) | "SAKOEXE1"`.
 Ładunek: `flagi u8` (bit 0 = są dane, bit 1 = POST MORTEM), potem pola `u32 długość + UTF-8`: program, dane (tylko przy bicie 0), klucze (jak `klucze=`), bęben (jak `-b`, pusty = brak), taśmy (wiersze `S:N:PLIK` albo `S:PLIK` jak `-t`, z liczbą szpul, pusty = brak). 
 
-**`SAKOEXE2`** (`sako -z PLIK -k`, [kompilator.md](kompilator.md) §13): stopka `… | wersja u32 (=2) | "SAKOEXE2"`; ładunek ma flagę bit 4 (obraz zamiast programu) i na pierwszym polu zamiast tekstu programu obraz pamięci ZAM-41 (`Image::to_bytes`: kod, stałe, tablice, wejścia usług, opisy rozdziałów; bez listingu). Dane po `DANE` w programie są w obrazie; reszta pól (dane z `-d`, klucze, bęben, taśmy, czekanie, limit, POST MORTEM) jak w `SAKOEXE1`. Plik uruchamia obraz bez parsowania i analizy; znacznik i rodzaj ładunku muszą się zgadzać, inaczej plik jest uszkodzony (kod 2).
+**`SAKOEXE2`** (`sako -z PLIK`, domyślnie; [kompilator.md](kompilator.md) §13): stopka `… | wersja u32 (=2) | "SAKOEXE2"`; ładunek ma flagę bit 4 (obraz zamiast programu) i na pierwszym polu zamiast tekstu programu obraz pamięci ZAM-41 (`Image::to_bytes`: kod, stałe, tablice, wejścia usług, opisy rozdziałów; bez listingu). Dane po `DANE` w programie są w obrazie; reszta pól (dane z `-d`, klucze, bęben, taśmy, czekanie, limit, POST MORTEM) jak w `SAKOEXE1`. Plik uruchamia obraz bez parsowania i analizy; znacznik i rodzaj ładunku muszą się zgadzać, inaczej plik jest uszkodzony (kod 2).
 
 Odrzucony wariant B (`include_str!`/`build.rs`, program wkompilowany przy budowie): wymaga Rusta przy każdym programie i nie działa z przeglądarki. Minus wybranego wariantu: zmiana pliku po podpisaniu kodu (macOS/Windows) łamie podpis, więc podpisywać trzeba po `-z`.
 
