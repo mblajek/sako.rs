@@ -250,8 +250,16 @@ impl<'p> Interp<'p> {
                     }
                 }
                 Stmt::LogicAssign { target, value } => {
-                    let w = self.eval_logic(value, line)?;
-                    self.assign_logic(target, w, line)?;
+                    let table = Rc::clone(&self.code);
+                    if let Some(lc) = &table.logic[pc] {
+                        let w = self.eval_logic_code(lc, &table, line)?;
+                        if let Some(t) = &lc.target {
+                            self.assign_logic_code(t, &table, w, line)?;
+                        }
+                    } else {
+                        let w = self.eval_logic(value, line)?;
+                        self.assign_logic(target, w, line)?;
+                    }
                 }
                 Stmt::Wroc => return Ok(Flow::Return),
                 Stmt::KoniecRozdzialu => {}
@@ -267,7 +275,14 @@ impl<'p> Interp<'p> {
                     self.ret = Some(v);
                 }
                 Stmt::FuncValueLogic { value, .. } => {
-                    let v = match self.eval_logic(value, line)? {
+                    let w = match &self.code.logic[pc] {
+                        Some(lc) => {
+                            let table = Rc::clone(&self.code);
+                            self.eval_logic_code(lc, &table, line)?
+                        }
+                        None => self.eval_logic(value, line)?,
+                    };
+                    let v = match w {
                         octal::OctWord::Short(a) => Value::Int(Int24::from_word(a)),
                         octal::OctWord::Long(a, b) => Value::Flt(Flt48::from_words(a, b)),
                     };

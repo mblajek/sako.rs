@@ -511,7 +511,7 @@ impl<'p> Interp<'p> {
         Ok(out)
     }
 
-    fn recursion_error(&self, u: usize, line: u32) -> RunError {
+    pub(super) fn recursion_error(&self, u: usize, line: u32) -> RunError {
         let n = self.chapters[self.cur_ch].units[u]
             .name_text()
             .unwrap_or_default();
@@ -611,7 +611,13 @@ impl<'p> Interp<'p> {
     }
 
     /// Zgodność typu wartości z typem parametru [G 181, 187; PO 6.2].
-    fn check_type(&self, v: Value, want_int: bool, who: &Name, line: u32) -> Result<(), RunError> {
+    pub(super) fn check_type(
+        &self,
+        v: Value,
+        want_int: bool,
+        who: &Name,
+        line: u32,
+    ) -> Result<(), RunError> {
         let is_int = matches!(v, Value::Int(_));
         if STRICT_TYPES && is_int != want_int {
             return Err(if want_int {
@@ -634,9 +640,10 @@ impl<'p> Interp<'p> {
     /// Przełącza aktywny kontekst na jednostkę `u` (`u` ≠ bieżąca).
     fn switch_to(&mut self, u: usize) {
         debug_assert_ne!(u, self.cur_unit);
-        let new = std::mem::take(&mut self.ctxs[u]);
-        let old = std::mem::replace(&mut self.ctx, new);
-        self.ctxs[self.cur_unit] = old;
+        // Dwie zamiany zamiast `mem::take` (który tworzył `Ctx::default()` z nowym `Rc<Syms>`):
+        // wpis aktywnej jednostki zostaje pustym znacznikiem, który leżał pod `cur_unit`.
+        std::mem::swap(&mut self.ctx, &mut self.ctxs[u]);
+        self.ctxs.swap(u, self.cur_unit);
         self.cur_unit = u;
     }
 
@@ -652,6 +659,15 @@ impl<'p> Interp<'p> {
         for f in results.iter().filter(|f| f.kind == FormalKind::Var) {
             self.ctxs[u].remove_var(key4(&f.name));
         }
+        self.run_unit(io, u)
+    }
+
+    /// Wykonanie ciała `u` po przygotowaniu wywołania (kontrola rekurencji i wyniki już załatwione).
+    pub(super) fn run_unit(
+        &mut self,
+        io: &mut Io<'_>,
+        u: usize,
+    ) -> Result<Option<Value>, RunError> {
         let start = self.chapters[self.cur_ch].units[u].start;
         let (saved_cur, saved_unit) = (self.cur, self.cur_unit);
         let prev_ret = self.ret.take();
@@ -669,6 +685,34 @@ impl<'p> Interp<'p> {
                 Err(halted())
             }
         }
+    }
+
+    /// Wartość funkcji po powrocie: brak `n ( ) = a` to błąd [G 207], typ sprawdzany [G 181].
+    pub(super) fn func_result(
+        &self,
+        v: Option<Value>,
+        int: bool,
+        name: &Name,
+        line: u32,
+    ) -> Result<Value, RunError> {
+        let Some(v) = v else {
+            if UNSET_VALUE_IS_ERROR {
+                return Err(program_error(
+                    line,
+                    None,
+                    format!(
+                        "funkcja {name} nie otrzymała wartości (brak n ( ) = a przed WROC, G 207)"
+                    ),
+                ));
+            }
+            return Ok(if int {
+                Value::Int(Int24::ZERO)
+            } else {
+                Value::Flt(Flt48::ZERO)
+            });
+        };
+        self.check_type(v, int, name, line)?;
+        Ok(v)
     }
 
     /// Wywołanie funkcji o rozstrzygniętym celu (kompilacja rozstrzyga cele statyczne raz).
@@ -702,24 +746,7 @@ impl<'p> Interp<'p> {
         let args = self.make_args(specs, vals, line)?;
         self.bind_all(u, args, line)?;
         let v = self.invoke(io, u, line)?;
-        let Some(v) = v else {
-            if UNSET_VALUE_IS_ERROR {
-                return Err(program_error(
-                    line,
-                    None,
-                    format!(
-                        "funkcja {name} nie otrzymała wartości (brak n ( ) = a przed WROC, G 207)"
-                    ),
-                ));
-            }
-            return Ok(if self.func_is_int(name) {
-                Value::Int(Int24::ZERO)
-            } else {
-                Value::Flt(Flt48::ZERO)
-            });
-        };
-        self.check_type(v, self.func_is_int(name), name, line)?;
-        Ok(v)
+        self.func_result(v, self.func_is_int(name), name, line)
     }
 
     /// Oblicza argumenty-wyrażenia wywołania zapisanego w RPN i zwraca nazwę, listę rodzajów
@@ -766,6 +793,12 @@ impl<'p> Interp<'p> {
         call: &Expr,
         line: u32,
     ) -> Result<(), RunError> {
+        let table = Rc::clone(&self.code);
+        let plan =
+            table.formulas[call.id as usize].get_or_init(|| self.formula_plan(results, call));
+        if let Some(plan) = plan {
+            return self.exec_formula_plan(io, plan, results, call, &table, line);
+        }
         let (name, specs, vals) = self.split_call(io, call, line)?;
         if let FuncRef::Std(k) = self.resolve_func(name, line)? {
             if dbl::is_dbl_function(&k) {
@@ -871,7 +904,7 @@ impl<'p> Interp<'p> {
     pub(super) fn enter_chapter(&mut self, ch: usize) {
         self.cur_ch = ch;
         let c = &self.chapters[ch];
-        self.ctxs = c.units.iter().map(|u| u.proto.clone()).collect();
+        self.ctxs = c.units.iter().map(|u| Box::new(u.proto.clone())).collect();
         for (base, data) in &c.tables {
             self.mem[*base..*base + data.len()].copy_from_slice(data);
         }

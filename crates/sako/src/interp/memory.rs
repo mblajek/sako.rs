@@ -597,7 +597,7 @@ impl Interp<'_> {
 
     /// Adres elementu z indeksów-wartości; ułamkowy indeks to błąd 30 (zabezpieczenie, analiza
     /// statyczna wykrywa go wcześniej).
-    fn addr_vals(
+    pub(super) fn addr_vals(
         &self,
         id: BlockId,
         vals: &[Value],
@@ -1115,7 +1115,6 @@ pub(crate) fn logic_eval(
     get: &dyn Fn(&Name, bool) -> Result<Value, RunError>,
     line: u32,
 ) -> Result<OctWord, RunError> {
-    use crate::num::octal::rotate;
     let mut st: Vec<OctWord> = Vec::with_capacity(8);
     let pop = |st: &mut Vec<OctWord>| st.pop().expect("RPN logiczne: brak operandu");
     for it in &e.items {
@@ -1146,37 +1145,47 @@ pub(crate) fn logic_eval(
                     }
                     _ => unreachable!(),
                 };
-                let r = match pop(&mut st) {
-                    OctWord::Short(w) => OctWord::Short(rotate(u64::from(w), n, 24) as u32),
-                    l => OctWord::from_long(rotate(l.to_long(), n, 48)),
-                };
+                let r = log_shift(pop(&mut st), n);
                 st.push(r);
             }
             LogItem::Not => {
-                let r = match pop(&mut st) {
-                    OctWord::Short(w) => OctWord::Short(!w & 0xFF_FFFF),
-                    l => OctWord::from_long(!l.to_long() & 0xFFFF_FFFF_FFFF),
-                };
+                let r = log_not(pop(&mut st));
                 st.push(r);
             }
             LogItem::And | LogItem::Or => {
                 let b = pop(&mut st);
                 let a = pop(&mut st);
-                let f = |x: u64, y: u64| {
-                    if matches!(it, LogItem::And) {
-                        x & y
-                    } else {
-                        x | y
-                    }
-                };
-                st.push(match (a, b) {
-                    (OctWord::Short(x), OctWord::Short(y)) => {
-                        OctWord::Short(f(u64::from(x), u64::from(y)) as u32)
-                    }
-                    (a, b) => OctWord::from_long(f(a.to_long(), b.to_long())),
-                });
+                st.push(log_and_or(matches!(it, LogItem::And), a, b));
             }
         }
     }
     Ok(st.pop().expect("RPN logiczne: puste wyrażenie"))
+}
+
+/// Przesunięcie cykliczne słowa o `n` bitów (dodatnie: w lewo) [G 148].
+pub(super) fn log_shift(w: OctWord, n: i64) -> OctWord {
+    use crate::num::octal::rotate;
+    match w {
+        OctWord::Short(w) => OctWord::Short(rotate(u64::from(w), n, 24) as u32),
+        l => OctWord::from_long(rotate(l.to_long(), n, 48)),
+    }
+}
+
+/// Negacja słowa logicznego [G 146].
+pub(super) fn log_not(w: OctWord) -> OctWord {
+    match w {
+        OctWord::Short(w) => OctWord::Short(!w & 0xFF_FFFF),
+        l => OctWord::from_long(!l.to_long() & 0xFFFF_FFFF_FFFF),
+    }
+}
+
+/// Iloczyn (`and`) albo suma logiczna dwóch słów; krótkie z długim daje długie [G 146].
+pub(super) fn log_and_or(and: bool, a: OctWord, b: OctWord) -> OctWord {
+    let f = |x: u64, y: u64| if and { x & y } else { x | y };
+    match (a, b) {
+        (OctWord::Short(x), OctWord::Short(y)) => {
+            OctWord::Short(f(u64::from(x), u64::from(y)) as u32)
+        }
+        (a, b) => OctWord::from_long(f(a.to_long(), b.to_long())),
+    }
 }

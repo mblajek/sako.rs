@@ -386,13 +386,13 @@ impl<'p> Interp<'p> {
             for u in 0..self.chapters[ch].units.len() {
                 let unit = &self.chapters[ch].units[u];
                 let (start, end) = (unit.start, unit.end);
-                self.ctx = unit.proto.clone();
+                *self.ctx = unit.proto.clone();
                 self.cur_ch = ch;
                 self.cur_unit = u;
                 self.check_range(start, end)?;
             }
         }
-        self.ctx = Ctx::default();
+        *self.ctx = Ctx::default();
         self.cur_ch = 0;
         self.cur_unit = 0;
         Ok(())

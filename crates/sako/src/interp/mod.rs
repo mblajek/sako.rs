@@ -15,6 +15,7 @@
 
 mod analysis;
 mod arith;
+mod callplan;
 mod code;
 mod error;
 mod eval;
@@ -211,9 +212,11 @@ fn key4(n: &Name) -> NameKey {
 pub struct Interp<'p> {
     prog: &'p Program,
     /// Aktywny kontekst: jednostka (program główny lub podprogram) właśnie wykonywana.
-    ctx: Ctx,
+    ctx: Box<Ctx>,
     /// Konteksty pozostałych jednostek bieżącego rozdziału (wpis aktywnej jest pusty).
-    ctxs: Vec<Ctx>,
+    // `Box`: przełączenie jednostki zamienia wskaźniki, nie kopiuje całego `Ctx` (wywołania).
+    #[allow(clippy::vec_box)]
+    ctxs: Vec<Box<Ctx>>,
     chapters: Vec<Chapter>,
     /// Indeks bieżącego rozdziału i jednostki w nim (0 = program główny).
     cur_ch: usize,
@@ -230,7 +233,7 @@ pub struct Interp<'p> {
     /// Wyrażenia skompilowane (`Expr::id` → operacje), zob. [`code`].
     code: Rc<CodeTable>,
     /// Bufor stosu wartości `eval` (zob. tamże).
-    eval_stack: Vec<Value>,
+    eval_stacks: Vec<Vec<Value>>,
     /// `NIWELUJ NADMIARY` z czołówki [03 §7.2, G 253]; brak zdania = `NIE`.
     mode: OverflowMode,
     overflow: OverflowFlag,
@@ -413,6 +416,8 @@ impl<'p> Interp<'p> {
         }
         table.exprs.resize_with(n_exprs, Vec::new);
         table.targets.resize(n_exprs, Tgt::None);
+        table.formulas.resize_with(n_exprs, Default::default);
+        table.logic.resize_with(prog.sentences.len(), || None);
         for (((ch, sts), mut lay), img) in spans.into_iter().zip(statics).zip(layouts).zip(images) {
             lay.tables.extend(img);
             mem_len = mem_len.max(lay.mem_len);
@@ -460,7 +465,7 @@ impl<'p> Interp<'p> {
                     syms: &mut syms,
                     names: &mut table.names,
                 };
-                for s in &prog.sentences[start..end] {
+                for (i, s) in prog.sentences[start..end].iter().enumerate() {
                     compile_stmt(
                         &mut cc,
                         &mut table.exprs,
@@ -468,6 +473,13 @@ impl<'p> Interp<'p> {
                         &s.node,
                         s.line,
                     )?;
+                    table.logic[start + i] = match &s.node {
+                        Stmt::LogicAssign { target, value } => {
+                            cc.compile_logic(value, Some(target))
+                        }
+                        Stmt::FuncValueLogic { value, .. } => cc.compile_logic(value, None),
+                        _ => None,
+                    };
                 }
                 units.push(Unit {
                     name: name.map(|n| n.text),
@@ -498,7 +510,7 @@ impl<'p> Interp<'p> {
         }
         let mut it = Interp {
             prog,
-            ctx: Ctx::default(),
+            ctx: Box::default(),
             ctxs: Vec::new(),
             chapters,
             cur_ch: 0,
@@ -509,7 +521,7 @@ impl<'p> Interp<'p> {
             start_number,
             steps: 0,
             code: Rc::new(table),
-            eval_stack: Vec::new(),
+            eval_stacks: Vec::new(),
             mode,
             overflow: OverflowFlag::new(),
             soft_errors: Vec::new(),

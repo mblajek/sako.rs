@@ -99,6 +99,9 @@ impl StdFn {
     }
 }
 
+/// Głębokość stosu wyrażenia logicznego liczonego bez alokacji.
+pub(super) const LOG_STACK: usize = 16;
+
 /// Zmienna kontrolująca `SUM`/`ILN`: slot zmiennej prostej albo blok (jego element zerowy).
 #[derive(Clone, Copy, Debug)]
 pub(super) enum VarRef {
@@ -131,6 +134,47 @@ pub(super) struct CallOp {
     pub name: Name,
     pub specs: Vec<ArgSpec>,
     pub target: CallTarget,
+    /// Plan szybkiego wywołania, budowany przy pierwszym wykonaniu ([`super::callplan`]);
+    /// `Some(None)` = to wywołanie idzie wolną ścieżką.
+    pub plan: std::cell::OnceCell<Option<super::callplan::CallPlan>>,
+}
+
+/// Operacja skompilowanego wyrażenia logicznego (RPN) [G 140–151].
+pub(super) enum LOp {
+    Const(octal::OctWord),
+    /// Zmienna prosta (bez wartości: 0 właściwego typu).
+    Var {
+        slot: u32,
+        int: bool,
+    },
+    /// Nazwa bloku: element zerowy; `name` to indeks w [`CodeTable::names`].
+    Block {
+        id: BlockId,
+        name: u32,
+    },
+    Not,
+    And,
+    Or,
+    ShiftConst(i64),
+    /// Przesunięcie o zmienną prostą (nazwa bloku też czyta zmienną prostą, jak `logic_eval`).
+    ShiftVar {
+        slot: u32,
+        int: bool,
+        neg: bool,
+    },
+}
+
+/// Cel zdania logicznego `a [ …` [G 150–151].
+pub(super) enum LTgt {
+    Slot { slot: u32, int: bool },
+    Block { id: BlockId, name: u32 },
+}
+
+/// Zdanie logiczne po kompilacji: operacje, cel (pusty dla `n ( ) = …`) i największa głębokość stosu.
+pub(super) struct LogCode {
+    pub ops: Vec<LOp>,
+    pub target: Option<LTgt>,
+    pub depth: usize,
 }
 
 /// Operacja skompilowanego wyrażenia (RPN).
@@ -188,6 +232,10 @@ pub(super) struct CodeTable {
     pub exprs: Vec<Vec<Op>>,
     pub names: Vec<Name>,
     pub targets: Vec<Tgt>,
+    /// Zdania logiczne po numerze zdania w programie (`None` = inne zdanie albo wolna ścieżka).
+    pub logic: Vec<Option<LogCode>>,
+    /// Plany szybkich formuł operacyjnych po numerze wyrażenia-wywołania.
+    pub formulas: Vec<std::cell::OnceCell<Option<super::callplan::CallPlan>>>,
 }
 
 /// Rozkład `SUM`/`ILN` w liście RPN: `N` w `[n, w)`, `W` w `[w, call)`, `call` = indeks wywołania.
@@ -287,6 +335,63 @@ impl Compiler<'_> {
         m
     }
 
+    /// Kompiluje wyrażenie logiczne zdania; `None`, gdy stos byłby głębszy niż [`LOG_STACK`].
+    pub(super) fn compile_logic(&mut self, e: &LogExpr, target: Option<&Name>) -> Option<LogCode> {
+        let mut ops = Vec::with_capacity(e.items.len());
+        let (mut d, mut depth) = (0usize, 0usize);
+        for it in &e.items {
+            match it {
+                LogItem::Const(w) => {
+                    ops.push(LOp::Const(*w));
+                    d += 1;
+                }
+                LogItem::Var(n) => {
+                    ops.push(match self.syms.block(key4(n)) {
+                        Some(id) => LOp::Block {
+                            id,
+                            name: self.name_ref(n),
+                        },
+                        None => LOp::Var {
+                            slot: self.syms.intern_var(key4(n)),
+                            int: self.declared.contains(&key4(n)),
+                        },
+                    });
+                    d += 1;
+                }
+                LogItem::ShiftConst(n) => ops.push(LOp::ShiftConst(*n)),
+                LogItem::ShiftVar { name, neg } => ops.push(LOp::ShiftVar {
+                    slot: self.syms.intern_var(key4(name)),
+                    int: self.declared.contains(&key4(name)),
+                    neg: *neg,
+                }),
+                LogItem::Not => ops.push(LOp::Not),
+                LogItem::And => {
+                    ops.push(LOp::And);
+                    d = d.saturating_sub(1);
+                }
+                LogItem::Or => {
+                    ops.push(LOp::Or);
+                    d = d.saturating_sub(1);
+                }
+            }
+            depth = depth.max(d);
+        }
+        if depth > LOG_STACK {
+            return None;
+        }
+        let target = target.map(|n| match self.syms.block(key4(n)) {
+            Some(id) => LTgt::Block {
+                id,
+                name: self.name_ref(n),
+            },
+            None => LTgt::Slot {
+                slot: self.syms.intern_var(key4(n)),
+                int: self.declared.contains(&key4(n)),
+            },
+        });
+        Some(LogCode { ops, target, depth })
+    }
+
     fn call_target(&self, name: &Name) -> CallTarget {
         let k3 = name.key3();
         if self.formal_funcs.contains(&k3) {
@@ -364,11 +469,13 @@ impl Compiler<'_> {
                     name: name.clone(),
                     specs: vec![ArgSpec::Expr; *argc],
                     target: self.call_target(name),
+                    plan: Default::default(),
                 }))),
                 Item::UserCall { name, args } => out.push(Op::Call(Box::new(CallOp {
                     name: name.clone(),
                     specs: args.clone(),
                     target: self.call_target(name),
+                    plan: Default::default(),
                 }))),
                 Item::Neg { .. } => out.push(Op::Neg),
                 Item::Pos { .. } => {}

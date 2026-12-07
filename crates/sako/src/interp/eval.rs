@@ -46,11 +46,10 @@ impl<'p> Interp<'p> {
         let table = Rc::clone(&self.code);
         // Stos wielokrotnego użytku: bez alokacji przy każdym wyrażeniu (zagnieżdżone wywołanie
         // zastaje pusty `Vec` i alokuje własny).
-        let mut st = std::mem::take(&mut self.eval_stack);
-        st.clear();
+        let mut st = self.take_stack();
         let r = self.run_ops(io, &table, &table.exprs[e.id as usize], &mut st, line);
         let v = st.pop();
-        self.eval_stack = st;
+        self.give_stack(st);
         r?;
         Ok(v.expect("RPN: puste wyrażenie"))
     }
@@ -132,6 +131,21 @@ impl<'p> Interp<'p> {
                     let v = self.binary(*op, a, b, line)?;
                     st.push(v);
                 }
+                // `MOD`/`DIV` na dwóch całkowitych: bez kontroli arności i `Env` [G 303].
+                Op::Std {
+                    f: f @ (StdFn::Mod | StdFn::Div),
+                    argc: 2,
+                } if matches!(st[st.len() - 2..], [Value::Int(_), Value::Int(_)]) => {
+                    let (Some(Value::Int(b)), Some(Value::Int(a))) = (st.pop(), st.pop()) else {
+                        unreachable!()
+                    };
+                    let r = if *f == StdFn::Div {
+                        a.div_int(b)
+                    } else {
+                        a.mod_int(b)
+                    };
+                    st.push(Value::Int(self.overflow.absorb(r)));
+                }
                 Op::Std { f, argc } => {
                     let at = st.len() - *argc as usize;
                     let v = self.eval_std(*f, &st[at..], line)?;
@@ -143,6 +157,15 @@ impl<'p> Interp<'p> {
                     st.push(v);
                 }
                 Op::Call(c) => {
+                    if let CallTarget::Fixed(units::FuncRef::Unit(_)) = c.target {
+                        let plan = c
+                            .plan
+                            .get_or_init(|| self.build_plan(&c.name, &c.specs, None));
+                        if let Some(plan) = plan {
+                            self.call_plan(io, plan, &c.name, st, line)?;
+                            continue;
+                        }
+                    }
                     let n = c
                         .specs
                         .iter()
@@ -276,16 +299,15 @@ impl<'p> Interp<'p> {
         match f {
             // Stan taśmy stacji `n` [G 159, 307].
             StdFn::Chr | StdFn::Btm => {
-                let key = f.name();
                 arith::std_check_args(f, args.len(), line)?;
                 let Value::Int(n) = args[0] else {
                     return Err(program_error(
                         line,
                         None,
-                        format!("funkcja {key} wymaga argumentu całkowitego"),
+                        format!("funkcja {} wymaga argumentu całkowitego", f.name()),
                     ));
                 };
-                self.tape_function(&key, n.to_i32(), line)
+                self.tape_function(&f.name(), n.to_i32(), line)
             }
             _ => {
                 let mut env = arith::Env {

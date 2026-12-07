@@ -146,7 +146,7 @@ impl Interp<'_> {
         self.init_so_area();
         self.cpu = Cpu::default();
         self.overflow = OverflowFlag::new();
-        self.ctx = Ctx::default();
+        *self.ctx = Ctx::default();
         self.ctxs.clear();
         self.active.clear();
         self.ret = None;

@@ -163,12 +163,11 @@ pub(crate) fn std_eval(
     line: u32,
 ) -> Result<Value, RunError> {
     use StdFn::*;
-    let key = f.name();
     std_check_args(f, args.len(), line)?;
     match f {
         Chr | Btm | Unsupported(_) => Err(unsupported(
             line,
-            format!("funkcja {key}: poza usługami gospodarza"),
+            format!("funkcja {}: poza usługami gospodarza", f.name()),
         )),
         // Funkcje elementarne: argument całkowity sprowadzany do ułamkowego [04 §4.2, G 298–302].
         Sin | Cos | Tg | Asn | Acs | Atg | Pwk | Pws | Ln | Exp => {
@@ -234,7 +233,7 @@ pub(crate) fn std_eval(
                 return Err(program_error(
                     line,
                     None,
-                    format!("funkcja {key} wymaga argumentów całkowitych"),
+                    format!("funkcja {} wymaga argumentów całkowitych", f.name()),
                 ));
             };
             // Dzielenie przez zero: nadmiar i wartość 0 [G 303].
