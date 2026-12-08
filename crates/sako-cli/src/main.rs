@@ -12,6 +12,7 @@
 //! a przy `ZMIEN` błąd wykonania (1).
 
 mod bundle;
+mod drum;
 mod files;
 mod help;
 mod ini;
@@ -118,40 +119,6 @@ struct Args {
     /// `--sas PLIK`: listing SAS.
     sas: Option<String>,
     program: String,
-}
-
-/// Bęben: pojemność w słowach (`40k` = 40·1024) i opcjonalny plik trwały [§4.5].
-#[derive(Debug, PartialEq, Eq)]
-struct DrumSpec {
-    words: usize,
-    file: Option<String>,
-}
-
-/// `N` albo `N:PLIK`; przyrostek `k` znaczy 1024 [docs/interpreter.md §4.5].
-fn parse_drum(spec: &str) -> Result<DrumSpec, String> {
-    let (n, file) = match spec.split_once(':') {
-        Some((n, f)) if !f.is_empty() => (n, Some(f.to_string())),
-        Some((n, _)) => (n, None),
-        None => (spec, None),
-    };
-    let n = n.trim().to_lowercase();
-    let (digits, mult) = match n.strip_suffix('k') {
-        Some(d) => (d, 1024),
-        None => (n.as_str(), 1),
-    };
-    let words = digits
-        .parse::<usize>()
-        .ok()
-        .and_then(|v| v.checked_mul(mult))
-        .filter(|&w| w > 0)
-        .ok_or_else(|| format!("zła pojemność bębna „{spec}” (oczekiwano N lub Nk)"))?;
-    if words > sako::interp::MAX_DRUM_WORDS {
-        return Err(format!(
-            "zła pojemność bębna „{spec}” (największa: {} słów)",
-            sako::interp::MAX_DRUM_WORDS
-        ));
-    }
-    Ok(DrumSpec { words, file })
 }
 
 /// Plik bębna: słowa 24-bitowe po 3 bajty, big-endian; słowo n zajmuje bajty 3n…3n+2.
@@ -637,7 +604,18 @@ fn make_bundle(args: &Args) -> Result<(), String> {
     settings.wait = args.wait.or(settings.wait);
     settings.limit = settings.limit.or(args.limit);
     if let Some(d) = &settings.drum {
-        parse_drum(d)?;
+        // `R:` wymaga programu, który się kompiluje; błąd (też bilansu) zgłaszamy już przy budowaniu.
+        let d = drum::parse(d)?;
+        if d.is_real() {
+            match &image {
+                Some(img) => {
+                    d.words(|| Ok(sako::compile::Image::from_bytes(img)?.drum_code_words()))?;
+                }
+                None => {
+                    d.words(|| real_code_words(&source))?;
+                }
+            }
+        }
     }
     let payload = bundle::Payload {
         program: if image.is_some() {
@@ -814,6 +792,21 @@ fn time_abort(secs: Option<f64>, pause: Pause) -> Option<sako::interp::AbortChec
     })))
 }
 
+/// Obraz programu do wyliczenia obszaru danych bębna `R:` (sama kompilacja, bez wykonania).
+fn real_image(source: &str) -> Result<sako::compile::Image, String> {
+    sako::runner::compile_source(source).map_err(|f| match f.phase {
+        Phase::Syntax => f.error.message,
+        _ => format!(
+            "bęben R: wymaga programu, który się kompiluje: {}",
+            f.error.message
+        ),
+    })
+}
+
+fn real_code_words(source: &str) -> Result<usize, String> {
+    real_image(source).map(|i| i.drum_code_words())
+}
+
 /// Co wykonać: tekst programu (interpreter albo kompilacja przy starcie) albo gotowy obraz ZAM-41.
 enum Code<'a> {
     Source(&'a str),
@@ -844,13 +837,43 @@ fn execute(
             Err(f) => return report(name, &f.error, settings.compile),
         }
     }
-    let drum_spec = match settings.drum.as_deref().map(parse_drum) {
+    let drum_spec = match settings.drum.as_deref().map(drum::parse) {
         Some(Ok(d)) => Some(d),
         Some(Err(m)) => {
             eprintln!("sako: {m}");
             return ExitCode::from(2);
         }
         None => None,
+    };
+    // `R:`: obszar danych = pojemność − system − program wynikowy; program liczy kompilator
+    // (bez wykonania). Skompilowany obraz służy potem do uruchomienia w trybie kompilacji.
+    let mut compiled_image = None;
+    let mut code_words = 0;
+    let mut drum_words = None;
+    if let Some(d) = &drum_spec {
+        let words = d.words(|| {
+            code_words = match &code {
+                Code::Image(i) => i.drum_code_words(),
+                Code::Source(src) => {
+                    let img = real_image(src)?;
+                    let n = img.drum_code_words();
+                    compiled_image = Some(img);
+                    n
+                }
+            };
+            Ok(code_words)
+        });
+        match words {
+            Ok(w) => drum_words = Some(w),
+            Err(m) => {
+                eprintln!("sako: {m}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let code = match (&compiled_image, code) {
+        (Some(img), Code::Source(_)) if settings.compile => Code::Image(img),
+        (_, code) => code,
     };
     let wait = settings.wait.unwrap_or(Wait::Forever);
     let pause = Pause::default();
@@ -871,13 +894,22 @@ fn execute(
     };
     let mut drum_file = None;
     if let Some(d) = &drum_spec {
-        run.drum_words = Some(d.words);
+        let dwords = drum_words.unwrap_or_default();
+        run.drum_words = Some(dwords);
         if let Some(f) = &d.file {
             match files::open_locked(f, wait) {
                 Ok((h, bytes)) => {
                     // Pełny bęben (dopełniony zerami lub obcięty), do porównania po wykonaniu.
                     let mut words = drum_from_bytes(&bytes);
-                    words.resize(d.words, 0);
+                    if d.is_real() && words.len() > dwords {
+                        h.unlock();
+                        eprintln!(
+                            "sako: {f}: {}",
+                            d.file_error(code_words, dwords, words.len())
+                        );
+                        return ExitCode::from(2);
+                    }
+                    words.resize(dwords, 0);
                     drum_file = Some((h, bytes, words.clone()));
                     run.drum_contents = Some(words);
                 }
@@ -1093,27 +1125,6 @@ mod tests {
             (zero.reel_count(), zero.reel_path(0)),
             (1, "plik.0.xxx".into())
         );
-    }
-
-    #[test]
-    fn drum_spec() {
-        assert_eq!(
-            parse_drum("40k"),
-            Ok(DrumSpec {
-                words: 40960,
-                file: None
-            })
-        );
-        assert_eq!(
-            parse_drum("100:beben.bin"),
-            Ok(DrumSpec {
-                words: 100,
-                file: Some("beben.bin".into())
-            })
-        );
-        assert!(parse_drum("0").is_err() && parse_drum("abc").is_err());
-        assert!(parse_drum("8192k").is_ok() && parse_drum("8193k").is_err());
-        assert!(parse_drum("4000000000k").is_err());
     }
 
     // §4.5: słowa po 3 bajty, big-endian; krótki ogon dopełniany zerami po prawej.

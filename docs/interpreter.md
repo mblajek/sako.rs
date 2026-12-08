@@ -190,7 +190,7 @@ Oryginalna biblioteka SAKO (Część III „Biblioteka”, nieznana, PO „Czego
 ### 3.6. Rozdziały i bęben [08 §6; 09]
 
 - **Rozdział** = osobna jednostka kodu + dane inicjalne (`TABLICA`), współdzielone pamięć bloków. `IDZ DO ROZDZIALU e` ładuje kod rozdziału; **nie zeruje** i **nie dotyka** pamięci danych, w której leżą bloki (przydział tym samym algorytmem od tego samego adresu, [G 216; 08 §11 pkt 10]). Po powrocie do wcześniej wykonywanego rozdziału: regeneracja `TABLICA` i brak wartości formalnych (G 215). Tablica `Vec<Chapter>`, `chapter_no ≤ 32000`.
-- **Bęben:** `Vec<u32>` słów krótkich, indeksowany od 0; ułamkowa = 2 słowa, blok = rozmiar w słowach [09 hints pkt 1]. Pojemność parametr (domyślnie 40 000, wg `BEB = 42384` w JL) [09 hints pkt 3]. Adres poza pojemnością → błąd własny (oryginał milczy). Trwa między rozdziałami; w obrębie jednego uruchomienia w pamięci, opcjonalnie plik (`-b N:plik`, blokowany na czas działania, §4.5) [09 hints pkt 4].
+- **Bęben:** `Vec<u32>` słów krótkich, indeksowany od 0; ułamkowa = 2 słowa, blok = rozmiar w słowach [09 hints pkt 1]. Pojemność parametr (domyślnie 40 000, wg `BEB = 42384` w JL) [09 hints pkt 3]. Adres poza pojemnością → błąd własny (oryginał milczy). Trwa między rozdziałami; w obrębie jednego uruchomienia w pamięci, opcjonalnie plik (`-b N:plik`, blokowany na czas działania, §4.5) [09 hints pkt 4]. Rdzeń zna tylko liczbę słów obszaru danych; opcja `-b R:M` (§4.5) przelicza pojemność fizyczną na ten obszar w CLI.
 
 ### 3.7. Wstawki SAS: asembler i emulator ZAM-41 [13; ARCH; rozkazy]
 
@@ -302,6 +302,7 @@ sako -m zam.ini kod.sako
 | `-d`, `--dane PLIK` | Arkusz danych dla `CZYTAJ`. Domyślnie stdin. Program, który ma dane w swoim pliku (po wierszu `DANE`, §4.3), czyta tylko je i nie przyjmuje danych z zewnątrz. |
 | `-b`, `--beben N` | Bęben o pojemności N słów, tylko w pamięci. Znika po zakończeniu programu. Domyślnie 40k. |
 | `-b`, `--beben N:PLIK` | Bęben trwały, który przechowuje dane między uruchomieniami. Na starcie wczytuje zawartość pliku, na końcu ją zapisuje. Plik krótszy niż N jest dopełniany zerami. Z dłuższego widać tylko pierwsze N słów, a reszta pliku zostaje nietknięta. |
+| `-b`, `--beben R:M[:PLIK]` | Bęben „rzeczywisty”. `M` to pojemność fizyczna bębnów: `64k`, `2x32k`, `3x64k` (liczba × rozmiar) albo liczba słów. Obszar danych = `M` − `SYSTEM` − `kod`, gdzie `SYSTEM` = 23 152 (65 536 − 42 384, JL 32 `BEB`; stała polityki `SYSTEM_DRUM_WORDS`, zależy od wersji SO [G 152]), a `kod` = suma obrazów wszystkich rozdziałów kompilatora (kod, stałe, miejsca robocze, zmienne początkowe; rozdziały nakładają się w pamięci, ale każdy leży na bębnie osobno, bo jest stamtąd regenerowany [G 215]) plus dane początkowe `TABLICA` (`Image::drum_code_words`). Program na bębnie leży od końca pojemności, dane od 0 [G 240–242]. W trybie `--interpretuj` kod liczy ta sama kompilacja (bez wykonania); gdy się nie da, błąd „bęben R: wymaga programu, który się kompiluje”. Obszar danych ≤ 0, większy od `MAX_DRUM_WORDS` albo mniejszy od pliku bębna to błąd wywołania (kod 2) z bilansem w jednym wierszu: `bębny 3 × 64k = 196 608, system 23 152, kod 62 725, dane 110 731`. W `-z` zapisywany jest tekst wartości, a bilans liczy się przy uruchomieniu (przy budowaniu tylko sprawdzenie). Zdanie czołówki `BEBEN : k` [G 242] nie jest obsługiwane (ani przez interpreter, ani przez kompilator), więc nie zmniejsza obszaru. Zapis poza obszarem danych: błąd wykonania (`DRUM_OUT_OF_RANGE_IS_ERROR`). |
 | `--czekaj S` | Czekanie najwyżej S sekund (liczba, może być ułamkowa) na plik zajęty przez inny proces (pętla `try_lock` co ok. 50 ms); `0` = bez czekania; bez opcji czekanie bez limitu. Przekroczenie przy starcie: „plik zajęty: PLIK”, kod 2; przy `ZMIEN`: błąd wykonania (kod 1). Wbudowywane w plik z `-z` jako domyślne. |
 | `--limit S:N` / `--limit K:N` | Limit czasu (sekundy, także ułamek: `S:0.5`) albo kroków (`K:20k`; przyrostki `k` = ×1000, `M` = ×10⁶); opcję można podać dwa razy, kończy limit, który padnie pierwszy; `0` = bez tego limitu. Domyślnie `S:60` i bez limitu kroków. Także `limit=` w `sako.ini` (kilka wartości po przecinku, np. `S:2,K:20k`) i wbudowywany w plik z `-z`. Przekroczenie: błąd wykonania (kod 1, „przekroczono limit czasu 2 s” / „limit N kroków”), w POST MORTEM przyczyna 513 „wyczerpany czas” [10 §3.3–3.4, G 287]. Czas mierzy gospodarz (CLI), nie rdzeń: `RunSettings.abort` (`AbortCheck`) to wywołanie zwrotne sprawdzane w `count_step` co 1024 kroki (krokiem jest zdanie, rozkaz SAS albo iteracja `SUM`/`ILN`), bo `Instant` nie działa w `wasm32-unknown-unknown`; WASM go nie ustawia i zostaje przy limicie kroków z pola UI. |
 | `--postmortem` | Włącza POST MORTEM po zakończeniu programu (§5.2). |
@@ -319,7 +320,7 @@ sako -m zam.ini kod.sako
 Plik konfiguracji opisuje „maszynę i pulpit operatora”, czyli to, co w oryginale ustawiał system albo operator:
 
 ```ini
-beben = 40k            ; albo 40k:beben.bin
+beben = 40k            ; albo 40k:beben.bin, R:3x64k:beben.bin
 klucze = 1,5,7         ; klucze pulpitu dla GDY KLUCZ
 czekaj = 5             ; jak --czekaj (sekundy)
 limit = S:2,K:20k      ; jak --limit (czas i/lub kroki)

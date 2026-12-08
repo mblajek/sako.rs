@@ -301,6 +301,17 @@ pub struct Image {
 }
 
 impl Image {
+    /// Słowa programu wynikowego, które leżą na bębnie (opcja `-b R:` programu `sako`): obrazy
+    /// wszystkich rozdziałów (kod, stałe, miejsca robocze, zmienne początkowe; rozdziały
+    /// nakładają się w pamięci operacyjnej, ale każdy ma swój obraz na bębnie, skąd jest
+    /// regenerowany [G 215]) oraz dane początkowe `TABLICA` [09 §1, G 240–242].
+    pub fn drum_code_words(&self) -> usize {
+        self.chapters
+            .iter()
+            .map(|c| c.image.len() + c.tables.iter().map(|(_, w)| w.len()).sum::<usize>())
+            .sum()
+    }
+
     /// Adres zmiennej prostej o danej nazwie.
     pub fn var_addr(&self, name: &str) -> Option<u32> {
         self.vars.iter().find(|(n, _)| n == name).map(|&(_, a)| a)

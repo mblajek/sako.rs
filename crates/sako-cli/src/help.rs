@@ -73,17 +73,35 @@ pub const SECTIONS: &[Section] = &[
   -b, --beben N:PLIK    bęben trwały: na starcie wczytany z PLIKU, na końcu zapisany
                         (słowa 24-bitowe po 3 bajty, big-endian; brak pliku = bęben pusty).
                         Plik jest blokowany na czas działania (zob. --pomoc limity: --czekaj).
+  -b, --beben R:M[:PLIK]  bęben „rzeczywisty”: M to pojemność fizyczna bębnów (R:64k, R:2x32k,
+                        R:3x64k albo liczba słów). Obszar danych = M - system (23 152 słowa) -
+                        program wynikowy na bębnie (obrazy kodu wszystkich rozdziałów i
+                        dane początkowe tablic); program jest do tego kompilowany (bez
+                        wykonania), także z --interpretuj. Gdy dane <= 0 albo PLIK jest większy,
+                        błąd z bilansem w jednym wierszu, np.:
+                          bębny 3 × 64k = 196 608, system 23 152, kod 62 725, dane 110 731
+                        Zapis poza obszarem danych to błąd wykonania, jak przy zwykłym N.
 
   Przykład:
-    sako -b 2k:beben.bin program.sako",
+    sako -b 2k:beben.bin program.sako
+    sako -b R:3x64k:beben.bin program.sako",
         en: "Drum
   -b, --beben N         drum of N words, in memory only (k = 1024; default 40k)
   -b, --beben N:FILE    persistent drum: loaded from FILE at start, saved at the end
                         (24-bit words, 3 bytes each, big-endian; missing file = empty drum).
                         The file is locked while the program runs (see --pomoc limity: --czekaj).
+  -b, --beben R:M[:FILE]  real drum: M is the physical drum capacity (R:64k, R:2x32k,
+                        R:3x64k or a word count). Data area = M - system (23,152 words) -
+                        compiled program on the drum (code images of all chapters plus
+                        initial table data); the program is compiled for this (not run),
+                        also with --interpretuj. If the data area is <= 0 or FILE is larger,
+                        the error shows the balance on one line, e.g.:
+                          bębny 3 × 64k = 196 608, system 23 152, kod 62 725, dane 110 731
+                        A write outside the data area is a run-time error, as with plain N.
 
   Example:
-    sako -b 2k:drum.bin program.sako",
+    sako -b 2k:drum.bin program.sako
+    sako -b R:3x64k:drum.bin program.sako",
     },
     Section {
         name: "tasmy",
@@ -225,7 +243,7 @@ pub const SECTIONS: &[Section] = &[
   Opcje wiersza poleceń mają pierwszeństwo przed plikiem, a czołówka programu (KLUCZE)
   przed obiema.
   Klucze:
-    beben = 40k            jak -b (N albo N:PLIK)
+    beben = 40k            jak -b (N, N:PLIK, R:M albo R:M:PLIK)
     tasma_a ... tasma_h    jak -t dla stacji A-H (wartość N:PLIK albo PLIK)
     czekaj = 5             jak --czekaj (sekundy)
     limit = S:2,K:20k      jak --limit (kilka wartości po przecinku)
@@ -242,7 +260,7 @@ pub const SECTIONS: &[Section] = &[
   BOM ignored; [section] headers skipped; an unknown key gives a warning.
   Command-line options override the file, and the program header (KLUCZE) overrides both.
   Keys:
-    beben = 40k            like -b (N or N:FILE)
+    beben = 40k            like -b (N, N:FILE, R:M or R:M:FILE)
     tasma_a ... tasma_h    like -t for stations A-H (value N:FILE or FILE)
     czekaj = 5             like --czekaj (seconds)
     limit = S:2,K:20k      like --limit (several values separated by commas)

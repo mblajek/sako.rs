@@ -52,7 +52,7 @@ Program `sako` jest w kontenerze na `PATH` (`docker compose exec sako sako [opcj
 Jak pisać programy w SAKO: [docs/sako/00-przewodnik.md](docs/sako/00-przewodnik.md), gotowe przykłady w [examples/](examples/README.md).
 
 ```
-sako [--interpretuj] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--limit S:N|K:N] [--postmortem] kod.sako
+sako [--interpretuj] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]|R:M[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--limit S:N|K:N] [--postmortem] kod.sako
 ```
 
 | Opcja | Znaczenie |
@@ -61,6 +61,7 @@ sako [--interpretuj] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]
 | `-b`, `--beben N` | Pojemność bębna w słowach (`40k` = 40·1024; domyślnie 40k). Bęben istnieje tylko w pamięci. |
 | `-t`, `--tasma S[:N]:PLIK` | Stacja taśmowa S (`A`–`H` lub `0`–`7`) z kompletem szpul (opcję można powtarzać). `N` (0–99) jak w `BLOK(N)`: szpule o numerach 0…N, więc `-t A:3:plik_a.xxx` to 4 szpule w `plik_a.0.xxx` … `plik_a.3.xxx` (numer przed ostatnim rozszerzeniem; bez rozszerzenia `plik.0`…). Na starcie wczytywane są istniejące pliki (brak = pusta szpula) i zakładana szpula 0. `ZMIEN` przełącza cyklicznie 0 → 1 → … → N → 0. `-t S:PLIK` bez liczby to jedna szpula w `PLIK` (bez numeru). Błędne `N` to błąd wywołania (kod 2). Blokady i zapis: akapit o współbieżności niżej. Format: docs/interpreter.md §4.5. |
 | `-b`, `--beben N:PLIK` | Bęben trwały: na starcie wczytany z pliku, na końcu zapisany (słowa 24-bitowe po 3 bajty, big-endian). Brak pliku oznacza bęben pusty. Plik jest blokowany na czas działania. |
+| `-b`, `--beben R:M[:PLIK]` | Bęben „rzeczywisty”: `M` to pojemność fizyczna bębnów (`R:64k`, `R:2x32k`, `R:3x64k` albo liczba słów). Obszar danych = `M` − system (23 152 słowa, JL: 65 536 − `BEB` 42 384) − program wynikowy na bębnie (obrazy kodu wszystkich rozdziałów i dane początkowe tablic). Program jest w tym celu kompilowany (bez wykonania, także z `--interpretuj`). Gdy danych nie zostaje albo plik jest większy od obszaru, błąd wywołania z bilansem: `bębny 3 × 64k = 196 608, system 23 152, kod 62 725, dane 110 731`. Zdanie czołówki `BEBEN : k` nie jest obsługiwane. |
 | `--czekaj S` | Czekanie najwyżej S sekund (może być ułamek) na plik bębna lub szpuli zajęty przez inny proces; `0` = bez czekania. Domyślnie czeka bez limitu. Przekroczenie przy starcie: „plik zajęty: …”, kod 2; przy `ZMIEN`: błąd wykonania (kod 1). |
 | `--limit S:N`, `--limit K:N` | Limit czasu (`S:2` = 2 s, ułamki dozwolone, `S:0.5`) albo kroków (`K:20k` = 20 000; przyrostki `k` = ×1000, `M` = ×1 000 000). Opcję można podać dwa razy (czas i kroki naraz), każdy rodzaj najwyżej raz; kończy ten limit, który padnie pierwszy. `0` = bez tego limitu; goła liczba (`--limit 5`) jest błędem. Czas pracy programu nie obejmuje oczekiwania na wejście ani na blokady plików (`--czekaj`). Domyślnie `S:60`, bez limitu kroków. Po przekroczeniu błąd wykonania (kod 1; w POST MORTEM przyczyna 513). Także `limit=` w `sako.ini`; wbudowywane w plik `-z`. |
 | `--postmortem` | Po zakończeniu wypisuje wartości zmiennych programu głównego (bloki do 15 elementów). |
