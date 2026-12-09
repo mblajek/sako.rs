@@ -4,25 +4,25 @@ version = 4
 
 [[package]]
 name = "sako"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "sako-testfile",
 ]
 
 [[package]]
 name = "sako-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "sako",
 ]
 
 [[package]]
 name = "sako-testfile"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "sako-wasm"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "sako",
 ]
