@@ -205,10 +205,12 @@ impl Gen<'_> {
         } else {
             (Operand::new(Sym::Abs(0)), Operand::new(Sym::Abs(0)))
         };
+        let assigned = self.static_assigned(u);
         let res_flags = v
             .results
             .iter()
             .filter(|f| f.kind == FormalKind::Var)
+            .filter(|f| !assigned.contains(&f.name.key))
             .map(|f| {
                 let s = self.out.add_var(pre(&format!("{}_OK", f.name.text)));
                 (f.index, Operand::new(s))
@@ -231,6 +233,40 @@ impl Gen<'_> {
             active,
             self_check: active.is_some() && !has_sas,
         });
+    }
+
+    /// Wyniki proste, które na pewno dostają wartość przed pierwszym `WROC` [G 194]: jednostka
+    /// bez skoków i etykiet (tylko zdania z listy), więc przypisanie przed `WROC` jest na każdej
+    /// ścieżce. Takie wyniki nie mają znacznika `*_OK`, a wołający nie płaci za kontrolę.
+    fn static_assigned(&self, u: usize) -> Vec<crate::ast::NameKey> {
+        let v = &self.views[u];
+        let mut set: Vec<crate::ast::NameKey> = Vec::new();
+        for s in &self.ast.sentences[v.start..v.end] {
+            if !s.labels.is_empty() || s.stars > 0 || s.conditional {
+                return Vec::new();
+            }
+            match &s.node {
+                Stmt::Podprogram { .. }
+                | Stmt::Calkowite(_)
+                | Stmt::Blok { .. }
+                | Stmt::Struktura { .. }
+                | Stmt::Drukuj { .. }
+                | Stmt::Linia(_)
+                | Stmt::Spacja(_)
+                | Stmt::Tekst { .. } => {}
+                Stmt::Assign {
+                    target: crate::ast::LValue::Var(n),
+                    ..
+                }
+                | Stmt::LogicAssign { target: n, .. } => set.push(n.key),
+                Stmt::Operacyjna { results, .. } => {
+                    set.extend(results.iter().map(|r| r.name.key));
+                }
+                Stmt::Wroc => return set,
+                _ => return Vec::new(),
+            }
+        }
+        Vec::new()
     }
 
     /// Liczba słów wymiarów bloku ze `STRUKTURA` (największa liczba wymiarów z `BLOK` i `STRUKTURA`).
@@ -1163,16 +1199,17 @@ impl Gen<'_> {
                 .res_flags
                 .iter()
                 .find(|(s, _)| *s == f.index)
-                .map(|x| x.1)
-                .expect("wynik prosty ma znacznik");
-            let unset_msg = format!(
-                "wynik {} nie otrzymał wartości w podprogramie (G 194)",
-                f.name
-            );
-            if !self.result_check_hook(flag, (unset_msg.clone(), None, None)) {
-                let unset = self.stub_label(None, &unset_msg, self.line);
-                self.out.ins("UMA", flag);
-                self.out.ins("SZA", Sym::Label(unset));
+                .map(|x| x.1);
+            if let Some(flag) = flag {
+                let unset_msg = format!(
+                    "wynik {} nie otrzymał wartości w podprogramie (G 194)",
+                    f.name
+                );
+                if !self.result_check_hook(flag, (unset_msg.clone(), None, None)) {
+                    let unset = self.stub_label(None, &unset_msg, self.line);
+                    self.out.ins("UMA", flag);
+                    self.out.ins("SZA", Sym::Label(unset));
+                }
             }
             let src = Val {
                 loc: Loc::Mem(self.ug[u].slot_ops[f.index as usize]),

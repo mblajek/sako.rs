@@ -115,15 +115,16 @@ fn bundle_embeds_tape_paths_as_defaults() {
     // Bez opcji plik używa wbudowanej ścieżki taśmy (zapisuje ją na końcu)...
     let (_, ok) = run(&mut Command::new(&out), "");
     assert!(ok && lock_of(&t1).exists());
-    // ...a `-t` nadpisuje tę stację.
+    // ...a `-t` przy uruchomieniu jest ignorowane (1.0: plik nie przyjmuje argumentów).
+    let _ = std::fs::remove_file(lock_of(&t2));
     let (_, ok) = run(
         Command::new(&out)
             .arg("-t")
             .arg(format!("A:{}", t2.display())),
         "",
     );
-    assert!(ok && lock_of(&t2).exists());
-    // Liczba szpul jest wbudowana: `-t A:1:PLIK` daje PLIK.0 i PLIK.1; `-t` przy starcie nadpisuje.
+    assert!(ok && !lock_of(&t2).exists());
+    // Liczba szpul jest wbudowana: `-t A:1:PLIK` daje PLIK.0 i PLIK.1; `-t` przy starcie jest ignorowane.
     let base = dir.join("kit.bin");
     let reels: Vec<_> = (0..2).map(|i| dir.join(format!("kit.{i}.bin"))).collect();
     for r in &reels {
@@ -144,14 +145,17 @@ fn bundle_embeds_tape_paths_as_defaults() {
     // Blokowana (plik `.lock`) jest tylko założona szpula 0; szpula 1 czeka na ZMIEN.
     assert!(ok && lock_of(&reels[0]).exists() && !lock_of(&reels[1]).exists());
     let one = dir.join("kit_one.bin");
-    let _ = std::fs::remove_file(&one);
+    let _ = (
+        std::fs::remove_file(&one),
+        std::fs::remove_file(lock_of(&one)),
+    );
     let (_, ok) = run(
         Command::new(&out2)
             .arg("-t")
             .arg(format!("B:{}", one.display())),
         "",
     );
-    assert!(ok && lock_of(&one).exists());
+    assert!(ok && !lock_of(&one).exists());
     // `-z` z `-k`: plik wykonywalny z kodem maszynowym (`SAKOEXE2`), te same ustawienia domyślne.
     let out3 = dir.join("prog_kk");
     let (_, ok) = run(
