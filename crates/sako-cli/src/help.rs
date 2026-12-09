@@ -1,6 +1,6 @@
 //! Pomoc wiersza poleceń: `--pomoc [TEMAT]` (po polsku), `--help [TOPIC]` (to samo po angielsku),
 //! `--wersja` (docs/interpreter.md §4.5). Domyślnie jeden ekran; `--pomoc X` opisuje jeden temat,
-//! `--pomoc wszystko` (`all`, `*`) wypisuje wszystkie sekcje.
+//! `--pomoc --` (`--help --`) wypisuje wszystkie sekcje.
 
 /// Sekcja pomocy: nazwa tematu, przyjmowane nazwy (opcje i warianty bez polskich znaków),
 /// tekst polski i angielski.
@@ -33,7 +33,7 @@ pub const SECTIONS: &[Section] = &[
   błędów. Kod wyjścia: 0 = program zakończony, 1 = błąd programu (składnia, translacja,
   wykonanie, limit), 2 = błąd wywołania lub pliku, 3 = program używa czegoś, czego
   kompilator lub interpreter nie obsługuje.
-  Opcje: --pomoc [TEMAT|wszystko] (pomoc), --help (help in English), --wersja (numer wersji).
+  Opcje: --pomoc [TEMAT|--] (pomoc), --help (help in English), --wersja (numer wersji).
 
   Przykład:
     sako obliczenia.sako",
@@ -44,7 +44,7 @@ pub const SECTIONS: &[Section] = &[
   goes to stdout, error messages to stderr. Exit code: 0 = program finished, 1 = program
   error (syntax, translation, runtime, limit), 2 = usage or file error, 3 = the program
   uses something the compiler or interpreter does not support.
-  Options: --help [TOPIC|all] (this help), --pomoc (Polish help), --wersja (version number).
+  Options: --help [TOPIC|--] (this help), --pomoc (Polish help), --wersja (version number).
 
   Example:
     sako calc.sako",
@@ -253,6 +253,28 @@ pub const SECTIONS: &[Section] = &[
     sako --interpretuj big_program.sako",
     },
     Section {
+        name: "klucze",
+        aliases: &["klucze", "--klucze"],
+        pl: "Klucze stolika operatora (--klucze)
+  --klucze LISTA      numery kluczy (0-23) ustawionych w stanie 1, po przecinku, np.
+                      --klucze 1,5,7; to samo co klucze= w sako.ini (ta składnia i te
+                      same błędy). Czyta je zdanie GDY KLUCZ. Ma pierwszeństwo przed
+                      klucze= z pliku, a zdanie KLUCZE w czołówce programu przed obiema.
+                      Jest wbudowywane w plik z -z.
+
+  Przykład:
+    sako --klucze 1,5,7 program.sako",
+        en: "Operator console keys (--klucze)
+  --klucze LIST       numbers (0-23) of the keys set to 1, comma-separated, e.g.
+                      --klucze 1,5,7; same as klucze= in sako.ini (same syntax and
+                      errors). Read by GDY KLUCZ. Overrides klucze= from the file; the
+                      KLUCZE sentence in the program header overrides both.
+                      Embedded in the file built with -z.
+
+  Example:
+    sako --klucze 1,5,7 program.sako",
+    },
+    Section {
         name: "ini",
         aliases: &[
             "ini",
@@ -328,62 +350,154 @@ pub fn find(topic: &str) -> Option<&'static Section> {
         .find(|s| s.aliases.iter().any(|a| fold(a) == t))
 }
 
-/// Jedyny ekran `--pomoc` (przypomnienie): parametry pogrupowane, 1–2 wiersze na parametr.
-const OVERVIEW_PL: &str = "sako [...] program.sako
-Domyślnie: kompilacja do kodu ZAM-41 i wykonanie na emulatorze.
+/// Sekcja ekranu `--pomoc`: tytuł i pary (opcja, opis).
+type Group = (&'static str, &'static [(&'static str, &'static str)]);
 
-Pomoc
-  --pomoc                ta pomoc
-  --pomoc X              więcej o argumencie X, np. --pomoc beben (albo --pomoc --beben)
-  --pomoc wszystko       pełna pomoc (też --pomoc '*')
-  --help                 help in English
-  --wersja               numer wersji (w pierwszym wierszu)
+const GROUPS_PL: &[Group] = &[
+    (
+        "Pomoc",
+        &[
+            ("--pomoc", "ta pomoc"),
+            (
+                "--pomoc X",
+                "więcej o argumencie X, np. --pomoc beben (albo --pomoc --beben)",
+            ),
+            ("--pomoc --", "pełna pomoc"),
+            ("--help", "help in English"),
+            ("--wersja", "numer wersji (w pierwszym wierszu)"),
+        ],
+    ),
+    (
+        "Dane i urządzenia",
+        &[
+            (
+                "-d, --dane PLIK",
+                "arkusz danych dla CZYTAJ (bez tej opcji: standardowe wejście)",
+            ),
+            (
+                "-b, --beben N[:PLIK]",
+                "bęben: N słów danych [z pliku]; R:3x64k = pojemność rzeczywista",
+            ),
+            (
+                "-t, --tasma S[:N]:PLIK",
+                "taśma S (A–H), [komplet szpul 0..N]; kilka: A:p.tape,B:2:q.tape",
+            ),
+            ("-m, --maszyna PLIK", "konfiguracja maszyny (sako.ini)"),
+        ],
+    ),
+    (
+        "Wykonanie",
+        &[
+            (
+                "--limit S:N,K:N,C:N",
+                "czas (S, np. 2 albo 500m), kroki (K, np. 20k), czekanie na pliki (C)",
+            ),
+            (
+                "--klucze 1,5,7",
+                "klucze stolika operatora w stanie 1 (GDY KLUCZ)",
+            ),
+            ("--postmortem", "wartości zmiennych po zakończeniu"),
+            (
+                "--interpretuj",
+                "interpreter zamiast kompilacji (eksperymentalne)",
+            ),
+        ],
+    ),
+    (
+        "Kompilacja",
+        &[
+            ("-z, --zbuduj PLIK", "plik wykonywalny z programem"),
+            (
+                "--do-sas PLIK",
+                "zapisz listing SAS skompilowanego programu",
+            ),
+        ],
+    ),
+];
 
-Dane i urządzenia
-  -d, --dane PLIK            arkusz danych dla CZYTAJ (bez tej opcji: standardowe wejście)
-  -b, --beben N[:PLIK]       bęben: N słów danych [z pliku]; R:3x64k = pojemność rzeczywista
-  -t, --tasma S[:N]:PLIK     taśma S (A–H), [komplet szpul 0..N]; kilka: A:p.tape,B:2:q.tape
-  -m, --maszyna PLIK         konfiguracja maszyny (sako.ini)
+const GROUPS_EN: &[Group] = &[
+    (
+        "Help",
+        &[
+            ("--help", "this help"),
+            (
+                "--help X",
+                "more about argument X, e.g. --help beben (or --help --beben)",
+            ),
+            ("--help --", "full help"),
+            ("--pomoc", "pomoc po polsku (Polish help)"),
+            ("--wersja", "version number (on the first line)"),
+        ],
+    ),
+    (
+        "Data and devices",
+        &[
+            (
+                "-d, --dane FILE",
+                "data sheet for CZYTAJ (without it: standard input)",
+            ),
+            (
+                "-b, --beben N[:FILE]",
+                "drum: N data words [from a file]; R:3x64k = real capacity",
+            ),
+            (
+                "-t, --tasma S[:N]:FILE",
+                "tape S (A-H), [set of reels 0..N]; several: A:p.tape,B:2:q.tape",
+            ),
+            ("-m, --maszyna FILE", "machine configuration (sako.ini)"),
+        ],
+    ),
+    (
+        "Execution",
+        &[
+            (
+                "--limit S:N,K:N,C:N",
+                "time (S, e.g. 2 or 500m), steps (K, e.g. 20k), file wait (C)",
+            ),
+            (
+                "--klucze 1,5,7",
+                "operator console keys set to 1 (GDY KLUCZ)",
+            ),
+            ("--postmortem", "variable values after the run"),
+            (
+                "--interpretuj",
+                "interpreter instead of compilation (experimental)",
+            ),
+        ],
+    ),
+    (
+        "Compilation",
+        &[
+            ("-z, --zbuduj FILE", "executable file with the program"),
+            (
+                "--do-sas FILE",
+                "write the SAS listing of the compiled program",
+            ),
+        ],
+    ),
+];
 
-Wykonanie
-  --limit S:N,K:N,C:N        czas (S, np. 2 albo 500m), kroki (K, np. 20k), czekanie na pliki (C)
-  --postmortem               wartości zmiennych po zakończeniu
-  --interpretuj              interpreter zamiast kompilacji (eksperymentalne)
+/// Ekran `--pomoc` (przypomnienie): opisy w każdej sekcji zaczynają się w jednej kolumnie,
+/// tuż za najdłuższą opcją tej sekcji (+ 2 spacje).
+fn overview(english: bool) -> String {
+    let mut out = String::from(if english {
+        "sako [...] program.sako\nDefault: compile to ZAM-41 code and run on the emulator.\n"
+    } else {
+        "sako [...] program.sako\nDomyślnie: kompilacja do kodu ZAM-41 i wykonanie na emulatorze.\n"
+    });
+    for (title, rows) in if english { GROUPS_EN } else { GROUPS_PL } {
+        let w = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
+        out.push_str(&format!("\n{title}\n"));
+        for (opt, desc) in *rows {
+            out.push_str(&format!("  {opt:<w$}  {desc}\n"));
+        }
+    }
+    out
+}
 
-Kompilacja
-  -z, --zbuduj PLIK          plik wykonywalny z programem
-  --do-sas PLIK              zapisz listing SAS skompilowanego programu
-";
-
-const OVERVIEW_EN: &str = "sako [...] program.sako
-Default: compile to ZAM-41 code and run on the emulator.
-
-Help
-  --help                 this help
-  --help X               more about argument X, e.g. --help beben (or --help --beben)
-  --help all             full help (also --help '*')
-  --pomoc                pomoc po polsku (Polish help)
-  --wersja               version number (on the first line)
-
-Data and devices
-  -d, --dane FILE            data sheet for CZYTAJ (without it: standard input)
-  -b, --beben N[:FILE]       drum: N data words [from a file]; R:3x64k = real capacity
-  -t, --tasma S[:N]:FILE     tape S (A-H), [set of reels 0..N]; several: A:p.tape,B:2:q.tape
-  -m, --maszyna FILE         machine configuration (sako.ini)
-
-Execution
-  --limit S:N,K:N,C:N        time (S, e.g. 2 or 500m), steps (K, e.g. 20k), file wait (C)
-  --postmortem               variable values after the run
-  --interpretuj              interpreter instead of compilation (experimental)
-
-Compilation
-  -z, --zbuduj FILE          executable file with the program
-  --do-sas FILE              write the SAS listing of the compiled program
-";
-
-/// Czy temat to prośba o pełną pomoc (`wszystko`, `all`, `*`).
+/// Czy temat to prośba o pełną pomoc (`--`).
 fn is_all(t: &str) -> bool {
-    matches!(fold(t.trim()).as_str(), "wszystko" | "all" | "*")
+    matches!(fold(t.trim()).as_str(), "--")
 }
 
 /// Cała pomoc: wstęp i wszystkie sekcje.
@@ -408,12 +522,12 @@ pub fn topics(english: bool) -> String {
     let names: Vec<&str> = SECTIONS.iter().map(|s| s.name).collect();
     if english {
         format!(
-            "Topics: {}, all. An option also works, e.g. --help -t.\n",
+            "Topics: {}, -- (all). An option also works, e.g. --help -t.\n",
             names.join(", ")
         )
     } else {
         format!(
-            "Tematy: {}, wszystko. Można też podać opcję, np. --pomoc -t.\n",
+            "Tematy: {}, -- (wszystko). Można też podać opcję, np. --pomoc -t.\n",
             names.join(", ")
         )
     }
@@ -422,10 +536,7 @@ pub fn topics(english: bool) -> String {
 /// Tekst `--pomoc [TEMAT]` / `--help [TOPIC]` i czy temat był znany.
 pub fn help(topic: Option<&str>, english: bool) -> (String, bool) {
     match topic {
-        None => (
-            (if english { OVERVIEW_EN } else { OVERVIEW_PL }).to_string(),
-            true,
-        ),
+        None => (overview(english), true),
         Some(t) if is_all(t) => (full(english), true),
         Some(t) => match find(t) {
             Some(s) => (format!("{}\n", if english { s.en } else { s.pl }), true),
@@ -460,8 +571,28 @@ mod tests {
 
     #[test]
     fn overview_fits_one_screen() {
-        for t in [OVERVIEW_PL, OVERVIEW_EN] {
+        for t in [overview(false), overview(true)] {
             assert!(t.lines().count() <= 30, "{}", t.lines().count());
+        }
+    }
+
+    #[test]
+    fn overview_columns_are_tight_per_section() {
+        for en in [false, true] {
+            for (title, rows) in if en { GROUPS_EN } else { GROUPS_PL } {
+                let max = rows.iter().map(|r| r.0.chars().count()).max().unwrap();
+                let text = overview(en);
+                let body = text.split(&format!("\n{title}\n")).nth(1).unwrap();
+                let mut tight = false;
+                for l in body.lines().take_while(|l| l.starts_with("  ")) {
+                    let rest = &l[2..];
+                    let gap = rest.find("  ").unwrap();
+                    let col = gap + (rest[gap..].len() - rest[gap..].trim_start().len());
+                    assert_eq!(col, max + 2, "{title}: {l}");
+                    tight |= gap == max;
+                }
+                assert!(tight, "{title}: najdłuższy wpis bez dokładnie 2 spacji");
+            }
         }
     }
 }

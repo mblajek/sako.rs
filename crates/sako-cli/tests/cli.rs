@@ -434,15 +434,27 @@ fn help_version_and_unknown_options() {
     assert_eq!(code, 0);
     assert!(short.starts_with("sako [...] program.sako\nDomyślnie:"));
     assert!(short.lines().count() <= 30, "{}", short.lines().count());
-    for s in ["--do-sas", "--maszyna", "--limit S:N,K:N,C:N", "wszystko"] {
+    for s in [
+        "--do-sas",
+        "--maszyna",
+        "--limit S:N,K:N,C:N",
+        "--klucze 1,5,7",
+        "--pomoc --",
+    ] {
         assert!(short.contains(s), "brak „{s}”");
     }
-    // pełna pomoc: wszystko / all
-    for w in ["wszystko", "all"] {
-        let (out, _, code) = run(Command::new(SAKO).args(["--pomoc", w]), b"");
-        assert_eq!(code, 0);
-        assert_full(&out);
+    // pełna pomoc: `--`; dawne `wszystko` i `*` to nieznany temat
+    let (out, _, code) = run(Command::new(SAKO).args(["--pomoc", "--"]), b"");
+    assert_eq!(code, 0);
+    assert_full(&out);
+    for w in ["wszystko", "*"] {
+        let (out, err, code) = run(Command::new(SAKO).args(["--pomoc", w]), b"");
+        assert_eq!((code, out.as_str()), (2, ""));
+        assert!(err.contains("nieznany temat"), "{err}");
     }
+    let (k, _, _) = run(Command::new(SAKO).args(["--pomoc", "--klucze"]), b"");
+    let (k2, _, _) = run(Command::new(SAKO).args(["--pomoc", "klucze"]), b"");
+    assert!(k.starts_with("Klucze stolika") && k == k2, "{k}");
     let (b1, _, _) = run(Command::new(SAKO).args(["--pomoc", "beben"]), b"");
     let (b2, _, _) = run(Command::new(SAKO).args(["--pomoc", "--beben"]), b"");
     let (b3, _, _) = run(Command::new(SAKO).args(["--pomoc", "-b"]), b"");
@@ -450,7 +462,7 @@ fn help_version_and_unknown_options() {
     let (lim, _, _) = run(Command::new(SAKO).args(["--pomoc", "limit"]), b"");
     assert!(lim.contains("S:500m") && lim.contains("zeruje"), "{lim}");
     let out = {
-        let (out, _, _) = run(Command::new(SAKO).args(["--pomoc", "wszystko"]), b"");
+        let (out, _, _) = run(Command::new(SAKO).args(["--pomoc", "--"]), b"");
         out
     };
     assert!(!out.contains("--czekaj") && !out.contains("--sas"));
@@ -480,7 +492,7 @@ fn help_version_and_unknown_options() {
     assert_eq!(code, 0);
     assert!(en.starts_with("sako [...] program.sako") && en.contains("Data and devices"));
     assert!(!en.contains("Uruchamianie") && en.lines().count() <= 30);
-    let (en, _, _) = run(Command::new(SAKO).args(["--help", "all"]), b"");
+    let (en, _, _) = run(Command::new(SAKO).args(["--help", "--"]), b"");
     assert!(en.contains("Running") && en.contains("Tapes") && en.contains("Executable file"));
     let (en, _, _) = run(Command::new(SAKO).args(["--help", "beben"]), b"");
     assert!(en.starts_with("Drum"), "{en}");
@@ -538,7 +550,7 @@ fn limit_list_milliseconds_and_removed_options() {
     let (_, err, code) = run(Command::new(SAKO).args(["--limit", "S:0.5"]).arg(&p), b"");
     assert_eq!(code, 2);
     assert!(err.contains("S:500m"), "{err}");
-    for old in [["--czekaj", "1"], ["--sas", "x.sas"], ["--klucze", "1"]] {
+    for old in [["--czekaj", "1"], ["--sas", "x.sas"]] {
         let (_, err, code) = run(Command::new(SAKO).args(old).arg(&p), b"");
         assert_eq!(code, 2, "{old:?}");
         assert!(err.contains("nieznana opcja"), "{err}");
@@ -601,4 +613,43 @@ fn ini_postmortem_tak_nie_and_machine_option() {
             }
         }
     }
+}
+
+/// `--klucze LISTA` jak `klucze=` w `sako.ini`: te same błędy, pierwszeństwo przed plikiem, `-z`.
+#[test]
+fn keys_option_overrides_ini() {
+    let d = dir("klucze_opcja");
+    let p = d.join("p.sako");
+    std::fs::write(
+        &p,
+        "GDY KLUCZ 5 : 1A, INACZEJ 2A\n1A) DRUKUJ (3) : 11\nLINIA\nSTOP NASTEPNY\n2A) DRUKUJ (3) : 22\nLINIA\nKONIEC\n",
+    )
+    .unwrap();
+    let ini = d.join("sako.ini");
+    std::fs::write(&ini, "klucze = 1\n").unwrap();
+    let go = |args: &[&str]| run(Command::new(SAKO).args(args).arg(&p).current_dir(&d), b"");
+    let (a, _, _) = go(&[]);
+    let (b, _, _) = go(&["--klucze", "5"]);
+    assert_ne!(a, b, "{a} / {b}");
+    std::fs::write(&ini, "klucze = 5\n").unwrap();
+    let (c, _, _) = go(&[]);
+    let (e, _, _) = go(&["--klucze", "1"]);
+    assert_eq!((c, e), (b.clone(), a.clone()));
+    // zły numer: ten sam błąd co w ini
+    let (_, err, code) = go(&["--klucze", "99"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("--klucze:"), "{err}");
+    // wbudowane przez -z
+    let exe = d.join("exe");
+    let (_, _, code) = run(
+        Command::new(SAKO)
+            .args(["--klucze", "5", "-z"])
+            .arg(&exe)
+            .arg(&p)
+            .current_dir(&d),
+        b"",
+    );
+    assert_eq!(code, 0);
+    let (z, _, _) = run(&mut Command::new(&exe), b"");
+    assert_eq!(z, b);
 }

@@ -1,5 +1,5 @@
 //! Wiersz poleceń programu SAKO (docs/interpreter.md §4.5):
-//! `sako [--interpretuj] [--do-sas PLIK] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK[,…]]… [--limit S:N,K:N,C:N] [--postmortem] kod.sako`.
+//! `sako [--interpretuj] [--do-sas PLIK] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK[,…]]… [--limit S:N,K:N,C:N] [--klucze LISTA] [--postmortem] kod.sako`.
 //! Domyślnie program jest kompilowany do kodu ZAM-41 i wykonywany na emulatorze;
 //! `--interpretuj` (eksperymentalne) wykonuje go interpreterem, `-k` jest przestarzałe i bez skutku,
 //! `--do-sas PLIK` zapisuje listing SAS (wymusza kompilację). `--pomoc [TEMAT]`, `--help`, `--wersja`: moduł `help`.
@@ -123,6 +123,8 @@ struct Args {
     tapes: Vec<String>,
     postmortem: bool,
     limit: Limits,
+    /// `--klucze LISTA`: jak `klucze=` w `sako.ini`, ale ma pierwszeństwo przed plikiem.
+    keys: Option<String>,
     build: Option<String>,
     /// Kompilator (domyślnie) zamiast interpretera (`--interpretuj`).
     compile: bool,
@@ -368,6 +370,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let (mut drum, mut postmortem, mut tapes) = (None, false, Vec::new());
     let (mut build, mut limit) = (None, Limits::default());
     let (mut interpret, mut k_seen, mut sas) = (false, false, None);
+    let mut keys = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -392,6 +395,11 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 )?)
             }
             "--postmortem" => postmortem = true,
+            "--klucze" => {
+                let v = it.next().ok_or("brak LISTY po --klucze")?;
+                check_keys(v, "--klucze")?;
+                keys = Some(v.clone());
+            }
             s if s.starts_with('-') && s.len() > 1 => return Err(format!("nieznana opcja {s}")),
             _ if program.is_none() => program = Some(a.clone()),
             _ => return Err("podano więcej niż jeden plik programu".into()),
@@ -413,6 +421,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         tapes,
         postmortem,
         limit,
+        keys,
         program: program.ok_or("brak pliku programu")?,
     })
 }
@@ -433,6 +442,13 @@ struct Settings {
     sas: Option<String>,
 }
 
+/// Sprawdza listę kluczy (`klucze=` w pliku, `--klucze`); `what` otwiera komunikat błędu.
+fn check_keys(list: &str, what: &str) -> Result<(), String> {
+    sako::interp::parse_key_list(list)
+        .map(drop)
+        .map_err(|m| format!("{what}: {m} (błąd {})", sako::interp::KEY_LIST_ERROR))
+}
+
 /// Wczytuje plik konfiguracji: `-m PLIK`, inaczej `sako.ini` z bieżącego katalogu, jeśli jest.
 fn load_settings(machine: Option<&str>) -> Result<Settings, String> {
     let path = match machine {
@@ -443,12 +459,7 @@ fn load_settings(machine: Option<&str>) -> Result<Settings, String> {
     let t = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
     let config = ini::Config::parse(&t);
     let keys = config.get("klucze").unwrap_or("").to_string();
-    sako::interp::parse_key_list(&keys).map_err(|m| {
-        format!(
-            "{path}: klucze: {m} (błąd {})",
-            sako::interp::KEY_LIST_ERROR
-        )
-    })?;
+    check_keys(&keys, &format!("{path}: klucze"))?;
     let mut tapes = Vec::new();
     for (i, c) in ('a'..='h').enumerate() {
         if let Some(f) = config.get(&format!("tasma_{c}")).filter(|f| !f.is_empty()) {
@@ -538,6 +549,9 @@ fn main() -> ExitCode {
     if args.drum.is_some() {
         settings.drum = args.drum.clone();
     }
+    if let Some(k) = &args.keys {
+        settings.keys = k.clone();
+    }
     if let Err(m) = add_tapes(&mut settings, &args.tapes) {
         eprintln!("sako: {m}");
         return ExitCode::from(2);
@@ -569,7 +583,7 @@ fn meta_option(argv: &[String]) -> Option<ExitCode> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "-d" | "--dane" | "-m" | "--maszyna" | "-b" | "--beben" | "-t" | "--tasma" | "-z"
-            | "--zbuduj" | "--do-sas" | "--limit" => {
+            | "--zbuduj" | "--do-sas" | "--limit" | "--klucze" => {
                 it.next();
             }
             "--pomoc" | "--help" => {
@@ -636,6 +650,9 @@ fn make_bundle(args: &Args) -> Result<(), String> {
     let mut settings = load_settings(args.machine.as_deref())?;
     if args.drum.is_some() {
         settings.drum = args.drum.clone();
+    }
+    if let Some(k) = &args.keys {
+        settings.keys = k.clone();
     }
     add_tapes(&mut settings, &args.tapes)?;
     settings.limit = settings.limit.or(args.limit);
