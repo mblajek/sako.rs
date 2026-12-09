@@ -8,12 +8,12 @@
 //! zamiast tekstu programu, uruchamiany bez parsowania i analizy; zob. docs/kompilator.md §13).
 //!
 //! Ładunek (wersja 1; wersja 2 ma bit 4 i obraz zamiast programu):
-//! `flagi: u8` (bit 0 = są dane, bit 1 = POST MORTEM, bit 2 = jest czas czekania, bit 3 = jest limit,
+//! `flagi: u8` (bit 0 = są dane, bit 1 = POST MORTEM, bit 2 = nieużywany (dawny czas czekania; ładunek z tym bitem jest odrzucany), bit 3 = jest limit,
 //! bit 4 = obraz zamiast tekstu programu), potem pola, każde jako
 //! `u32 długość + bajty UTF-8` (obraz: bajty): program (albo obraz, [`Image::to_bytes`]), dane (tylko gdy bit 0), klucze (tekst jak `klucze=`
 //! w `sako.ini`, może być pusty), bęben (tekst jak `-b`, pusty = brak), potem taśmy
 //! (pole tekstowe: wiersze `S:N:PLIK` albo `S:PLIK` jak w `-t`, czyli z numerem ostatniej szpuli kompletu;
-//! pusty = brak), potem czas czekania (tylko gdy bit 2; tekst jak `--czekaj`) i limit (tylko gdy bit 3; tekst jak `--limit`, np. `S:2,K:20k`). Bęben i taśmy to więc ustawienia
+//! pusty = brak), potem limit (tylko gdy bit 3; tekst jak `--limit`, np. `S:2,K:20k,C:5`). Bęben i taśmy to więc ustawienia
 //! domyślne (rozmiar i ścieżki plików), nie zawartość plików.
 
 use std::io::{Read, Seek, SeekFrom};
@@ -38,8 +38,6 @@ pub struct Payload {
     /// Taśmy jako teksty `S:N:PLIK` / `S:PLIK` (jak `-t`; `N` = największy numer szpuli, szpule 0..=N).
     pub tapes: Vec<String>,
     pub postmortem: bool,
-    /// Domyślny czas czekania na zajęte pliki w sekundach (tekst jak `--czekaj`); `None` = bez limitu.
-    pub wait: Option<String>,
     /// Limit (tekst jak `--limit`; bez gołej liczby); `None` = domyślny.
     pub limit: Option<String>,
 }
@@ -69,7 +67,6 @@ impl Payload {
         let mut out = vec![
             u8::from(self.data.is_some())
                 | u8::from(self.postmortem) << 1
-                | u8::from(self.wait.is_some()) << 2
                 | u8::from(self.limit.is_some()) << 3
                 | u8::from(self.image.is_some()) << 4,
         ];
@@ -86,9 +83,6 @@ impl Payload {
         put_str(&mut out, &self.keys);
         put_str(&mut out, &self.drum);
         put_str(&mut out, &self.tapes.join("\n"));
-        if let Some(w) = &self.wait {
-            put_str(&mut out, w);
-        }
         if let Some(n) = &self.limit {
             put_str(&mut out, n);
         }
@@ -126,11 +120,9 @@ impl Payload {
         let keys = text(bytes()?)?;
         let drum = text(bytes()?)?;
         let tapes: Vec<String> = text(bytes()?)?.lines().map(str::to_string).collect();
-        let wait = if flags & 4 != 0 {
-            Some(text(bytes()?)?)
-        } else {
-            None
-        };
+        if flags & 4 != 0 {
+            return Err(bad());
+        }
         let limit = if flags & 8 != 0 {
             Some(text(bytes()?)?)
         } else {
@@ -147,7 +139,6 @@ impl Payload {
             drum,
             tapes,
             postmortem: flags & 2 != 0,
-            wait,
             limit,
         })
     }
@@ -242,8 +233,7 @@ mod tests {
             drum: "2k:b.bin".into(),
             tapes: vec!["A:3:a.bin".into(), "3:t.bin".into()],
             postmortem: true,
-            wait: Some("2.5".into()),
-            limit: Some("S:2,K:20k".into()),
+            limit: Some("S:2,K:20k,C:3".into()),
         }
     }
 

@@ -4,7 +4,7 @@ Stan: etapy K1 (§8), K2 (§9), K3 (§10), K4 (§11) i K5 (§12–15) zrobione; 
 
 ## 1. Cel
 
-`sako prog.sako` (kompilacja jest trybem domyślnym; `-k` jest przestarzałe i bez skutku, a `--interpretuj` wybiera interpreter) tłumaczy program SAKO na kod maszynowy ZAM-41 i wykonuje go na emulatorze procesora (`zam41/cpu.rs`). `--sas PLIK` zapisuje listing w języku SAS (do czytania i porównań). Później `-z` zbuduje plik wykonywalny z emulatorem i obrazem pamięci (znacznik `SAKOEXE2`, §8.3 interpretera).
+`sako prog.sako` (kompilacja jest trybem domyślnym; `-k` jest przestarzałe i bez skutku, a `--interpretuj` wybiera interpreter) tłumaczy program SAKO na kod maszynowy ZAM-41 i wykonuje go na emulatorze procesora (`zam41/cpu.rs`). `--do-sas PLIK` zapisuje listing w języku SAS (do czytania i porównań). Później `-z` zbuduje plik wykonywalny z emulatorem i obrazem pamięci (znacznik `SAKOEXE2`, §8.3 interpretera).
 
 Interpreter zostaje **wzorcem**. Każdy program, który kompilator obsługuje, musi dać ten sam wydruk co interpreter. Różnica oznacza błąd kompilatora albo regułę, której interpreter nie modeluje jak maszyna. Ten drugi przypadek kończy się decyzją w PO i zmianą jednej ze stron.
 
@@ -41,7 +41,7 @@ Jak w interpreterze (§3.7 [interpreter.md](interpreter.md)), bo to ta sama pami
 
 Tak jest w G 244–245 (kod od dołu, dane od końca obszaru) i tak się **nakładają rozdziały**: każdy zaczyna kod pod tym samym adresem 856 (przy `-k` bez rozdziału startowego dochodzi kilka słów wejścia RN przed nimi), a pole danych kończy się na tej samej górze. Przy wejściu (`KONIEC : n`, `IDZ DO ROZDZIALU`) gospodarza kopiuje obraz rozdziału (kod, stałe, miejsca robocze, zmienne w stanie początkowym) pod 856 i wpisuje tablice rozdziału, jak `enter_chapter` w interpreterze [G 215]. Bloków programu głównego nie rusza: te same deklaracje w kolejności dają te same adresy w każdym rozdziale, więc wartości przechodzą [G 216, 06 §6.5]. Wielkość części wspólnej (`pool_top`) to największy zestaw bloków programu głównego wśród rozdziałów, jak w interpreterze; tablice i bloki podprogramów danego rozdziału leżą tuż pod nią. Pozostałe różnice względem interpretera: adresy bezwzględne (`ADR(x)-ADR(y)` w obrębie bloku się zgadza) i odległość między blokiem programu głównego a blokiem podprogramu.
 
-**Kontrola rozmiaru jest dla każdego rozdziału osobno**: koniec jego zmiennych (856 + kod + stałe + miejsca robocze + zmienne) musi być nie wyżej niż początek jego pola danych (bloki programu głównego + własne tablice i bloki). Przekroczenie w którymkolwiek rozdziale to błąd translacji 99 „program nie zmieści się w zadanej PAO” [G 379] z podziałem dla *każdego* rozdziału: kod, stałe, miejsca robocze, zmienne, bloki (program główny + rozdział), razem z dostępnych i `wolne`/`BRAK`. Suma rozdziałów nie ma znaczenia. Listing `--sas` jest podzielony na rozdziały (nagłówek `===== rozdział n`), też przy odmowie. W `SAKOEXE2` każdy rozdział ma własny obraz (`SKIM` v2).
+**Kontrola rozmiaru jest dla każdego rozdziału osobno**: koniec jego zmiennych (856 + kod + stałe + miejsca robocze + zmienne) musi być nie wyżej niż początek jego pola danych (bloki programu głównego + własne tablice i bloki). Przekroczenie w którymkolwiek rozdziale to błąd translacji 99 „program nie zmieści się w zadanej PAO” [G 379] z podziałem dla *każdego* rozdziału: kod, stałe, miejsca robocze, zmienne, bloki (program główny + rozdział), razem z dostępnych i `wolne`/`BRAK`. Suma rozdziałów nie ma znaczenia. Listing `--do-sas` jest podzielony na rozdziały (nagłówek `===== rozdział n`), też przy odmowie. W `SAKOEXE2` każdy rozdział ma własny obraz (`SKIM` v2).
 
 Zmienne proste mają w skompilowanym programie stałe adresy, więc wstawki SAS dostają je bez kopiowania. To ich naturalne środowisko [13 §1.4].
 
@@ -82,7 +82,7 @@ Zmienne proste mają w skompilowanym programie stałe adresy, więc wstawki SAS 
 
 | Etap | Zakres | Odbiór |
 |---|---|---|
-| K1 **[zrobiony, §8]** | szkielet: moduł `compile/`, generator do SAS-owej postaci symbolicznej, konsolidacja i obraz, usługi `RT_n`, `sako -k`, `--sas`; całkowite wyrażenia, przypisanie, `DRUKUJ` całkowite, `TEKST`, `LINIA`, `SPACJA`, `SKOCZ DO`, `GDY`, `STOP`, `KONIEC`; harness różnicowy | pierwsze programy korpusu zgodne |
+| K1 **[zrobiony, §8]** | szkielet: moduł `compile/`, generator do SAS-owej postaci symbolicznej, konsolidacja i obraz, usługi `RT_n`, `sako -k`, `--do-sas`; całkowite wyrażenia, przypisanie, `DRUKUJ` całkowite, `TEKST`, `LINIA`, `SPACJA`, `SKOCZ DO`, `GDY`, `STOP`, `KONIEC`; harness różnicowy | pierwsze programy korpusu zgodne |
 | K2 **[zrobiony, §9]** | ułamkowe, konwersje, funkcje standardowe (usługi), `POWTORZ` z gwiazdkami, `GDY BYL NADMIAR`, `GDY KLUCZ` | większość programów bez bloków i podprogramów |
 | K3 **[zrobiony, §10]** | bloki, `TABLICA`, `STRUKTURA`, `CZYTAJ`/`DRUKUJ` bloków, przypisanie wielokrotne, zdania logiczne | JL 2–8 |
 | K4 **[zrobiony, §11]** | podprogramy, funkcje, funkcje formalne, `PODSTAW`, wstawki SAS bez kopiowania, `SUM`/`ILN` | JL 9–11, SB |
@@ -90,7 +90,7 @@ Zmienne proste mają w skompilowanym programie stałe adresy, więc wstawki SAS 
 
 ## 8. Stan K1
 
-Kod: `crates/sako/src/compile/` (`mod.rs`, `asm.rs`, `gen.rs`, `rt.rs`), widok analizy interpretera `interp/k1.rs`. CLI: `sako prog.sako`, `sako --sas listing.sas prog.sako` (`--sas` wymusza kompilację; z `--interpretuj` błąd wywołania). Przy odmowie kompilatora (błąd translacji 99, nieobsługiwane) komunikat kończy się podpowiedzią o `--interpretuj`. Rdzeń: `compile::compile(&Program) -> Result<Image, RunError>`, `compile::run(&Image, input, out, &RunConfig) -> Result<Termination, RunError>`, `compile::run_machine` (zwraca też rejestry i pamięć do testów), `runner::run_program` z `RunSettings::compiled = true`, `runner::compile_source` (listing).
+Kod: `crates/sako/src/compile/` (`mod.rs`, `asm.rs`, `gen.rs`, `rt.rs`), widok analizy interpretera `interp/k1.rs`. CLI: `sako prog.sako`, `sako --do-sas listing.sas prog.sako` (`--do-sas` wymusza kompilację; z `--interpretuj` błąd wywołania). Przy odmowie kompilatora (błąd translacji 99, nieobsługiwane) komunikat kończy się podpowiedzią o `--interpretuj`. Rdzeń: `compile::compile(&Program) -> Result<Image, RunError>`, `compile::run(&Image, input, out, &RunConfig) -> Result<Termination, RunError>`, `compile::run_machine` (zwraca też rejestry i pamięć do testów), `runner::run_program` z `RunSettings::compiled = true`, `runner::compile_source` (listing).
 
 **Potok.** `compile` buduje `Interp::new(&program)`, więc błędy analizy statycznej (typy, etykiety, deklaracje) są te same co w interpreterze. Generator czyta z interpretera tylko przez `Interp::k1_view`: postać pośrednią wyrażeń (`Op` jako `K1Op`), sloty zmiennych, cele przypisań, etykiety i zakres programu głównego. Zdanie lub działanie spoza podzbioru to `ErrorKind::Unsupported` z tekstem „nieobsługiwane przez kompilator (K1): …”. Program z podprogramami, kilkoma rozdziałami, `PROBLEM` z wieloma wykonaniami albo `KONIEC : n` wskazującym inny rozdział też jest odrzucany.
 
@@ -163,7 +163,7 @@ Kod: `compile/gen.rs` (generator), `rt.rs` (usługi), `asm.rs` (układ, stałe d
 | 12 | 82 | `Czytaj` | 1 = całkowita / 0 = ułamkowa, adres zmiennej | zapis; błąd miękki `BC` jak interpreter |
 | 13 | 84 | `Std` | opis (bity 0–7 kod funkcji z `STD_FUNCS` albo `STD_POW`, 8–15 argc, 16–23 maska argumentów całkowitych), adres wyniku, argumenty | zapis wyniku; N przy nadmiarze, błędy miękkie w `Machine::soft` |
 
-**Przykład pętli** (`*) S=S+I / POWTORZ : I = 1(1)8000000`; `sako --sas`):
+**Przykład pętli** (`*) S=S+I / POWTORZ : I = 1(1)8000000`; `sako --do-sas`):
 
 ```
 P3)     UMA S
@@ -311,7 +311,7 @@ Kod: `compile/gen/host.rs` (bęben, taśmy, `CHR`/`BTM`, `IDZ DO ROZDZIALU`), `g
 Czego brakuje (lista):
 1. Pole bloków (72–90 tys. słów statycznych bloków podprogramów) przekracza pamięć samo, bez kodu. Rozdziały się nakładają, więc podział programu na rozdziały (każdy z własnym kodem i blokami) to właściwy sposób; w jednym rozdziale limit zostaje.
 2. Kod: ok. 10,7 tys. gałęzi rozdzielacza funkcji formalnych (`FN…`, każde wywołanie przez funkcję formalną powtarza podstawienie argumentów dla każdego kandydata, ~200 tys. słów) oraz ok. 20,7 tys. wywołań błędów `SSL RT7` (2 słowa każde, w tym nieosiągalne niezgodności rodzajów). Zmniejszenie wymaga wspólnego podstawienia przez B (`PZA 2+2k +` względem `E'`) z kontrolą rodzaju w czasie wykonania i współdzielenia stubów błędów; nawet wtedy 1. blokuje.
-3. Diagnostyka: `sako --sas plik.sas` zapisuje listing także dla zbyt dużego obrazu, a komunikat odmowy podaje podział dla każdego rozdziału (kod/stałe/miejsca robocze/zmienne/bloki).
+3. Diagnostyka: `sako --do-sas plik.sas` zapisuje listing także dla zbyt dużego obrazu, a komunikat odmowy podaje podział dla każdego rozdziału (kod/stałe/miejsca robocze/zmienne/bloki).
 
 ## 16. Zmniejszanie kodu
 

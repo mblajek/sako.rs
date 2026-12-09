@@ -288,6 +288,8 @@ pub struct RunConfig {
     pub max_steps: u64,
     /// Przerwanie czasowe (sprawdzane co 1024 kroki), jak w interpreterze.
     pub abort: Option<AbortCheck>,
+    /// Znacznik zerowania licznika kroków po odczycie ze standardowego wejścia.
+    pub step_reset: Option<crate::interp::StepReset>,
     /// Domyślny rejestr kluczy (bit `n` = klucz `n`); czołówka `KLUCZE` ([`Image::header_keys`])
     /// ma pierwszeństwo [10 §2.4].
     pub keys: u32,
@@ -303,6 +305,7 @@ impl Default for RunConfig {
         RunConfig {
             max_steps: DEFAULT_MAX_STEPS,
             abort: None,
+            step_reset: None,
             keys: 0,
             postmortem: false,
             programs: None,
@@ -581,6 +584,9 @@ fn exec(
     // Adres ostatnio wykonanego rozkazu (wiersz błędu zmiennoprzecinkowego, wektory 4/5).
     let mut last_pc = 0;
     loop {
+        if cfg.step_reset.as_ref().is_some_and(|f| f.replace(false)) {
+            m.steps = 0;
+        }
         m.steps += 1;
         let pc = m.cpu.lr & 0x7FFF;
         if m.steps > cfg.max_steps {

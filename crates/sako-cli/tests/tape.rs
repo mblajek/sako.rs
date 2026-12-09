@@ -103,3 +103,25 @@ fn bad_reel_count_is_usage_error() {
         assert!(!o.stderr.is_empty());
     }
 }
+
+/// Kilka taśm po przecinku w jednej opcji `-t`.
+#[test]
+fn tapes_comma_separated_in_one_option() {
+    let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tape-comma");
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let p = d.join("p.sako");
+    std::fs::write(&p, "KONIEC\n").unwrap();
+    let bad = Command::new(SAKO)
+        .args(["-t", "A:x.bin,Z:y.bin"])
+        .arg(&p)
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    let ok = Command::new(SAKO)
+        .current_dir(&d)
+        .args(["-t", "A:a.bin,B:1:b.bin", "p.sako"])
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "{ok:?}");
+}

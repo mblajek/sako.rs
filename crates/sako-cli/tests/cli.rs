@@ -146,7 +146,7 @@ fn limit_option_time_steps_ini_and_bundle() {
     assert!(err.contains("limit 20000 kroków"), "{err}");
     // czas: pętla nieskończona kończy się w rozsądnym czasie
     let t = std::time::Instant::now();
-    let (_, err, code) = run(Command::new(SAKO).args(["--limit", "S:0.3"]).arg(&p), b"");
+    let (_, err, code) = run(Command::new(SAKO).args(["--limit", "S:300m"]).arg(&p), b"");
     assert_eq!(code, 1);
     assert!(err.contains("przekroczono limit czasu 0.3 s"), "{err}");
     assert!(t.elapsed().as_secs_f64() < 10.0);
@@ -161,7 +161,7 @@ fn limit_option_time_steps_ini_and_bundle() {
     // POST MORTEM: przyczyna 513 także dla czasu
     let (out, _, _) = run(
         Command::new(SAKO)
-            .args(["--limit", "S:0.2", "--postmortem"])
+            .args(["--limit", "S:200m", "--postmortem"])
             .arg(&p),
         b"",
     );
@@ -175,7 +175,7 @@ fn limit_option_time_steps_ini_and_bundle() {
         Command::new(SAKO)
             .arg("-m")
             .arg(&m)
-            .args(["--limit", "S:0.2,K:0"])
+            .args(["--limit", "S:200m,K:0"])
             .arg(&p),
         b"",
     );
@@ -273,7 +273,7 @@ fn limits_stop_nested_sum() {
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("limit 1000 kroków"), "{err}");
     let t = std::time::Instant::now();
-    let (_, err, code) = run(Command::new(SAKO).args(["--limit", "S:0.5"]).arg(&p), b"");
+    let (_, err, code) = run(Command::new(SAKO).args(["--limit", "S:500m"]).arg(&p), b"");
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("przekroczono limit czasu"), "{err}");
     assert!(t.elapsed().as_secs_f64() < 20.0);
@@ -329,7 +329,7 @@ fn limit_syntax_in_ini_is_strict() {
     }
 }
 
-/// Tryb domyślny (kompilator, kod ZAM-41; `-k` bez skutku), `--sas` zapisuje listing;
+/// Tryb domyślny (kompilator, kod ZAM-41; `-k` bez skutku), `--do-sas` zapisuje listing;
 /// zdanie spoza K3 daje kod wyjścia 3 (docs/kompilator.md, etap K3).
 #[test]
 fn compile_option_and_sas_listing() {
@@ -346,7 +346,7 @@ fn compile_option_and_sas_listing() {
     assert_eq!((code, &out), (0, &plain), "{err}");
     assert!(out.contains("40"), "{out}");
     let sas = d.join("p.sas");
-    let (out, err, code) = run(Command::new(SAKO).arg("--sas").arg(&sas).arg(&p), b"");
+    let (out, err, code) = run(Command::new(SAKO).arg("--do-sas").arg(&sas).arg(&p), b"");
     assert_eq!((code, &out), (0, &plain), "{err}");
     let l = std::fs::read_to_string(&sas).unwrap();
     assert!(l.contains("MNM") && l.contains("SSL"), "{l}");
@@ -357,7 +357,7 @@ const TOO_BIG: &str =
     "CALKOWITE : I\nBLOK (40000) : T\nT(5) = 7\nI = T(5)\nDRUKUJ (3) : I\nLINIA\nKONIEC\n";
 
 /// Tryb domyślny to kompilacja (odmowa kompilatora z podpowiedzią), `--interpretuj` wykonuje
-/// interpreterem, `-k` jest przyjmowane bez skutku, `--sas` z `--interpretuj` to błąd wywołania.
+/// interpreterem, `-k` jest przyjmowane bez skutku, `--do-sas` z `--interpretuj` to błąd wywołania.
 #[test]
 fn default_mode_compiles_and_interpretuj_interprets() {
     let d = dir("tryby");
@@ -372,12 +372,12 @@ fn default_mode_compiles_and_interpretuj_interprets() {
     assert_eq!((code, &err_k), (1, &err));
     let (out, err, code) = run(Command::new(SAKO).arg("--interpretuj").arg(&p), b"");
     assert_eq!((code, out.trim()), (0, "7"), "{err}");
-    // `--sas` wymusza kompilację
+    // `--do-sas` wymusza kompilację
     let sas = d.join("x.sas");
     let (_, err, code) = run(
         Command::new(SAKO)
             .arg("--interpretuj")
-            .arg("--sas")
+            .arg("--do-sas")
             .arg(&sas)
             .arg(&p),
         b"",
@@ -407,13 +407,7 @@ fn default_mode_compiles_and_interpretuj_interprets() {
     assert!(!exe.exists());
 }
 
-#[test]
-fn help_version_and_unknown_options() {
-    let d = dir("pomoc");
-    let p = d.join("p.sako");
-    std::fs::write(&p, "KONIEC\n").unwrap();
-    let (out, _, code) = run(Command::new(SAKO).arg("--pomoc"), b"");
-    assert_eq!(code, 0);
+fn assert_full(out: &str) {
     for s in [
         "Uruchamianie",
         "Dane i wydruk",
@@ -428,6 +422,38 @@ fn help_version_and_unknown_options() {
     ] {
         assert!(out.contains(s), "brak „{s}”");
     }
+}
+
+#[test]
+fn help_version_and_unknown_options() {
+    let d = dir("pomoc");
+    let p = d.join("p.sako");
+    std::fs::write(&p, "KONIEC\n").unwrap();
+    // --pomoc: jeden ekran
+    let (short, _, code) = run(Command::new(SAKO).arg("--pomoc"), b"");
+    assert_eq!(code, 0);
+    assert!(short.starts_with("sako [...] program.sako\nDomyślnie:"));
+    assert!(short.lines().count() <= 30, "{}", short.lines().count());
+    for s in ["--do-sas", "--maszyna", "--limit S:N,K:N,C:N", "wszystko"] {
+        assert!(short.contains(s), "brak „{s}”");
+    }
+    // pełna pomoc: wszystko / all
+    for w in ["wszystko", "all"] {
+        let (out, _, code) = run(Command::new(SAKO).args(["--pomoc", w]), b"");
+        assert_eq!(code, 0);
+        assert_full(&out);
+    }
+    let (b1, _, _) = run(Command::new(SAKO).args(["--pomoc", "beben"]), b"");
+    let (b2, _, _) = run(Command::new(SAKO).args(["--pomoc", "--beben"]), b"");
+    let (b3, _, _) = run(Command::new(SAKO).args(["--pomoc", "-b"]), b"");
+    assert!(b1.starts_with("Bęben") && b1 == b2 && b1 == b3, "{b1}");
+    let (lim, _, _) = run(Command::new(SAKO).args(["--pomoc", "limit"]), b"");
+    assert!(lim.contains("S:500m") && lim.contains("zeruje"), "{lim}");
+    let out = {
+        let (out, _, _) = run(Command::new(SAKO).args(["--pomoc", "wszystko"]), b"");
+        out
+    };
+    assert!(!out.contains("--czekaj") && !out.contains("--sas"));
     // jedna sekcja: po opcji i po nazwie (też bez polskich znaków)
     let (t_opt, _, code) = run(Command::new(SAKO).args(["--pomoc", "-t"]), b"");
     assert_eq!(code, 0);
@@ -449,21 +475,25 @@ fn help_version_and_unknown_options() {
         err.contains("nieznany temat") && err.contains("tasmy"),
         "{err}"
     );
-    // --help: ta sama pomoc po angielsku
+    // --help: ta sama pomoc po angielsku (krótka, temat, wszystko)
     let (en, _, code) = run(Command::new(SAKO).arg("--help"), b"");
     assert_eq!(code, 0);
+    assert!(en.starts_with("sako [...] program.sako") && en.contains("Data and devices"));
+    assert!(!en.contains("Uruchamianie") && en.lines().count() <= 30);
+    let (en, _, _) = run(Command::new(SAKO).args(["--help", "all"]), b"");
     assert!(en.contains("Running") && en.contains("Tapes") && en.contains("Executable file"));
-    assert!(!en.contains("Uruchamianie"));
+    let (en, _, _) = run(Command::new(SAKO).args(["--help", "beben"]), b"");
+    assert!(en.starts_with("Drum"), "{en}");
     // `-h` to nieznana opcja
     let (_, err, code) = run(Command::new(SAKO).arg("-h").arg(&p), b"");
     assert_eq!(code, 2);
     assert!(err.contains("nieznana opcja -h"), "{err}");
-    // bez argumentów: krótka informacja ze wskazówką
+    // bez argumentów: dokładny tekst, kod 2
     let (out, err, code) = run(&mut Command::new(SAKO), b"");
     assert_eq!((code, out.as_str()), (2, ""));
-    assert!(
-        err.contains("sako --pomoc") && err.lines().count() <= 3,
-        "{err}"
+    assert_eq!(
+        err,
+        "sako [...] program.sako\n  --help   help\n  --pomoc  pomoc\n"
     );
     // --wersja: w pierwszym wierszu sama liczba
     let (out, _, code) = run(Command::new(SAKO).arg("--wersja"), b"");
@@ -486,4 +516,89 @@ fn interpreter_step_limit_counts_statements() {
     );
     assert_eq!(code, 1);
     assert!(err.contains("limit 1000 kroków"), "{err}");
+}
+
+/// `--limit` jako lista, `S:500m`, ułamek w `S:` to błąd z podpowiedzią, stare opcje zniknęły.
+#[test]
+fn limit_list_milliseconds_and_removed_options() {
+    let d = dir("limit_list");
+    let p = d.join("loop.sako");
+    std::fs::write(&p, "1) SKOCZ DO 1\nKONIEC\n").unwrap();
+    let (_, err, code) = run(
+        Command::new(SAKO)
+            .args(["--limit", "S:30,K:7k,C:2"])
+            .arg(&p),
+        b"",
+    );
+    assert_eq!(code, 1);
+    assert!(err.contains("limit 7000 kroków"), "{err}");
+    let (_, err, code) = run(Command::new(SAKO).args(["--limit", "S:500m"]).arg(&p), b"");
+    assert_eq!(code, 1);
+    assert!(err.contains("limit czasu 0.5 s"), "{err}");
+    let (_, err, code) = run(Command::new(SAKO).args(["--limit", "S:0.5"]).arg(&p), b"");
+    assert_eq!(code, 2);
+    assert!(err.contains("S:500m"), "{err}");
+    for old in [["--czekaj", "1"], ["--sas", "x.sas"], ["--klucze", "1"]] {
+        let (_, err, code) = run(Command::new(SAKO).args(old).arg(&p), b"");
+        assert_eq!(code, 2, "{old:?}");
+        assert!(err.contains("nieznana opcja"), "{err}");
+    }
+}
+
+/// Każdy odczyt ze standardowego wejścia zeruje liczniki kroków i czasu; z `-d` nie.
+#[test]
+fn stdin_read_resets_step_and_time_limits() {
+    let d = dir("stdin_reset");
+    let p = d.join("p.sako");
+    // trzy liczby, między nimi pętla ok. 3000 powtórzeń
+    std::fs::write(
+        &p,
+        "CALKOWITE : A,I,S\nS=0\nCZYTAJ : A\n*) S=S+A\nPOWTORZ : I=1(1)3000\nCZYTAJ : A\n*) S=S+A\nPOWTORZ : I=1(1)3000\nCZYTAJ : A\n*) S=S+A\nPOWTORZ : I=1(1)3000\nDRUKUJ (6) : S\nLINIA\nKONIEC\n",
+    )
+    .unwrap();
+    let steps = |k: &str, data: &[u8]| run(Command::new(SAKO).args(["--limit", k]).arg(&p), data);
+    // odcinek między odczytami zajmuje 20–40 tys. kroków, a suma trzech ponad 40 tys.
+    let (out, err, code) = steps("K:0", b"1\n2\n3\n");
+    assert_eq!((code, out.trim()), (0, "18000"), "{err}");
+    let (_, err, code) = steps("K:40000", b"1\n2\n3\n");
+    assert_eq!(code, 0, "każdy odcinek jest krótszy niż K: {err}");
+    let (_, err, code) = steps("K:20000", b"1\n2\n3\n");
+    assert_eq!(code, 1, "pojedynczy odcinek przekracza K: {err}");
+    // te same dane z pliku -d: bez zerowania, suma przekracza K:40000
+    let data = d.join("d.txt");
+    std::fs::write(&data, "1\n2\n3\n").unwrap();
+    let (_, err, code) = run(
+        Command::new(SAKO)
+            .args(["--limit", "K:40000", "-d"])
+            .arg(&data)
+            .arg(&p),
+        b"",
+    );
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("limit 40000 kroków"), "{err}");
+}
+
+/// `postmortem` w ini: tylko `tak` / `nie`; `-m` i `--maszyna` to ta sama opcja.
+#[test]
+fn ini_postmortem_tak_nie_and_machine_option() {
+    let d = dir("ini_pm");
+    let p = d.join("p.sako");
+    std::fs::write(&p, "CALKOWITE : A\nA=5\nKONIEC\n").unwrap();
+    let m = d.join("m.ini");
+    for (v, ok, pm) in [
+        ("tak", true, true),
+        ("nie", true, false),
+        ("1", false, false),
+    ] {
+        std::fs::write(&m, format!("postmortem = {v}\n")).unwrap();
+        for opt in ["-m", "--maszyna"] {
+            let (out, err, code) = run(Command::new(SAKO).arg(opt).arg(&m).arg(&p), b"");
+            assert_eq!(code == 0, ok, "{v} {opt}: {err}");
+            if ok {
+                assert_eq!(out.contains("POST MORTEM"), pm, "{v}: {out}");
+            } else {
+                assert!(err.contains("postmortem"), "{err}");
+            }
+        }
+    }
 }

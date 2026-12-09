@@ -52,27 +52,26 @@ Program `sako` jest w kontenerze na `PATH` (`docker compose exec sako sako [opcj
 Jak pisać programy w SAKO: [docs/sako/00-przewodnik.md](docs/sako/00-przewodnik.md), gotowe przykłady w [examples/](examples/README.md).
 
 ```
-sako [--interpretuj] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]|R:M[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--limit S:N|K:N] [--postmortem] kod.sako
+sako [--interpretuj] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]|R:M[:PLIK]] [-t S[:N]:PLIK[,…]]… [--limit S:N,K:N,C:N] [--postmortem] [--do-sas PLIK] kod.sako
 ```
 
 | Opcja | Znaczenie |
 |---|---|
 | `-d`, `--dane PLIK` | Dane dla `CZYTAJ`. Bez tej opcji dane idą ze standardowego wejścia. Jeśli program ma własne dane (po wierszu `DANE`), czyta tylko je. |
 | `-b`, `--beben N` | Pojemność bębna w słowach (`40k` = 40·1024; domyślnie 40k). Bęben istnieje tylko w pamięci. |
-| `-t`, `--tasma S[:N]:PLIK` | Stacja taśmowa S (`A`–`H` lub `0`–`7`) z kompletem szpul (opcję można powtarzać). `N` (0–99) jak w `BLOK(N)`: szpule o numerach 0…N, więc `-t A:3:plik_a.xxx` to 4 szpule w `plik_a.0.xxx` … `plik_a.3.xxx` (numer przed ostatnim rozszerzeniem; bez rozszerzenia `plik.0`…). Na starcie wczytywane są istniejące pliki (brak = pusta szpula) i zakładana szpula 0. `ZMIEN` przełącza cyklicznie 0 → 1 → … → N → 0. `-t S:PLIK` bez liczby to jedna szpula w `PLIK` (bez numeru). Błędne `N` to błąd wywołania (kod 2). Blokady i zapis: akapit o współbieżności niżej. Format: docs/interpreter.md §4.5. |
+| `-t`, `--tasma S[:N]:PLIK` | Stacja taśmowa S (`A`–`H` lub `0`–`7`) z kompletem szpul (opcję można powtarzać albo podać kilka taśm po przecinku: `-t A:p.tape,B:2:q.tape`; nazwy plików z przecinkiem nie są obsługiwane). `N` (0–99) jak w `BLOK(N)`: szpule o numerach 0…N, więc `-t A:3:plik_a.xxx` to 4 szpule w `plik_a.0.xxx` … `plik_a.3.xxx` (numer przed ostatnim rozszerzeniem; bez rozszerzenia `plik.0`…). Na starcie wczytywane są istniejące pliki (brak = pusta szpula) i zakładana szpula 0. `ZMIEN` przełącza cyklicznie 0 → 1 → … → N → 0. `-t S:PLIK` bez liczby to jedna szpula w `PLIK` (bez numeru). Błędne `N` to błąd wywołania (kod 2). Blokady i zapis: akapit o współbieżności niżej. Format: docs/interpreter.md §4.5. |
 | `-b`, `--beben N:PLIK` | Bęben trwały: na starcie wczytany z pliku, na końcu zapisany (słowa 24-bitowe po 3 bajty, big-endian). Brak pliku oznacza bęben pusty. Plik jest blokowany na czas działania. |
 | `-b`, `--beben R:M[:PLIK]` | Bęben „rzeczywisty”: `M` to pojemność fizyczna bębnów (`R:64k`, `R:2x32k`, `R:3x64k` albo liczba słów). Obszar danych = `M` − system (23 152 słowa, JL: 65 536 − `BEB` 42 384) − program wynikowy na bębnie (obrazy kodu wszystkich rozdziałów i dane początkowe tablic). Program jest w tym celu kompilowany (bez wykonania, także z `--interpretuj`). Gdy danych nie zostaje albo plik jest większy od obszaru, błąd wywołania z bilansem: `bębny 3 × 64k = 196 608, system 23 152, kod 62 725, dane 110 731`. Zdanie czołówki `BEBEN : k` nie jest obsługiwane. |
-| `--czekaj S` | Czekanie najwyżej S sekund (może być ułamek) na plik bębna lub szpuli zajęty przez inny proces; `0` = bez czekania. Domyślnie czeka bez limitu. Przekroczenie przy starcie: „plik zajęty: …”, kod 2; przy `ZMIEN`: błąd wykonania (kod 1). |
-| `--limit S:N`, `--limit K:N` | Limit czasu (`S:2` = 2 s, ułamki dozwolone, `S:0.5`) albo kroków (`K:20k` = 20 000; przyrostki `k` = ×1000, `M` = ×1 000 000). Opcję można podać dwa razy (czas i kroki naraz), każdy rodzaj najwyżej raz; kończy ten limit, który padnie pierwszy. `0` = bez tego limitu; goła liczba (`--limit 5`) jest błędem. Czas pracy programu nie obejmuje oczekiwania na wejście ani na blokady plików (`--czekaj`). Domyślnie `S:60`, bez limitu kroków. Po przekroczeniu błąd wykonania (kod 1; w POST MORTEM przyczyna 513). Także `limit=` w `sako.ini`; wbudowywane w plik `-z`. |
+| `--limit S:N,K:N,C:N` | Lista po przecinku (opcję można też powtarzać; każdy rodzaj najwyżej raz). `S:` limit czasu: liczba całkowita sekund (`S:2`) albo milisekund z przedrostkiem `m` (`S:500m`), ułamek (`S:0.5`) to błąd z podpowiedzią. `K:` limit kroków (`K:20k` = 20 000; przyrostki `k` = ×1000, `M` = ×1 000 000). `C:` najdłuższe czekanie na plik bębna lub szpuli zajęty przez inny proces (jak `S:`, np. `C:5`, `C:200m`; `C:0` = nie czekaj; domyślnie bez limitu); przekroczenie przy starcie: „plik zajęty: …”, kod 2, przy `ZMIEN` błąd wykonania (kod 1). Kończy ten limit z `S` i `K`, który padnie pierwszy. `0` = bez tego limitu; goła liczba (`--limit 5`) jest błędem. Czas pracy programu nie obejmuje oczekiwania na wejście ani na blokady plików. **Interakcja:** każdy odczyt ze standardowego wejścia (dane nie z `-d` ani z `DANE`) zeruje liczniki kroków i czasu, więc `S` i `K` dotyczą odcinka między odczytami. Domyślnie `S:60`, bez limitu kroków. Po przekroczeniu błąd wykonania (kod 1; w POST MORTEM przyczyna 513). Także `limit=` w `sako.ini` (np. `limit = S:2,K:20k,C:5`); wbudowywane w plik `-z`. |
 | `--postmortem` | Po zakończeniu wypisuje wartości zmiennych programu głównego (bloki do 15 elementów). |
 | `-m`, `--maszyna PLIK` | Plik konfiguracji maszyny. Bez tej opcji używany jest `sako.ini` z bieżącego katalogu, jeśli istnieje. |
 | *(domyślnie)* | **Kompilacja**: program jest tłumaczony na kod maszynowy ZAM-41 i wykonywany na emulatorze procesora. Obsługuje cały język (rozdziały, podprogramy, bęben, taśmy, `CZYTAJ`, zdania logiczne jako rozkazy, POST MORTEM, wielokrotne `PROGRAM`); obraz musi się zmieścić w pamięci adresowalnej 32768 słów, inaczej kompilator odmawia (błąd translacji 99 albo „nieobsługiwane przez kompilator (K5)”), a komunikat kończy się podpowiedzią o `--interpretuj` ([docs/kompilator.md](docs/kompilator.md) §12). Limit kroków (`--limit K:N`) liczy rozkazy emulatora. |
 | `--interpretuj` | Eksperymentalne: wykonanie interpreterem zamiast kompilatora (bez limitu rozmiaru programu). Z `-z` buduje plik z tekstem programu (`SAKOEXE1`). |
 | `-k`, `--kompiluj` | Przestarzałe, eksperymentalne: przyjmowane bez skutku (kompilacja jest domyślna); z `--interpretuj` to błąd wywołania. |
-| `--sas PLIK` | Zapisuje listing SAS skompilowanego programu (wymusza kompilację; z `--interpretuj` błąd wywołania). |
+| `--do-sas PLIK` | Zapisuje listing SAS skompilowanego programu (wymusza kompilację; z `--interpretuj` błąd wywołania). |
 | `-z`, `--zbuduj PLIK` | Zamiast uruchomić program, buduje samodzielny plik wykonywalny (niżej). Domyślnie program jest tłumaczony przy budowie i plik uruchamia obraz kodu ZAM-41 bez parsowania (`SAKOEXE2`); z `--interpretuj` plik niesie tekst programu (`SAKOEXE1`). Bęben, taśmy, klucze, limit i dane w obu wariantach jak niżej. |
-| `--pomoc [TEMAT]` | Pomoc po polsku, w sekcjach (Uruchamianie, Dane i wydruk, Bęben, Taśmy, Limity, Plik wykonywalny, Tryby, `sako.ini`). `TEMAT` to nazwa sekcji albo opcja (`--pomoc -t`, `--pomoc tasmy`, `--pomoc ini`) i wypisuje tylko tę sekcję; nieznany temat wypisuje listę tematów (kod 2). Bez argumentów `sako` wypisuje krótkie użycie ze wskazówką o `--pomoc`. |
-| `--help` | Ta sama pomoc po angielsku. Opcji `-h` nie ma. |
+| `--pomoc [TEMAT]` | Pomoc po polsku. Bez argumentu jeden ekran (ok. 25 wierszy: parametry pogrupowane, 1–2 wiersze na parametr). `TEMAT` to nazwa sekcji albo opcja, z myślnikami lub bez (`--pomoc beben`, `--pomoc --beben`, `-t`, `limit`, `ini`) i wypisuje opis jednego tematu; `--pomoc wszystko` (też `all`, `'*'`) wypisuje pełną pomoc w sekcjach; nieznany temat wypisuje listę tematów (kod 2). Bez żadnych argumentów `sako` wypisuje trzy wiersze (`sako [...] program.sako`, `--help`, `--pomoc`) i kończy się kodem 2. |
+| `--help [X]` | To samo po angielsku (krótka, `--help X`, `--help all`). Opcji `-h` nie ma. |
 | `--wersja` | Wypisuje numer wersji (jeden wiersz, sama liczba). |
 
 Wynik programu idzie na standardowe wyjście, komunikaty o błędach na standardowe wyjście błędów.
@@ -82,9 +81,8 @@ Wynik programu idzie na standardowe wyjście, komunikaty o błędach na standard
 ```ini
 beben = 40k          ; jak -b (opcja wiersza poleceń ma pierwszeństwo)
 tasma_a = 3:tasma.bin  ; jak -t A:3:tasma.bin, też samo PLIK (klucze tasma_a … tasma_h)
-czekaj = 5           ; jak --czekaj (sekundy; opcja ma pierwszeństwo)
-postmortem = tak     ; tak/1/true/yes/on = jak --postmortem, nie/0/false/no/off = wyłączony; inna wartość to błąd
-limit = S:2,K:20k   ; jak --limit (kilka wartości po przecinku)
+postmortem = tak     ; tak = jak --postmortem, nie = wyłączony; inna wartość to błąd
+limit = S:2,K:20k,C:5  ; jak --limit (lista po przecinku; C: = czekanie na zajęte pliki)
 klucze = 1,5,7       ; włączone klucze pulpitu (numery 0-23) dla GDY KLUCZ
 ```
 
@@ -97,9 +95,9 @@ sako -z prog -d dane.txt -b 40k -t A:1:tasma.bin --postmortem prog.sako
 ./prog < dane.txt
 ```
 
-Do pliku trafiają: program, zawartość pliku `-d`, `klucze`, `postmortem`, `czekaj`, `limit` oraz bęben i taśmy jako ustawienia domyślne (rozmiar bębna, ścieżki plików i liczba szpul kompletu, nie zawartość plików), z `sako.ini`/`-m` i z opcji. Uruchomiony plik przyjmuje `-d PLIK`, `-b N[:PLIK]`, `-t S[:N]:PLIK`, `--czekaj S`, `--limit S:N|K:N`, `--postmortem`, które nadpisują wbudowane wartości.
+Do pliku trafiają: program, zawartość pliku `-d`, `klucze`, `postmortem`, `limit` (S, K, C) oraz bęben i taśmy jako ustawienia domyślne (rozmiar bębna, ścieżki plików i liczba szpul kompletu, nie zawartość plików), z `sako.ini`/`-m` i z opcji. Uruchomiony plik przyjmuje `-d PLIK`, `-b N[:PLIK]`, `-t S[:N]:PLIK`, `--limit S:N,K:N,C:N`, `--postmortem`, które nadpisują wbudowane wartości.
 
-Współbieżność (kilka procesów naraz, np. CGI, na tych samych plikach): dostęp do pliku bębna lub szpuli chroni wyłączna blokada na osobnym pliku `PLIK.lock` obok niego (tworzonym, jeśli go nie ma; zostaje po zakończeniu programu, można go zostawić). Blokada obejmuje cały dostęp do `PLIK`: wczytanie i zapis. Bęben jest blokowany przez cały czas działania. Z kompletu szpul blokowana jest tylko szpula założona na stacji: na starcie szpula 0 każdego kompletu, przy `ZMIEN` zdejmowana szpula jest zapisywana i zwalniana, a następna blokowana i wczytywana świeżo z dysku (inny proces mógł ją zmienić). Zapis jest atomowy (plik tymczasowy `PLIK.tmp`, `sync_all`, `rename` przy trzymanej blokadzie), więc przerwany proces nie zostawia uciętego pliku. Zapisywane są tylko pliki zmienione w trakcie działania (szpula tylko do odczytu może leżeć w katalogu bez prawa zapisu, jeśli program jej nie zmienia). Błąd zapisu jednego pliku nie przerywa zapisu pozostałych; wypisywane są wszystkie błędy, a kod wyjścia jest taki jak dla błędu programu, jeśli był, inaczej 2. Błąd wykonania nie wstrzymuje zapisu (stan z chwili błędu też trafia do plików). Kolejność zakładania blokad na starcie jest stała: bęben, potem stacje A–H, co wyklucza zakleszczenie przy starcie. Przy `ZMIEN` zakleszczenie dwóch programów jest możliwe (każdy trzyma szpulę, której chce drugi); chroni przed nim `--czekaj`. Pliki bez `-b`/`-t` (pamięć) nie są blokowane.
+Współbieżność (kilka procesów naraz, np. CGI, na tych samych plikach): dostęp do pliku bębna lub szpuli chroni wyłączna blokada na osobnym pliku `PLIK.lock` obok niego (tworzonym, jeśli go nie ma; zostaje po zakończeniu programu, można go zostawić). Blokada obejmuje cały dostęp do `PLIK`: wczytanie i zapis. Bęben jest blokowany przez cały czas działania. Z kompletu szpul blokowana jest tylko szpula założona na stacji: na starcie szpula 0 każdego kompletu, przy `ZMIEN` zdejmowana szpula jest zapisywana i zwalniana, a następna blokowana i wczytywana świeżo z dysku (inny proces mógł ją zmienić). Zapis jest atomowy (plik tymczasowy `PLIK.tmp`, `sync_all`, `rename` przy trzymanej blokadzie), więc przerwany proces nie zostawia uciętego pliku. Zapisywane są tylko pliki zmienione w trakcie działania (szpula tylko do odczytu może leżeć w katalogu bez prawa zapisu, jeśli program jej nie zmienia). Błąd zapisu jednego pliku nie przerywa zapisu pozostałych; wypisywane są wszystkie błędy, a kod wyjścia jest taki jak dla błędu programu, jeśli był, inaczej 2. Błąd wykonania nie wstrzymuje zapisu (stan z chwili błędu też trafia do plików). Kolejność zakładania blokad na starcie jest stała: bęben, potem stacje A–H, co wyklucza zakleszczenie przy starcie. Przy `ZMIEN` zakleszczenie dwóch programów jest możliwe (każdy trzyma szpulę, której chce drugi); chroni przed nim `--limit C:N`. Pliki bez `-b`/`-t` (pamięć) nie są blokowane.
 
 **Kody wyjścia:**
 
@@ -107,7 +105,7 @@ Współbieżność (kilka procesów naraz, np. CGI, na tych samych plikach): dos
 |---|---|
 | 0 | program zakończony |
 | 1 | błąd programu (błędy miękkie, np. `BC`, `XZ`, nie zmieniają kodu 0; są wypisywane na stderr po zakończeniu jako 64 gwiazdki, kod i wiersz): składnia, błąd translacji, błąd wykonania, przekroczony limit kroków lub czasu |
-| 2 | błąd wywołania lub pliku (zła opcja, brak pliku, zły plik `sako.ini`, plik zajęty po `--czekaj`, błąd zapisu) |
+| 2 | błąd wywołania lub pliku (zła opcja, brak pliku, zły plik `sako.ini`, plik zajęty po upływie `C:`, błąd zapisu) |
 | 3 | program używa czegoś, czego interpreter nie obsługuje (np. `SDY` we wstawce SAS) |
 
 ### Przykład

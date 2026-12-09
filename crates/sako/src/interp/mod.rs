@@ -206,6 +206,11 @@ impl std::fmt::Debug for AbortCheck {
     }
 }
 
+/// Znacznik gospodarza „wyzeruj licznik kroków”: gospodarz ustawia go na `true` po odczycie
+/// ze standardowego wejścia (interakcja z użytkownikiem), rdzeń zeruje licznik przy następnym
+/// kroku i opuszcza znacznik.
+pub type StepReset = Rc<std::cell::Cell<bool>>;
+
 /// Klucz zmiennej lub bloku (4 znaki) jako liczba.
 fn key4(n: &Name) -> NameKey {
     n.key4()
@@ -245,6 +250,7 @@ pub struct Interp<'p> {
     max_steps: u64,
     /// Przerwanie z zewnątrz (limit czasu), sprawdzane co 1024 kroki.
     abort: Option<AbortCheck>,
+    step_reset: Option<StepReset>,
     /// Rejestr kluczy: bit `n` = klucz `n` w stanie 1 [G 105].
     keys: u32,
     /// Czołówka miała `KLUCZE`: ma pierwszeństwo przed [`Interp::set_default_keys`] [10 §2.4].
@@ -520,6 +526,7 @@ impl<'p> Interp<'p> {
             console_log: String::new(),
             max_steps: DEFAULT_MAX_STEPS,
             abort: None,
+            step_reset: None,
             keys: header_keys.unwrap_or(0),
             keys_from_header: header_keys.is_some(),
             inits: inits_v,
@@ -555,6 +562,11 @@ impl<'p> Interp<'p> {
     /// Ustawia wywołanie zwrotne przerwania (limit czasu mierzony przez gospodarza).
     pub fn set_abort_check(&mut self, check: Option<AbortCheck>) {
         self.abort = check;
+    }
+
+    /// Ustawia znacznik zerowania licznika kroków ([`StepReset`]).
+    pub fn set_step_reset(&mut self, flag: Option<StepReset>) {
+        self.step_reset = flag;
     }
 
     /// Ustawia klucze domyślne (opcja CLI, plik konfiguracji); czołówka `KLUCZE` ma pierwszeństwo

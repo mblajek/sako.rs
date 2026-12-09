@@ -50,7 +50,7 @@ fn drum_busy_with_zero_wait_fails_then_succeeds() {
     let held = open(&drum);
     held.lock().unwrap();
     let o = Command::new(SAKO)
-        .args(["--czekaj", "0", "-b", &spec])
+        .args(["--limit", "C:0", "-b", &spec])
         .arg(&prog)
         .output()
         .unwrap();
@@ -58,7 +58,7 @@ fn drum_busy_with_zero_wait_fails_then_succeeds() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("plik zajęty"));
     held.unlock().unwrap();
     let o = Command::new(SAKO)
-        .args(["--czekaj", "0", "-b", &spec])
+        .args(["--limit", "C:0", "-b", &spec])
         .arg(&prog)
         .output()
         .unwrap();
@@ -91,7 +91,7 @@ fn timeout_wait_gives_up_and_ini_key_works() {
     let d = dir("timeout");
     let (drum, prog, ini) = (d.join("b.bin"), d.join("p.sako"), d.join("m.ini"));
     std::fs::write(&prog, "KONIEC\n").unwrap();
-    std::fs::write(&ini, "czekaj = 0.2\n").unwrap();
+    std::fs::write(&ini, "limit = C:200m\n").unwrap();
     let held = open(&drum);
     held.lock().unwrap();
     let t = std::time::Instant::now();
@@ -153,7 +153,7 @@ fn zmien_into_busy_reel_is_runtime_error() {
     let held = open(&d.join("t.1.bin"));
     held.lock().unwrap();
     let o = Command::new(SAKO)
-        .args(["--czekaj", "0", "-t", &format!("A:1:{}", base.display())])
+        .args(["--limit", "C:0", "-t", &format!("A:1:{}", base.display())])
         .arg(&prog)
         .output()
         .unwrap();
@@ -172,7 +172,7 @@ fn bundle_embeds_wait_default() {
     assert!(Command::new(SAKO)
         .arg("-z")
         .arg(&exe)
-        .args(["--czekaj", "0", "-b", &spec])
+        .args(["--limit", "C:0", "-b", &spec])
         .arg(&prog)
         .status()
         .unwrap()

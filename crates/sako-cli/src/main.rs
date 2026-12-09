@@ -1,14 +1,14 @@
 //! Wiersz poleceń programu SAKO (docs/interpreter.md §4.5):
-//! `sako [--interpretuj] [--sas PLIK] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK]… [--czekaj S] [--limit S:N|K:N] [--postmortem] kod.sako`.
+//! `sako [--interpretuj] [--do-sas PLIK] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK[,…]]… [--limit S:N,K:N,C:N] [--postmortem] kod.sako`.
 //! Domyślnie program jest kompilowany do kodu ZAM-41 i wykonywany na emulatorze;
 //! `--interpretuj` (eksperymentalne) wykonuje go interpreterem, `-k` jest przestarzałe i bez skutku,
-//! `--sas PLIK` zapisuje listing SAS (wymusza kompilację). `--pomoc [TEMAT]`, `--help`, `--wersja`: moduł `help`.
+//! `--do-sas PLIK` zapisuje listing SAS (wymusza kompilację). `--pomoc [TEMAT]`, `--help`, `--wersja`: moduł `help`.
 //! Z `-z PLIK` zamiast uruchomić program buduje samodzielny plik wykonywalny (§8.3).
 //!
 //! Wynik programu idzie na stdout, błędy na stderr. Kod wyjścia: 0 = program zakończony,
 //! 1 = błąd programu (składnia, typ, błąd wykonania), 2 = błąd wywołania lub pliku,
 //! 3 = program używa czegoś, czego ten etap interpretera jeszcze nie obsługuje.
-//! Plik zajęty przez inny proces po upływie `--czekaj` przy starcie to błąd pliku (2),
+//! Plik zajęty przez inny proces po upływie `C:` przy starcie to błąd pliku (2),
 //! a przy `ZMIEN` błąd wykonania (1).
 
 mod bundle;
@@ -17,7 +17,7 @@ mod files;
 mod help;
 mod ini;
 
-use files::{parse_wait, wait_text, Wait};
+use files::Wait;
 
 use sako::interp::{ErrorKind, Input, Output, StringInput};
 use sako::runner::{run_program, Phase, RunSettings};
@@ -32,6 +32,9 @@ type InputError = std::rc::Rc<std::cell::RefCell<Option<String>>>;
 /// `S:` [docs/interpreter.md §4.5]: limit mierzy pracę programu, nie czekanie.
 type Pause = std::rc::Rc<std::cell::Cell<std::time::Duration>>;
 
+/// Początek odmierzania limitu czasu `S:`; odczyt ze standardowego wejścia przesuwa go na „teraz”.
+type Start = std::rc::Rc<std::cell::Cell<Option<std::time::Instant>>>;
+
 /// Wejście z dowolnego `BufRead` (stdin, plik). BOM UTF-8 na początku danych jest usuwany
 /// [docs/interpreter.md §4.1].
 struct ReaderInput<R: BufRead> {
@@ -40,11 +43,14 @@ struct ReaderInput<R: BufRead> {
     error: InputError,
     name: String,
     pause: Pause,
+    /// Tylko standardowe wejście: po odczycie zeruje czas i kroki.
+    restart: Option<(Start, sako::interp::StepReset)>,
 }
 
 impl<R: BufRead> ReaderInput<R> {
     fn new(reader: R, name: &str, error: InputError, pause: Pause) -> Self {
         ReaderInput {
+            restart: None,
             pause,
             reader,
             first: true,
@@ -63,6 +69,11 @@ impl<R: BufRead> Input for ReaderInput<R> {
         let started = std::time::Instant::now();
         let read = self.reader.read_until(b'\n', &mut b);
         self.pause.set(self.pause.get() + started.elapsed());
+        if let Some((start, steps)) = &self.restart {
+            start.set(Some(std::time::Instant::now()));
+            self.pause.set(std::time::Duration::ZERO);
+            steps.set(true);
+        }
         match read {
             Ok(0) => None,
             Ok(_) => {
@@ -111,12 +122,11 @@ struct Args {
     drum: Option<String>,
     tapes: Vec<String>,
     postmortem: bool,
-    wait: Option<Wait>,
     limit: Limits,
     build: Option<String>,
     /// Kompilator (domyślnie) zamiast interpretera (`--interpretuj`).
     compile: bool,
-    /// `--sas PLIK`: listing SAS.
+    /// `--do-sas PLIK`: listing SAS.
     sas: Option<String>,
     program: String,
 }
@@ -222,46 +232,69 @@ fn parse_tape(spec: &str) -> Result<TapeSpec, String> {
     })
 }
 
-/// Limity uruchomienia: czas (sekundy) i kroki; `None` = nie podano (domyślny), `Some(0)` = bez
-/// tego limitu [docs/interpreter.md §4.5].
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// Limity uruchomienia: czas (milisekundy), kroki i czekanie na zajęte pliki (milisekundy);
+/// `None` = nie podano (domyślny), `Some(0)` = bez limitu (dla `C:` = nie czekaj)
+/// [docs/interpreter.md §4.5].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Limits {
-    secs: Option<f64>,
+    millis: Option<u64>,
     steps: Option<u64>,
+    wait: Option<u64>,
 }
 
-/// Domyślny limit czasu w sekundach (oryginał miał limit czasu, przyczyna 513 [10 §3.4]).
-const DEFAULT_SECS: f64 = 60.0;
+/// Domyślny limit czasu w milisekundach (oryginał miał limit czasu, przyczyna 513 [10 §3.4]).
+const DEFAULT_MILLIS: u64 = 60_000;
+
+/// Czas w tekście: `2` = 2 s, `500m` = 500 ms (przedrostek SI `m`); bez ułamków.
+fn fmt_millis(ms: u64) -> String {
+    if ms.is_multiple_of(1000) {
+        (ms / 1000).to_string()
+    } else {
+        format!("{ms}m")
+    }
+}
 
 impl Limits {
     /// Składniki `other` (podane) wygrywają ze składnikami `self`.
     fn or(self, other: Limits) -> Limits {
         Limits {
-            secs: other.secs.or(self.secs),
+            millis: other.millis.or(self.millis),
             steps: other.steps.or(self.steps),
+            wait: other.wait.or(self.wait),
         }
     }
 
-    /// Tekst w składni `--limit` (do ładunku `-z`), np. `S:2,K:20000`.
+    /// Czekanie na zajęte pliki: domyślnie bez limitu.
+    fn wait(self) -> Wait {
+        self.wait.map_or(Wait::Forever, |ms| {
+            Wait::Max(std::time::Duration::from_millis(ms))
+        })
+    }
+
+    /// Tekst w składni `--limit` (do ładunku `-z`), np. `S:2,K:20000,C:500m`.
     fn to_text(self) -> Option<String> {
         let mut v = Vec::new();
-        if let Some(s) = self.secs {
-            v.push(format!("S:{s}"));
+        if let Some(s) = self.millis {
+            v.push(format!("S:{}", fmt_millis(s)));
         }
         if let Some(k) = self.steps {
             v.push(format!("K:{k}"));
+        }
+        if let Some(c) = self.wait {
+            v.push(format!("C:{}", fmt_millis(c)));
         }
         (!v.is_empty()).then(|| v.join(","))
     }
 }
 
-/// Składnia `--limit`: `S:sekundy` (ułamki dozwolone) albo `K:kroki` (przyrostki `k`/`K` = ×1000,
-/// `m`/`M` = ×1 000 000); oba rodzaje po przecinku, każdy najwyżej raz; `0` = bez tego limitu.
-/// Goła liczba to błąd (nie wiadomo, czy to sekundy, czy kroki).
+/// Składnia `--limit`: lista po przecinku `S:czas`, `K:kroki`, `C:czas`, każdy rodzaj najwyżej
+/// raz. Czas to liczba całkowita sekund z opcjonalnym przedrostkiem `m` (mili): `2`, `500m`;
+/// ułamki są błędem. Kroki: przyrostki `k`/`K` = ×1000, `m`/`M` = ×1 000 000. `0` = bez limitu
+/// (`C:0` = nie czekaj). Goła liczba to błąd (nie wiadomo, jaki rodzaj).
 fn parse_limit(v: &str) -> Result<Limits, String> {
     let bad = |why: &str| {
         format!(
-            "zły limit „{v}” ({why}; oczekiwano S:sekundy lub K:kroki, np. S:2, K:20k, S:0.5,K:3M)"
+            "zły limit „{v}” ({why}; oczekiwano S:czas, K:kroki, C:czas po przecinku, np. S:2,K:20k,C:5; czas to liczba całkowita z opcjonalnym m, np. S:500m)"
         )
     };
     let mut l = Limits::default();
@@ -269,22 +302,39 @@ fn parse_limit(v: &str) -> Result<Limits, String> {
         let part = part.trim();
         let Some((kind, val)) = part.split_once(':') else {
             return Err(bad(if part.parse::<f64>().is_ok() {
-                "goła liczba nie wskazuje rodzaju: S:sekundy albo K:kroki, bez limitu to S:0 / K:0"
+                "goła liczba nie wskazuje rodzaju: S:czas, K:kroki albo C:czas, bez limitu to S:0 / K:0"
             } else {
-                "brak S: lub K:"
+                "brak S:, K: lub C:"
             }));
         };
         let val = val.trim().replace('_', "");
+        let time = |what: &str| -> Result<u64, String> {
+            let (digits, mult) = match val.strip_suffix('m') {
+                Some(d) => (d, 1),
+                None => (&val[..], 1000),
+            };
+            if digits.contains(['.', ',']) {
+                return Err(bad(&format!(
+                    "{what} bez ułamków; ułamek sekundy podaj w milisekundach, np. S:500m zamiast S:0.5"
+                )));
+            }
+            let n: u64 = digits
+                .parse()
+                .map_err(|_| bad(&format!("zła liczba: {what}")))?;
+            n.checked_mul(mult).ok_or_else(|| bad("za duża liczba"))
+        };
         match kind.trim().to_uppercase().as_str() {
             "S" => {
-                if l.secs.is_some() {
+                if l.millis.is_some() {
                     return Err(bad("S: podano dwa razy"));
                 }
-                let s: f64 = val.parse().map_err(|_| bad("zła liczba sekund"))?;
-                if !s.is_finite() || s < 0.0 {
-                    return Err(bad("sekundy muszą być liczbą nieujemną"));
+                l.millis = Some(time("sekundy")?);
+            }
+            "C" => {
+                if l.wait.is_some() {
+                    return Err(bad("C: podano dwa razy"));
                 }
-                l.secs = Some(s);
+                l.wait = Some(time("czekanie")?);
             }
             "K" => {
                 if l.steps.is_some() {
@@ -304,11 +354,11 @@ fn parse_limit(v: &str) -> Result<Limits, String> {
     Ok(l)
 }
 
-/// `tak`/`nie` i warianty; inna wartość to błąd, a nie ciche „nie”.
+/// `tak` / `nie` (wielkość liter bez znaczenia); inna wartość to błąd, a nie ciche „nie”.
 fn parse_bool(v: &str) -> Option<bool> {
     match v.trim().to_lowercase().as_str() {
-        "tak" | "1" | "true" | "yes" | "on" => Some(true),
-        "nie" | "0" | "false" | "no" | "off" => Some(false),
+        "tak" => Some(true),
+        "nie" => Some(false),
         _ => None,
     }
 }
@@ -316,7 +366,7 @@ fn parse_bool(v: &str) -> Option<bool> {
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let (mut data, mut machine, mut program) = (None, None, None);
     let (mut drum, mut postmortem, mut tapes) = (None, false, Vec::new());
-    let (mut build, mut wait, mut limit) = (None, None, Limits::default());
+    let (mut build, mut limit) = (None, Limits::default());
     let (mut interpret, mut k_seen, mut sas) = (false, false, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -325,19 +375,20 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "-m" | "--maszyna" => machine = Some(it.next().ok_or("brak PLIKU po -m")?.clone()),
             "-b" | "--beben" => drum = Some(it.next().ok_or("brak N po -b")?.clone()),
             "-t" | "--tasma" => {
-                let t = it.next().ok_or("brak S:PLIK po -t")?.clone();
-                parse_tape(&t)?;
-                tapes.push(t);
+                // Kilka taśm po przecinku w jednej opcji (`A:p.tape,B:2:q.tape`).
+                for t in it.next().ok_or("brak S:PLIK po -t")?.split(',') {
+                    parse_tape(t)?;
+                    tapes.push(t.to_string());
+                }
             }
             "-z" | "--zbuduj" => build = Some(it.next().ok_or("brak PLIKU po -z")?.clone()),
             // `-k` jest przestarzałe: kompilacja jest domyślna.
             "-k" | "--kompiluj" => k_seen = true,
             "--interpretuj" => interpret = true,
-            "--sas" => sas = Some(it.next().ok_or("brak PLIKU po --sas")?.clone()),
-            "--czekaj" => wait = Some(parse_wait(it.next().ok_or("brak S po --czekaj")?)?),
+            "--do-sas" => sas = Some(it.next().ok_or("brak PLIKU po --do-sas")?.clone()),
             "--limit" => {
                 limit = limit.or(parse_limit(
-                    it.next().ok_or("brak S:N lub K:N po --limit")?,
+                    it.next().ok_or("brak S:N, K:N lub C:N po --limit")?,
                 )?)
             }
             "--postmortem" => postmortem = true,
@@ -347,7 +398,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         }
     }
     if interpret && sas.is_some() {
-        return Err("--sas wymaga kompilacji i nie łączy się z --interpretuj".into());
+        return Err("--do-sas wymaga kompilacji i nie łączy się z --interpretuj".into());
     }
     if interpret && k_seen {
         return Err("-k (kompilacja) i --interpretuj wykluczają się".into());
@@ -361,7 +412,6 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         drum,
         tapes,
         postmortem,
-        wait,
         limit,
         program: program.ok_or("brak pliku programu")?,
     })
@@ -375,13 +425,11 @@ struct Settings {
     /// Komplety szpul stacji (`-t`, `tasma_a=`…`tasma_h=` w pliku konfiguracji).
     tapes: Vec<TapeSpec>,
     postmortem: bool,
-    /// Czekanie na zajęte pliki (`czekaj=`, `--czekaj`); `None` = bez limitu.
-    wait: Option<Wait>,
-    /// Limity (`limit=`, `--limit`); niepodane = domyślne, `0` = bez limitu.
+    /// Limity (`limit=`, `--limit`, w tym `C:` = czekanie na zajęte pliki); niepodane = domyślne, `0` = bez limitu.
     limit: Limits,
     /// Wykonanie przez kompilator i emulator ZAM-41 (domyślne; `--interpretuj` wyłącza).
     compile: bool,
-    /// `--sas`: plik listingu SAS.
+    /// `--do-sas`: plik listingu SAS.
     sas: Option<String>,
 }
 
@@ -415,12 +463,9 @@ fn load_settings(machine: Option<&str>) -> Result<Settings, String> {
     }
     // Nieznany klucz to najczęściej literówka (`beb=`): ostrzeżenie na stderr, bez przerywania.
     for (k, _) in &config.values {
-        let known = matches!(
-            k.as_str(),
-            "klucze" | "beben" | "czekaj" | "postmortem" | "limit"
-        ) || k
-            .strip_prefix("tasma_")
-            .is_some_and(|c| matches!(c, "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h"));
+        let known = matches!(k.as_str(), "klucze" | "beben" | "postmortem" | "limit")
+            || k.strip_prefix("tasma_")
+                .is_some_and(|c| matches!(c, "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h"));
         if !known {
             eprintln!("sako: {path}: nieznany klucz „{k}” (ignoruję)");
         }
@@ -432,16 +477,13 @@ fn load_settings(machine: Option<&str>) -> Result<Settings, String> {
     let postmortem = config
         .get("postmortem")
         .map(|v| {
-            parse_bool(v).ok_or_else(|| format!("{path}: zła wartość postmortem „{v}” (tak/nie)"))
+            parse_bool(v).ok_or_else(|| {
+                format!("{path}: zła wartość postmortem „{v}” (oczekiwano tak albo nie)")
+            })
         })
         .transpose()?
         .unwrap_or(false);
-    let wait = config
-        .get("czekaj")
-        .map(|v| parse_wait(v).map_err(|m| format!("{path}: {m}")))
-        .transpose()?;
     Ok(Settings {
-        wait,
         limit,
         keys,
         drum: config.get("beben").map(str::to_string),
@@ -503,7 +545,6 @@ fn main() -> ExitCode {
     settings.postmortem |= args.postmortem;
     settings.compile = args.compile;
     settings.sas = args.sas.clone();
-    settings.wait = args.wait.or(settings.wait);
     settings.limit = settings.limit.or(args.limit);
     let source = match std::fs::read_to_string(&args.program) {
         Ok(t) => t,
@@ -528,21 +569,17 @@ fn meta_option(argv: &[String]) -> Option<ExitCode> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "-d" | "--dane" | "-m" | "--maszyna" | "-b" | "--beben" | "-t" | "--tasma" | "-z"
-            | "--zbuduj" | "--sas" | "--czekaj" | "--limit" => {
+            | "--zbuduj" | "--do-sas" | "--limit" => {
                 it.next();
             }
-            "--pomoc" => {
-                let (text, known) = help::polish(it.next().map(String::as_str));
+            "--pomoc" | "--help" => {
+                let (text, known) = help::help(it.next().map(String::as_str), a == "--help");
                 if known {
                     print!("{text}");
                     return Some(ExitCode::SUCCESS);
                 }
                 eprint!("{text}");
                 return Some(ExitCode::from(2));
-            }
-            "--help" => {
-                print!("{}", help::full(true));
-                return Some(ExitCode::SUCCESS);
             }
             "--wersja" => {
                 print!("{}", help::version());
@@ -601,7 +638,6 @@ fn make_bundle(args: &Args) -> Result<(), String> {
         settings.drum = args.drum.clone();
     }
     add_tapes(&mut settings, &args.tapes)?;
-    settings.wait = args.wait.or(settings.wait);
     settings.limit = settings.limit.or(args.limit);
     if let Some(d) = &settings.drum {
         // `R:` wymaga programu, który się kompiluje; błąd (też bilansu) zgłaszamy już przy budowaniu.
@@ -629,7 +665,6 @@ fn make_bundle(args: &Args) -> Result<(), String> {
         drum: settings.drum.unwrap_or_default(),
         tapes: settings.tapes.iter().map(TapeSpec::to_text).collect(),
         postmortem: settings.postmortem || args.postmortem,
-        wait: settings.wait.and_then(wait_text),
         limit: settings.limit.to_text(),
     };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -665,7 +700,7 @@ fn same_file(a: &str, b: &str) -> bool {
 }
 
 /// Uruchomienie osadzonego programu. Argumenty (§8.3) nadpisują ustawienia domyślne:
-/// `-d PLIK` (dane zamiast osadzonych), `-b N[:PLIK]`, `-t S[:N]:PLIK`, `--czekaj S`, `--postmortem`.
+/// `-d PLIK` (dane zamiast osadzonych), `-b N[:PLIK]`, `-t S[:N]:PLIK`, `--limit`, `--postmortem`.
 /// Ustawienia z ładunku pliku wykonywalnego; uszkodzony ładunek to błąd, nie ciche domyślne.
 fn settings_from_payload(p: &bundle::Payload) -> Result<Settings, String> {
     Ok(Settings {
@@ -677,7 +712,6 @@ fn settings_from_payload(p: &bundle::Payload) -> Result<Settings, String> {
             .map(|t| parse_tape(t))
             .collect::<Result<_, _>>()?,
         postmortem: p.postmortem,
-        wait: p.wait.as_deref().map(parse_wait).transpose()?,
         limit: p
             .limit
             .as_deref()
@@ -719,17 +753,6 @@ fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
                 };
                 tape_specs.push(v);
             }
-            "--czekaj" => match it.next().map(|v| parse_wait(v)) {
-                Some(Ok(w)) => settings.wait = Some(w),
-                Some(Err(m)) => {
-                    eprintln!("sako: {m}");
-                    return ExitCode::from(2);
-                }
-                None => {
-                    eprintln!("sako: brak wartości po {a}");
-                    return ExitCode::from(2);
-                }
-            },
             "--limit" => match it.next().map(|v| parse_limit(v)) {
                 Some(Ok(l)) => settings.limit = settings.limit.or(l),
                 Some(Err(m)) => {
@@ -744,7 +767,7 @@ fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
             "--postmortem" => settings.postmortem = true,
             _ => {
                 eprintln!(
-                    "sako: nieznany argument {a}; dozwolone: -d PLIK, -b N[:PLIK], -t S[:N]:PLIK, --czekaj S, --limit S:N|K:N, --postmortem"
+                    "sako: nieznany argument {a}; dozwolone: -d PLIK, -b N[:PLIK], -t S[:N]:PLIK[,…], --limit S:N,K:N,C:N, --postmortem"
                 );
                 return ExitCode::from(2);
             }
@@ -778,18 +801,30 @@ fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
 
 /// Limit czasu mierzony tu, w gospodarzu (rdzeń nie używa `Instant`, bo WASM go nie ma);
 /// licznik rusza przy wywołaniu, a czas z `pause` (czekanie na wejście i blokady) jest odejmowany.
-/// `0` = bez limitu, brak = domyślne [`DEFAULT_SECS`].
-fn time_abort(secs: Option<f64>, pause: Pause) -> Option<sako::interp::AbortCheck> {
-    let secs = secs.unwrap_or(DEFAULT_SECS);
-    if secs == 0.0 {
+/// Odczyt ze standardowego wejścia przesuwa początek (`start`) i zeruje `pause`.
+/// `0` = bez limitu, brak = domyślne [`DEFAULT_MILLIS`].
+fn time_abort(
+    millis: Option<u64>,
+    pause: Pause,
+    start: &Start,
+) -> Option<sako::interp::AbortCheck> {
+    let millis = millis.unwrap_or(DEFAULT_MILLIS);
+    if millis == 0 {
         return None;
     }
-    let start = std::time::Instant::now();
-    let limit = std::time::Duration::try_from_secs_f64(secs).unwrap_or(std::time::Duration::MAX);
+    start.set(Some(std::time::Instant::now()));
+    let start = start.clone();
+    let limit = std::time::Duration::from_millis(millis);
     Some(sako::interp::AbortCheck(std::rc::Rc::new(move || {
-        (start.elapsed().saturating_sub(pause.get()) >= limit)
-            .then(|| format!("przekroczono limit czasu {secs} s"))
+        let from = start.get()?;
+        (from.elapsed().saturating_sub(pause.get()) >= limit)
+            .then(|| format!("przekroczono limit czasu {} s", fmt_millis_s(millis)))
     })))
+}
+
+/// Czas w sekundach do komunikatu (`2`, `0.5`).
+fn fmt_millis_s(ms: u64) -> String {
+    (ms as f64 / 1000.0).to_string()
 }
 
 /// Obraz programu do wyliczenia obszaru danych bębna `R:` (sama kompilacja, bez wykonania).
@@ -875,7 +910,7 @@ fn execute(
         (Some(img), Code::Source(_)) if settings.compile => Code::Image(img),
         (_, code) => code,
     };
-    let wait = settings.wait.unwrap_or(Wait::Forever);
+    let wait = settings.limit.wait();
     let pause = Pause::default();
     // Kolejność blokad stała: bęben, potem stacje A–H (unikanie zakleszczeń) [§4.5].
     // Plik krótszy niż N jest dopełniany zerami; nieistniejący = bęben pusty.
@@ -921,7 +956,10 @@ fn execute(
         }
     }
     // Zegar limitu czasu rusza dopiero po założeniu bębna (oczekiwanie na blokadę się nie liczy).
-    run.abort = time_abort(settings.limit.secs, pause.clone());
+    let start = Start::default();
+    let step_reset = sako::interp::StepReset::default();
+    run.step_reset = Some(step_reset.clone());
+    run.abort = time_abort(settings.limit.millis, pause.clone(), &start);
     let reels: Option<Box<dyn sako::interp::ReelStore>> = if settings.tapes.is_empty() {
         None
     } else {
@@ -946,12 +984,15 @@ fn execute(
                 pause.clone(),
             ))
         } else {
-            Box::new(ReaderInput::new(
+            // Odczyt ze standardowego wejścia to interakcja z użytkownikiem: zeruje limity S i K.
+            let mut input = ReaderInput::new(
                 std::io::BufReader::new(std::io::stdin()),
                 "stdin",
                 input_error.clone(),
                 pause.clone(),
-            ))
+            );
+            input.restart = Some((start.clone(), step_reset.clone()));
+            Box::new(input)
         })
     };
 
@@ -1066,12 +1107,12 @@ mod tests {
         assert!(k.compile && k.sas.is_none());
         let i = parse_args(&a(&["--interpretuj", "p.sako"])).unwrap();
         assert!(!i.compile);
-        assert!(parse_args(&a(&["--interpretuj", "--sas", "l.sas", "p.sako"])).is_err());
+        assert!(parse_args(&a(&["--interpretuj", "--do-sas", "l.sas", "p.sako"])).is_err());
         assert!(parse_args(&a(&["--interpretuj", "-k", "p.sako"])).is_err());
         assert!(parse_args(&a(&["-h", "p.sako"])).is_err());
-        let s = parse_args(&a(&["--sas", "l.sas", "p.sako"])).unwrap();
+        let s = parse_args(&a(&["--do-sas", "l.sas", "p.sako"])).unwrap();
         assert!(s.compile && s.sas.as_deref() == Some("l.sas"));
-        assert!(parse_args(&a(&["--sas"])).is_err());
+        assert!(parse_args(&a(&["--do-sas"])).is_err());
     }
 
     // docs/interpreter.md §4.5: `S:PLIK` (jedna szpula) i `S:N:PLIK` (szpule 0..=N).
@@ -1099,6 +1140,11 @@ mod tests {
         }
         let r = parse_args(&a(&["-t", "B:2:b.bin", "p.sako"])).unwrap();
         assert_eq!(r.tapes, ["B:2:b.bin"]);
+        let r = parse_args(&a(&["-t", "A:p.tape,B:2:q.tape", "-t", "C:r", "p.sako"])).unwrap();
+        assert_eq!(r.tapes, ["A:p.tape", "B:2:q.tape", "C:r"]);
+        assert!(parse_args(&a(&["-t", "A:p.tape,", "p.sako"])).is_err());
+        assert!(parse_args(&a(&["--czekaj", "1", "p.sako"])).is_err());
+        assert!(parse_args(&a(&["--sas", "l", "p.sako"])).is_err());
         assert!(parse_args(&a(&["-t", "B:100:b.bin", "p.sako"])).is_err());
         let spec = parse_tape("C:3:x.y").unwrap();
         assert_eq!(parse_tape(&spec.to_text()), Ok(spec));
@@ -1145,40 +1191,55 @@ mod tests {
 mod limit_tests {
     use super::*;
 
-    fn lim(s: Option<f64>, k: Option<u64>) -> Limits {
-        Limits { secs: s, steps: k }
+    fn lim(s: Option<u64>, k: Option<u64>, c: Option<u64>) -> Limits {
+        Limits {
+            millis: s,
+            steps: k,
+            wait: c,
+        }
     }
 
     #[test]
     fn parse_limit_forms() {
-        assert_eq!(parse_limit("S:2"), Ok(lim(Some(2.0), None)));
-        assert_eq!(parse_limit("s:0.5"), Ok(lim(Some(0.5), None)));
-        assert_eq!(parse_limit("K:20k"), Ok(lim(None, Some(20_000))));
-        assert_eq!(parse_limit("K:3M"), Ok(lim(None, Some(3_000_000))));
-        assert_eq!(parse_limit("K:1234"), Ok(lim(None, Some(1234))));
-        assert_eq!(parse_limit("S:2, K:20k"), Ok(lim(Some(2.0), Some(20_000))));
-        assert_eq!(parse_limit("S:0,K:0"), Ok(lim(Some(0.0), Some(0))));
+        assert_eq!(parse_limit("S:2"), Ok(lim(Some(2000), None, None)));
+        assert_eq!(parse_limit("s:500m"), Ok(lim(Some(500), None, None)));
+        assert_eq!(parse_limit("K:20k"), Ok(lim(None, Some(20_000), None)));
+        assert_eq!(parse_limit("K:3M"), Ok(lim(None, Some(3_000_000), None)));
+        assert_eq!(parse_limit("K:1234"), Ok(lim(None, Some(1234), None)));
+        assert_eq!(
+            parse_limit("S:2, K:20k,C:200m"),
+            Ok(lim(Some(2000), Some(20_000), Some(200)))
+        );
+        assert_eq!(
+            parse_limit("S:0,K:0,C:0"),
+            Ok(lim(Some(0), Some(0), Some(0)))
+        );
         for bad in [
             "",
             "2",
             "K:",
             "K:k",
             "K:1.5k",
+            "S:0.5",
+            "S:1,5",
             "S:inf",
             "S:-1",
+            "S:m",
+            "C:0.5",
             "Q:1",
             "K:99999999999999999999M",
         ] {
             let e = parse_limit(bad).unwrap_err();
             assert!(e.contains("zły limit"), "{bad}: {e}");
         }
+        assert!(parse_limit("S:0.5").unwrap_err().contains("S:500m"));
     }
 
     #[test]
     fn limit_syntax_strict() {
         // K:3m jak K:3M; goła liczba i powtórzony rodzaj to jasny błąd
-        assert_eq!(parse_limit("K:3m"), Ok(lim(None, Some(3_000_000))));
-        for bad in ["5", "0", "S:1,S:2", "K:1,K:2k"] {
+        assert_eq!(parse_limit("K:3m"), Ok(lim(None, Some(3_000_000), None)));
+        for bad in ["5", "0", "S:1,S:2", "K:1,K:2k", "C:1,C:2"] {
             let e = parse_limit(bad).unwrap_err();
             assert!(e.contains("zły limit"), "{bad}: {e}");
         }
@@ -1193,17 +1254,15 @@ mod limit_tests {
             ..Default::default()
         };
         assert!(settings_from_payload(&p).is_err());
-        p.limit = Some("S:2,K:20k".into());
+        p.limit = Some("S:2,K:20k,C:1".into());
         assert!(settings_from_payload(&p).is_ok());
-        p.wait = Some("x".into());
-        assert!(settings_from_payload(&p).is_err());
     }
 
     #[test]
     fn limit_text_roundtrip() {
-        let l = lim(Some(2.5), Some(20_000));
-        assert_eq!(l.to_text().as_deref(), Some("S:2.5,K:20000"));
-        assert_eq!(parse_limit("S:2.5,K:20000"), Ok(l));
+        let l = lim(Some(2500), Some(20_000), Some(3000));
+        assert_eq!(l.to_text().as_deref(), Some("S:2500m,K:20000,C:3"));
+        assert_eq!(parse_limit("S:2500m,K:20000,C:3"), Ok(l));
         assert_eq!(Limits::default().to_text(), None);
     }
 }

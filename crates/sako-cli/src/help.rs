@@ -1,5 +1,6 @@
-//! Pomoc wiersza poleceń: `--pomoc [TEMAT]` (po polsku), `--help` (to samo po angielsku),
-//! `--wersja` (docs/interpreter.md §4.5). Tekst jest podzielony na sekcje-tematy.
+//! Pomoc wiersza poleceń: `--pomoc [TEMAT]` (po polsku), `--help [TOPIC]` (to samo po angielsku),
+//! `--wersja` (docs/interpreter.md §4.5). Domyślnie jeden ekran; `--pomoc X` opisuje jeden temat,
+//! `--pomoc wszystko` (`all`, `*`) wypisuje wszystkie sekcje.
 
 /// Sekcja pomocy: nazwa tematu, przyjmowane nazwy (opcje i warianty bez polskich znaków),
 /// tekst polski i angielski.
@@ -13,7 +14,17 @@ pub struct Section {
 pub const SECTIONS: &[Section] = &[
     Section {
         name: "uruchamianie",
-        aliases: &["uruchamianie", "start", "uzycie"],
+        aliases: &[
+            "uruchamianie",
+            "start",
+            "uzycie",
+            "pomoc",
+            "--pomoc",
+            "help",
+            "--help",
+            "wersja",
+            "--wersja",
+        ],
         pl: "Uruchamianie
   sako [opcje] program.sako
 
@@ -22,7 +33,7 @@ pub const SECTIONS: &[Section] = &[
   błędów. Kod wyjścia: 0 = program zakończony, 1 = błąd programu (składnia, translacja,
   wykonanie, limit), 2 = błąd wywołania lub pliku, 3 = program używa czegoś, czego
   kompilator lub interpreter nie obsługuje.
-  Opcje: --pomoc [TEMAT] (ta pomoc), --help (help in English), --wersja (numer wersji).
+  Opcje: --pomoc [TEMAT|wszystko] (pomoc), --help (help in English), --wersja (numer wersji).
 
   Przykład:
     sako obliczenia.sako",
@@ -33,7 +44,7 @@ pub const SECTIONS: &[Section] = &[
   goes to stdout, error messages to stderr. Exit code: 0 = program finished, 1 = program
   error (syntax, translation, runtime, limit), 2 = usage or file error, 3 = the program
   uses something the compiler or interpreter does not support.
-  Options: --pomoc [TOPIC] (Polish help), --help (this help), --wersja (version number).
+  Options: --help [TOPIC|all] (this help), --pomoc (Polish help), --wersja (version number).
 
   Example:
     sako calc.sako",
@@ -51,6 +62,7 @@ pub const SECTIONS: &[Section] = &[
         pl: "Dane i wydruk
   -d, --dane PLIK     dane dla CZYTAJ; bez tej opcji dane idą ze standardowego wejścia
                       (program z własnymi danymi po wierszu DANE czyta tylko je)
+                      Każdy odczyt ze standardowego wejścia zeruje limity S i K (--pomoc limit).
       --postmortem    po zakończeniu wypisz wartości zmiennych programu głównego
                       (bloki do 15 elementów)
 
@@ -59,6 +71,8 @@ pub const SECTIONS: &[Section] = &[
         en: "Data and output
   -d, --dane FILE     data for CZYTAJ; without it, data is read from stdin
                       (a program with its own data after a DANE line reads only that)
+                      Every read from stdin resets the S and K limits (--help limit).
+                      Every read from stdin resets the S and K limits (--help limit).
       --postmortem    after the run print the values of the main program's variables
                       (blocks up to 15 elements)
 
@@ -72,7 +86,7 @@ pub const SECTIONS: &[Section] = &[
   -b, --beben N         bęben o pojemności N słów, tylko w pamięci (k = 1024; domyślnie 40k)
   -b, --beben N:PLIK    bęben trwały: na starcie wczytany z PLIKU, na końcu zapisany
                         (słowa 24-bitowe po 3 bajty, big-endian; brak pliku = bęben pusty).
-                        Plik jest blokowany na czas działania (zob. --pomoc limity: --czekaj).
+                        Plik jest blokowany na czas działania (zob. --pomoc limit: C:).
   -b, --beben R:M[:PLIK]  bęben „rzeczywisty”: M to pojemność fizyczna bębnów (R:64k, R:2x32k,
                         R:3x64k albo liczba słów). Obszar danych = M - system (23 152 słowa) -
                         program wynikowy na bębnie (obrazy kodu wszystkich rozdziałów i
@@ -89,7 +103,7 @@ pub const SECTIONS: &[Section] = &[
   -b, --beben N         drum of N words, in memory only (k = 1024; default 40k)
   -b, --beben N:FILE    persistent drum: loaded from FILE at start, saved at the end
                         (24-bit words, 3 bytes each, big-endian; missing file = empty drum).
-                        The file is locked while the program runs (see --pomoc limity: --czekaj).
+                        The file is locked while the program runs (see --help limit: C:).
   -b, --beben R:M[:FILE]  real drum: M is the physical drum capacity (R:64k, R:2x32k,
                         R:3x64k or a word count). Data area = M - system (23,152 words) -
                         compiled program on the drum (code images of all chapters plus
@@ -110,50 +124,62 @@ pub const SECTIONS: &[Section] = &[
   -t, --tasma S:PLIK      stacja taśmowa S (A-H albo 0-7), jedna szpula w PLIKU
   -t, --tasma S:N:PLIK    komplet szpul 0..N (N od 0 do 99) w plikach PLIK z numerem przed
                           ostatnim rozszerzeniem: A:3:tasma.bin = tasma.0.bin ... tasma.3.bin
-  Opcję można powtarzać (po jednej na stację). Istniejące pliki są wczytywane na starcie
+  Kilka taśm po przecinku w jednej opcji: -t A:p.tape,B:2:q.tape (opcję można też powtarzać).
+  Nazwy plików z przecinkiem nie są obsługiwane. Istniejące pliki są wczytywane na starcie
   (brak = pusta szpula), założona jest szpula 0; ZMIEN przełącza kolejno 0, 1, ... N, 0.
   Zapis tylko zmienionych szpul. Odpowiednik w sako.ini: tasma_a ... tasma_h.
 
   Przykład:
-    sako -t A:1:tasma_a.bin -t B:dane_b.bin program.sako",
+    sako -t A:1:tasma_a.bin,B:dane_b.bin program.sako",
         en: "Tapes
   -t, --tasma S:FILE      tape station S (A-H or 0-7), a single reel in FILE
   -t, --tasma S:N:FILE    set of reels 0..N (N from 0 to 99) in files FILE with the number
                           before the last extension: A:3:tape.bin = tape.0.bin ... tape.3.bin
-  The option may be repeated (one per station). Existing files are loaded at start (missing =
-  empty reel), reel 0 is mounted; ZMIEN switches 0, 1, ... N, 0. Only changed reels are
-  written. sako.ini equivalent: tasma_a ... tasma_h.
+  Several tapes separated by commas in one option: -t A:p.tape,B:2:q.tape (the option may also
+  be repeated). File names containing a comma are not supported. Existing files are loaded at
+  start (missing = empty reel), reel 0 is mounted; ZMIEN switches 0, 1, ... N, 0. Only changed
+  reels are written. sako.ini equivalent: tasma_a ... tasma_h.
 
   Example:
-    sako -t A:1:tape_a.bin -t B:data_b.bin program.sako",
+    sako -t A:1:tape_a.bin,B:data_b.bin program.sako",
     },
     Section {
         name: "limity",
-        aliases: &["limity", "limit", "--limit", "--czekaj", "czekaj"],
+        aliases: &["limity", "limit", "--limit", "czekaj", "czekanie"],
         pl: "Limity
-  --limit S:N    limit czasu w sekundach (ułamki dozwolone, S:0.5); domyślnie S:60
-  --limit K:N    limit kroków (przyrostki k = 1000, M = 1 000 000, np. K:20k);
-                 domyślnie bez limitu; przy kompilacji krokiem jest rozkaz emulatora
-  Opcję można podać dwa razy (czas i kroki); kończy ten limit, który padnie pierwszy.
-  0 = bez tego limitu. Goła liczba (--limit 5) jest błędem. Czas nie obejmuje czekania
-  na wejście ani na blokady plików. Przekroczenie: błąd wykonania, kod 1.
-  --czekaj S     czekaj najwyżej S sekund na plik bębna lub szpuli zajęty przez inny
-                 proces (ułamki dozwolone, 0 = nie czekaj; domyślnie bez limitu)
+  --limit S:N,K:N,C:N   lista po przecinku (opcję można też powtarzać)
+  S:N   limit czasu: liczba całkowita sekund (S:2) albo milisekund z przedrostkiem m (S:500m);
+        ułamek (S:0.5) jest błędem; domyślnie S:60
+  K:N   limit kroków (k = 1000, M = 1 000 000, np. K:20k); domyślnie bez limitu;
+        przy kompilacji krokiem jest rozkaz emulatora
+  C:N   najdłuższe czekanie na plik bębna lub szpuli zajęty przez inny proces (jak S:,
+        np. C:5, C:200m); C:0 = nie czekaj; domyślnie czeka bez limitu
+  0 = bez tego limitu. Goła liczba (--limit 5) jest błędem. Kończy ten limit z S i K, który
+  padnie pierwszy; przekroczenie to błąd wykonania, kod 1. Czas nie obejmuje czekania na
+  wejście ani na blokady plików.
+  Interakcja: każdy odczyt ze standardowego wejścia (dane nie z -d ani z DANE) zeruje
+  liczniki kroków i czasu, więc S i K dotyczą odcinka między kolejnymi odczytami.
+  W sako.ini: limit = S:2,K:20k,C:5.
 
   Przykład:
-    sako --limit S:2 --limit K:20k --czekaj 5 program.sako",
+    sako --limit S:2,K:20k,C:500m program.sako",
         en: "Limits
-  --limit S:N    time limit in seconds (fractions allowed, S:0.5); default S:60
-  --limit K:N    step limit (suffixes k = 1000, M = 1,000,000, e.g. K:20k);
-                 default none; when compiled, a step is one emulator instruction
-  The option may be given twice (time and steps); whichever is hit first ends the run.
-  0 = no such limit. A bare number (--limit 5) is an error. The time does not include
-  waiting for input or for file locks. Exceeding a limit is a runtime error, exit code 1.
-  --czekaj S     wait at most S seconds for a drum or reel file held by another process
-                 (fractions allowed, 0 = do not wait; default: wait forever)
+  --limit S:N,K:N,C:N   comma-separated list (the option may also be repeated)
+  S:N   time limit: whole seconds (S:2) or milliseconds with the suffix m (S:500m);
+        a fraction (S:0.5) is an error; default S:60
+  K:N   step limit (k = 1000, M = 1,000,000, e.g. K:20k); default none; when compiled,
+        a step is one emulator instruction
+  C:N   longest wait for a drum or reel file held by another process (like S:, e.g. C:5,
+        C:200m); C:0 = do not wait; default: wait forever
+  0 = no such limit. A bare number (--limit 5) is an error. Whichever of S and K is hit first
+  ends the run; exceeding a limit is a runtime error, exit code 1. The time does not include
+  waiting for input or for file locks.
+  Interaction: every read from stdin (data not from -d or DANE) resets the step and time
+  counters, so S and K apply to the stretch between consecutive reads.
+  In sako.ini: limit = S:2,K:20k,C:5.
 
   Example:
-    sako --limit S:2 --limit K:20k --czekaj 5 program.sako",
+    sako --limit S:2,K:20k,C:500m program.sako",
     },
     Section {
         name: "zbuduj",
@@ -162,10 +188,10 @@ pub const SECTIONS: &[Section] = &[
   -z, --zbuduj PLIK   zamiast uruchamiać program, zbuduj samodzielny plik wykonywalny
                       (kopia sako z dopisanym kodem maszynowym ZAM-41; z --interpretuj:
                       z dopisanym tekstem programu)
-  Do pliku trafiają: program, zawartość pliku -d, klucze, postmortem, czekaj, limit oraz
+  Do pliku trafiają: program, zawartość pliku -d, klucze, postmortem, limity (S, K, C) oraz
   bęben i taśmy jako ustawienia domyślne (rozmiar, ścieżki), z sako.ini/-m i z opcji.
   Uruchomiony plik zachowuje się jak `sako program.sako` i przyjmuje -d, -b, -t,
-  --czekaj, --limit, --postmortem, które nadpisują wbudowane wartości.
+  --limit, --postmortem, które nadpisują wbudowane wartości.
 
   Przykład:
     sako -z obliczenia -d dane.txt obliczenia.sako
@@ -174,9 +200,9 @@ pub const SECTIONS: &[Section] = &[
   -z, --zbuduj FILE   instead of running the program, build a standalone executable
                       (a copy of sako with ZAM-41 machine code appended; with --interpretuj:
                       with the program text appended)
-  The file embeds: the program, contents of the -d file, keys, postmortem, wait, limit,
+  The file embeds: the program, contents of the -d file, keys, postmortem, limits (S, K, C),
   and the drum and tapes as defaults (size, paths), from sako.ini/-m and from options.
-  The built file behaves like `sako program.sako` and accepts -d, -b, -t, --czekaj,
+  The built file behaves like `sako program.sako` and accepts -d, -b, -t,
   --limit, --postmortem, which override the embedded values.
 
   Example:
@@ -194,10 +220,11 @@ pub const SECTIONS: &[Section] = &[
             "--kompiluj",
             "--interpretuj",
             "interpretuj",
-            "--sas",
+            "--do-sas",
+            "do-sas",
             "sas",
         ],
-        pl: "Tryby: kompilacja, --interpretuj, --sas
+        pl: "Tryby: kompilacja, --interpretuj, --do-sas
   (domyślnie)        kompilacja: program jest tłumaczony na kod maszynowy ZAM-41 i
                      wykonywany na emulatorze procesora. Obraz musi się zmieścić w pamięci
                      adresowalnej 32768 słów; inaczej kompilator odmawia (kod 3).
@@ -205,24 +232,24 @@ pub const SECTIONS: &[Section] = &[
                      domyślna)
       --interpretuj  eksperymentalne: wykonanie interpreterem zamiast kompilatora (nie ma
                      limitu rozmiaru; z -z buduje plik z tekstem programu)
-      --sas PLIK     zapisz listing SAS skompilowanego programu (wymusza kompilację,
+      --do-sas PLIK  zapisz listing SAS skompilowanego programu (wymusza kompilację,
                      z --interpretuj to błąd wywołania)
 
   Przykład:
-    sako --sas listing.sas program.sako
+    sako --do-sas listing.sas program.sako
     sako --interpretuj duzy_program.sako",
-        en: "Modes: compilation, --interpretuj, --sas
+        en: "Modes: compilation, --interpretuj, --do-sas
   (default)          compilation: the program is translated to ZAM-41 machine code and run
                      on the processor emulator. The image must fit in the addressable memory
                      of 32768 words; otherwise the compiler refuses (exit code 3).
   -k, --kompiluj     deprecated, experimental: accepted, no effect (compilation is the default)
       --interpretuj  experimental: run with the interpreter instead of the compiler (no size
                      limit; with -z builds a file carrying the program text)
-      --sas FILE     write the SAS listing of the compiled program (forces compilation;
+      --do-sas FILE  write the SAS listing of the compiled program (forces compilation;
                      an error together with --interpretuj)
 
   Example:
-    sako --sas listing.sas program.sako
+    sako --do-sas listing.sas program.sako
     sako --interpretuj big_program.sako",
     },
     Section {
@@ -245,9 +272,8 @@ pub const SECTIONS: &[Section] = &[
   Klucze:
     beben = 40k            jak -b (N, N:PLIK, R:M albo R:M:PLIK)
     tasma_a ... tasma_h    jak -t dla stacji A-H (wartość N:PLIK albo PLIK)
-    czekaj = 5             jak --czekaj (sekundy)
-    limit = S:2,K:20k      jak --limit (kilka wartości po przecinku)
-    postmortem = tak       jak --postmortem (tak/1/true/yes/on, nie/0/false/no/off)
+    limit = S:2,K:20k,C:5  jak --limit (lista po przecinku)
+    postmortem = tak       jak --postmortem (tylko tak albo nie)
     klucze = 1,5,7         włączone klucze pulpitu (0-23) dla GDY KLUCZ
 
   Przykład (zawartość sako.ini):
@@ -262,9 +288,8 @@ pub const SECTIONS: &[Section] = &[
   Keys:
     beben = 40k            like -b (N, N:FILE, R:M or R:M:FILE)
     tasma_a ... tasma_h    like -t for stations A-H (value N:FILE or FILE)
-    czekaj = 5             like --czekaj (seconds)
-    limit = S:2,K:20k      like --limit (several values separated by commas)
-    postmortem = tak       like --postmortem (tak/1/true/yes/on, nie/0/false/no/off)
+    limit = S:2,K:20k,C:5  like --limit (comma-separated list)
+    postmortem = tak       like --postmortem (only tak or nie)
     klucze = 1,5,7         enabled console keys (0-23) for GDY KLUCZ
 
   Example (contents of sako.ini):
@@ -303,11 +328,69 @@ pub fn find(topic: &str) -> Option<&'static Section> {
         .find(|s| s.aliases.iter().any(|a| fold(a) == t))
 }
 
+/// Jedyny ekran `--pomoc` (przypomnienie): parametry pogrupowane, 1–2 wiersze na parametr.
+const OVERVIEW_PL: &str = "sako [...] program.sako
+Domyślnie: kompilacja do kodu ZAM-41 i wykonanie na emulatorze.
+
+Pomoc
+  --pomoc                ta pomoc
+  --pomoc X              więcej o argumencie X, np. --pomoc beben (albo --pomoc --beben)
+  --pomoc wszystko       pełna pomoc (też --pomoc '*')
+  --help                 help in English
+  --wersja               numer wersji (w pierwszym wierszu)
+
+Dane i urządzenia
+  -d, --dane PLIK            arkusz danych dla CZYTAJ (bez tej opcji: standardowe wejście)
+  -b, --beben N[:PLIK]       bęben: N słów danych [z pliku]; R:3x64k = pojemność rzeczywista
+  -t, --tasma S[:N]:PLIK     taśma S (A–H), [komplet szpul 0..N]; kilka: A:p.tape,B:2:q.tape
+  -m, --maszyna PLIK         konfiguracja maszyny (sako.ini)
+
+Wykonanie
+  --limit S:N,K:N,C:N        czas (S, np. 2 albo 500m), kroki (K, np. 20k), czekanie na pliki (C)
+  --postmortem               wartości zmiennych po zakończeniu
+  --interpretuj              interpreter zamiast kompilacji (eksperymentalne)
+
+Kompilacja
+  -z, --zbuduj PLIK          plik wykonywalny z programem
+  --do-sas PLIK              zapisz listing SAS skompilowanego programu
+";
+
+const OVERVIEW_EN: &str = "sako [...] program.sako
+Default: compile to ZAM-41 code and run on the emulator.
+
+Help
+  --help                 this help
+  --help X               more about argument X, e.g. --help beben (or --help --beben)
+  --help all             full help (also --help '*')
+  --pomoc                pomoc po polsku (Polish help)
+  --wersja               version number (on the first line)
+
+Data and devices
+  -d, --dane FILE            data sheet for CZYTAJ (without it: standard input)
+  -b, --beben N[:FILE]       drum: N data words [from a file]; R:3x64k = real capacity
+  -t, --tasma S[:N]:FILE     tape S (A-H), [set of reels 0..N]; several: A:p.tape,B:2:q.tape
+  -m, --maszyna FILE         machine configuration (sako.ini)
+
+Execution
+  --limit S:N,K:N,C:N        time (S, e.g. 2 or 500m), steps (K, e.g. 20k), file wait (C)
+  --postmortem               variable values after the run
+  --interpretuj              interpreter instead of compilation (experimental)
+
+Compilation
+  -z, --zbuduj FILE          executable file with the program
+  --do-sas FILE              write the SAS listing of the compiled program
+";
+
+/// Czy temat to prośba o pełną pomoc (`wszystko`, `all`, `*`).
+fn is_all(t: &str) -> bool {
+    matches!(fold(t.trim()).as_str(), "wszystko" | "all" | "*")
+}
+
 /// Cała pomoc: wstęp i wszystkie sekcje.
 pub fn full(english: bool) -> String {
     let mut out = String::from(if english {
         "sako: SAKO compiler/interpreter (ZAM-41). Usage: sako [options] program.sako\n\
-         Topics: --pomoc TOPIC prints a single section (in Polish).\n"
+         One section: sako --help TOPIC (a section name or an option, e.g. --help -t).\n"
     } else {
         "sako: kompilator i interpreter języka SAKO (ZAM-41). Użycie: sako [opcje] program.sako\n\
          Jedna sekcja: sako --pomoc TEMAT (tematy: nazwa sekcji albo opcja, np. --pomoc -t).\n"
@@ -321,28 +404,45 @@ pub fn full(english: bool) -> String {
 }
 
 /// Lista tematów (dla nieznanego tematu).
-pub fn topics() -> String {
+pub fn topics(english: bool) -> String {
     let names: Vec<&str> = SECTIONS.iter().map(|s| s.name).collect();
-    format!(
-        "Tematy: {}. Można też podać opcję, np. --pomoc -t.\n",
-        names.join(", ")
-    )
+    if english {
+        format!(
+            "Topics: {}, all. An option also works, e.g. --help -t.\n",
+            names.join(", ")
+        )
+    } else {
+        format!(
+            "Tematy: {}, wszystko. Można też podać opcję, np. --pomoc -t.\n",
+            names.join(", ")
+        )
+    }
 }
 
-/// Tekst `--pomoc [TEMAT]` i czy temat był znany.
-pub fn polish(topic: Option<&str>) -> (String, bool) {
+/// Tekst `--pomoc [TEMAT]` / `--help [TOPIC]` i czy temat był znany.
+pub fn help(topic: Option<&str>, english: bool) -> (String, bool) {
     match topic {
-        None => (full(false), true),
+        None => (
+            (if english { OVERVIEW_EN } else { OVERVIEW_PL }).to_string(),
+            true,
+        ),
+        Some(t) if is_all(t) => (full(english), true),
         Some(t) => match find(t) {
-            Some(s) => (format!("{}\n", s.pl), true),
-            None => (format!("sako: nieznany temat „{t}”\n{}", topics()), false),
+            Some(s) => (format!("{}\n", if english { s.en } else { s.pl }), true),
+            None if english => (
+                format!("sako: unknown topic \"{t}\"\n{}", topics(true)),
+                false,
+            ),
+            None => (
+                format!("sako: nieznany temat „{t}”\n{}", topics(false)),
+                false,
+            ),
         },
     }
 }
 
-/// Krótka informacja bez argumentów i przy błędzie wywołania.
-pub const SHORT: &str =
-    "użycie: sako [opcje] program.sako\nPomoc: sako --pomoc\nHelp in English: sako --help";
+/// Bez argumentów i przy błędzie wywołania (nie zdradza języka).
+pub const SHORT: &str = "sako [...] program.sako\n  --help   help\n  --pomoc  pomoc";
 
 #[cfg(test)]
 mod tests {
@@ -354,7 +454,14 @@ mod tests {
             assert_eq!(find(t).unwrap().name, "tasmy", "{t}");
         }
         assert_eq!(find("ini").unwrap().name, "ini");
-        assert_eq!(find("--sas").unwrap().name, "tryby");
+        assert_eq!(find("--do-sas").unwrap().name, "tryby");
         assert!(find("xyz").is_none());
+    }
+
+    #[test]
+    fn overview_fits_one_screen() {
+        for t in [OVERVIEW_PL, OVERVIEW_EN] {
+            assert!(t.lines().count() <= 30, "{}", t.lines().count());
+        }
     }
 }

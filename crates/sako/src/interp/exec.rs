@@ -77,6 +77,9 @@ impl<'p> Interp<'p> {
 
     /// Zlicza krok (zdanie SAKO albo rozkaz wstawki SAS); ponad limit to błąd `StepLimit`.
     pub(super) fn count_step(&mut self, line: u32) -> Result<(), RunError> {
+        if self.step_reset.as_ref().is_some_and(|f| f.replace(false)) {
+            self.steps = 0;
+        }
         self.steps += 1;
         if self.steps > self.max_steps {
             return Err(RunError {

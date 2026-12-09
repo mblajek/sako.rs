@@ -15,6 +15,8 @@ pub struct RunSettings {
     pub max_steps: Option<u64>,
     /// Limit czasu: wywołanie zwrotne gospodarza (rdzeń nie mierzy czasu), patrz [`AbortCheck`].
     pub abort: Option<AbortCheck>,
+    /// Znacznik zerowania licznika kroków (po odczycie ze standardowego wejścia), patrz [`crate::interp::StepReset`].
+    pub step_reset: Option<crate::interp::StepReset>,
     /// Pojemność bębna w słowach; `None` = domyślna.
     pub drum_words: Option<usize>,
     /// Początkowa zawartość bębna (np. z pliku); gdy podana, wynik zwraca końcowy stan bębna.
@@ -151,6 +153,7 @@ where
         interp.set_max_steps(n);
     }
     interp.set_abort_check(settings.abort.clone());
+    interp.set_step_reset(settings.step_reset.clone());
     if let Some(w) = settings.drum_words {
         if w > MAX_DRUM_WORDS {
             return failed(call_error(format!(
@@ -306,6 +309,7 @@ where
             .max_steps
             .unwrap_or(crate::compile::rt::DEFAULT_MAX_STEPS),
         abort: settings.abort.clone(),
+        step_reset: settings.step_reset.clone(),
         keys,
         postmortem: settings.postmortem,
         programs: None,

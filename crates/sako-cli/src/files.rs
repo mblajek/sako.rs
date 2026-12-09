@@ -12,26 +12,8 @@ use std::time::{Duration, Instant};
 pub enum Wait {
     /// Bez limitu (domyślnie).
     Forever,
-    /// Najwyżej tyle; `0` = bez czekania.
+    /// Najwyżej tyle (`C:N`); `0` = bez czekania.
     Max(Duration),
-}
-
-/// `--czekaj S` / `czekaj=`: nieujemna liczba sekund (może być ułamkowa).
-pub fn parse_wait(s: &str) -> Result<Wait, String> {
-    s.trim()
-        .parse::<f64>()
-        .ok()
-        .and_then(|v| Duration::try_from_secs_f64(v).ok())
-        .map(Wait::Max)
-        .ok_or_else(|| format!("zły czas czekania „{s}” (oczekiwano liczby sekund ≥ 0)"))
-}
-
-/// Tekst czasu czekania do ładunku pliku wykonywalnego (`None` = bez limitu).
-pub fn wait_text(w: Wait) -> Option<String> {
-    match w {
-        Wait::Forever => None,
-        Wait::Max(d) => Some(d.as_secs_f64().to_string()),
-    }
 }
 
 const POLL: Duration = Duration::from_millis(50);
@@ -190,25 +172,5 @@ impl ReelStore for FileReelStore {
             return Ok(());
         }
         m.lock.write_unlock(&tape.to_bytes())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wait_parsing() {
-        assert_eq!(parse_wait("0"), Ok(Wait::Max(Duration::ZERO)));
-        assert_eq!(
-            parse_wait("2.5"),
-            Ok(Wait::Max(Duration::from_millis(2500)))
-        );
-        assert!(parse_wait("-1").is_err() && parse_wait("x").is_err() && parse_wait("").is_err());
-        assert_eq!(wait_text(Wait::Forever), None);
-        assert_eq!(
-            parse_wait(&wait_text(parse_wait("3").unwrap()).unwrap()),
-            Ok(Wait::Max(Duration::from_secs(3)))
-        );
     }
 }
