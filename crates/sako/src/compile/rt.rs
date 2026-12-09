@@ -573,6 +573,12 @@ enum Next {
     Goto(u32),
 }
 
+#[cold]
+#[inline(never)]
+fn abort_message(cfg: &RunConfig) -> Option<String> {
+    cfg.abort.as_ref().and_then(|check| (check.0)())
+}
+
 fn exec(
     img: &Image,
     m: &mut Machine,
@@ -600,17 +606,15 @@ fn exec(
             });
         }
         if m.steps & ABORT_CHECK_MASK == 0 {
-            if let Some(check) = &cfg.abort {
-                if let Some(message) = (check.0)() {
-                    return Err(RunError {
-                        kind: ErrorKind::StepLimit,
-                        code: None,
-                        translator_code: None,
-                        cause: None,
-                        line: img.line_at(host.chapter, pc),
-                        message,
-                    });
-                }
+            if let Some(message) = abort_message(cfg) {
+                return Err(RunError {
+                    kind: ErrorKind::StepLimit,
+                    code: None,
+                    translator_code: None,
+                    cause: None,
+                    line: img.line_at(host.chapter, pc),
+                    message,
+                });
             }
         }
         if pc < RT_END {

@@ -49,12 +49,14 @@ pub struct Cpu {
     pub flt_error: Option<FltError>,
 }
 
+#[inline]
 fn rd(mem: &[u32], a: u32) -> Result<u32, Stop> {
     mem.get(a as usize)
         .map(|v| v & WORD)
         .ok_or(Stop::Memory { addr: a })
 }
 
+#[inline]
 fn wr(mem: &mut [u32], a: u32, v: u32) -> Result<(), Stop> {
     match mem.get_mut(a as usize) {
         Some(s) => {
@@ -105,16 +107,19 @@ fn am_mag(a: u32, m: u32) -> u64 {
 
 impl Cpu {
     /// Wykonuje jeden rozkaz spod LR.
+    #[inline]
     pub fn step(&mut self, mem: &mut [u32]) -> Result<(), Stop> {
         self.lr &= LR_MASK;
         let w = rd(mem, self.lr)?;
         self.exec(mem, w, false)
     }
 
+    #[inline]
     fn skip(&mut self, k: u32) {
         self.lr = (self.lr + k) & LR_MASK;
     }
 
+    #[inline]
     fn jump(&mut self, x: u32) {
         self.lr = x & LR_MASK;
     }
@@ -139,7 +144,16 @@ impl Cpu {
     }
 
     /// Adres efektywny wg rys. 11 [ARCH §4, KO 68–70]. D = 0.
+    #[inline]
     fn eff_addr(&self, mem: &[u32], w: u32, code: u32) -> Result<u32, Stop> {
+        // Szybka ścieżka: bity B i P = 0 → adres to bity 9–23 słowa.
+        if w & (3 << 21) == 0 {
+            return Ok(w & LR_MASK);
+        }
+        self.eff_addr_slow(mem, w, code)
+    }
+
+    fn eff_addr_slow(&self, mem: &[u32], w: u32, code: u32) -> Result<u32, Stop> {
         // Podwójne b dla rozkazów dwuwyrazowych i zmiennoprzecinkowych.
         let double = matches!(code, 12..=15 | 34 | 35);
         let bmag = i64::from(self.b & AD_MASK);
