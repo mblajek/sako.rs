@@ -16,8 +16,9 @@ impl Gen<'_> {
     /// Zdanie logiczne `a [ w`.
     pub(super) fn logic_assign(&mut self, target: &Name, value: &LogExpr) -> Result<(), RunError> {
         let (tgt, tflt) = self.logic_var(target)?;
-        for it in &value.items {
-            self.log_item(it)?;
+        for (i, it) in value.items.iter().enumerate() {
+            let raw = matches!(it, LogItem::Var(_)) && Self::sign_masked(&value.items, i);
+            self.log_item(it, raw)?;
         }
         let v = self.pop();
         self.log_store(tgt, tflt, v);
@@ -48,7 +49,34 @@ impl Gen<'_> {
         }
     }
 
-    fn log_item(&mut self, it: &LogItem) -> Result<(), RunError> {
+    /// Czy bit znaku zmiennej `items[i]` zniknie w iloczynie ze stałą krótką: po zmiennej idą
+    /// obroty o stałe, stała krótka i `◊` (albo stała stoi przed zmienną). Wtedy −0 i +0 dają ten
+    /// sam wynik i `+ 0` jest zbędne.
+    fn sign_masked(items: &[LogItem], i: usize) -> bool {
+        let mut sign = OctWord::Short(0x80_0000);
+        let mut j = i + 1;
+        while let Some(LogItem::ShiftConst(n)) = items.get(j) {
+            sign = log_shift(sign, *n);
+            j += 1;
+        }
+        let mask = match (items.get(j), items.get(j + 1)) {
+            (Some(LogItem::Const(OctWord::Short(c))), Some(LogItem::And)) => Some(*c),
+            _ => match (j == i + 1, i.checked_sub(1).and_then(|k| items.get(k))) {
+                (true, Some(LogItem::Const(OctWord::Short(c))))
+                    if items.get(j) == Some(&LogItem::And) =>
+                {
+                    Some(*c)
+                }
+                _ => None,
+            },
+        };
+        match (mask, sign) {
+            (Some(c), OctWord::Short(b)) => c & b == 0,
+            _ => false,
+        }
+    }
+
+    fn log_item(&mut self, it: &LogItem, raw: bool) -> Result<(), RunError> {
         match it {
             LogItem::Const(w) => self.stack.push(Self::oct_val(*w)),
             LogItem::Var(n) => {
@@ -63,8 +91,10 @@ impl Gen<'_> {
                     // Bity zmiennej całkowitej: −0 z arytmetyki maszyny (`ODA`, `MNM`, negacja)
                     // jako +0, jak w interpreterze (`+ 0`, bez nadmiaru) [ROZK §1.3].
                     self.load_acc(v);
-                    let z = self.constant(0);
-                    self.out.ins("DOA", z);
+                    if !raw {
+                        let z = self.constant(0);
+                        self.out.ins("DOA", z);
+                    }
                     self.stack.push(Val::int(Loc::Acc));
                 }
             }

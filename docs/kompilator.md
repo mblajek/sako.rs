@@ -412,3 +412,7 @@ Przebieg testów `laravel.sako` jest szybszy (26–28 ms zamiast 30–31 ms). Pr
 - **Podprogramy biblioteczne zamiast usług gospodarza.** Wierniejsze byłyby podprogramy w obrazie: funkcje elementarne, `DRUKUJ`, bęben przez `SDY`. Wtedy także adres `SIN` z G 356 (`k4_sas_sin`) byłby adresem prawdziwego kodu. Kodu biblioteki SO-141 nie ma w korpusie (§2), więc byłby to kod własny. Usługę `RT_n` da się zastąpić podprogramem pod tym samym wejściem bez zmiany kodu wołającego (§8). Na razie bez potrzeby.
 
 **Wywołania: wynik na pewno ustawiony (call-k).** Jednostka bez etykiet i skoków (zdania: deklaracje, przypisania, formuły operacyjne, wydruki, `WROC`), w której wynik prosty jest przypisany przed pierwszym `WROC`, nie ma znacznika `*_OK` (`static_assigned`): brak zerowania znacznika w prologu, brak ustawiania przy zapisie i brak kontroli G 194 u wołającego. Pomiar `rnd.sako` (release, `--limit S:0`): 512 → 399 rozkazów emulatora na `RND` (8 wywołań `ADD`/`XOR`); `hash.sako` 41,7 M → 32,6 M rozkazów, 415 → 333 ms (interpreter 161 ms).
+
+**Mniej rozkazów (K-k).** Dwie zmiany bez zmiany zachowania; `RND` z `work/bench/rnd.sako` ma 379 rozkazów na wywołanie zamiast 399.
+- `DIV`/`MOD` przez niezerową stałą: `A` ma po `MNL` sam znak, więc `|r| > |A|` i nadmiar jest niemożliwy. Zostaje `DZD`, słowo przeskakiwane i `ZAM` (dla `DIV`), bez ścieżki `DF` i bez końcowego `SKO`.
+- Zdanie logiczne: `+ 0` (normalizacja −0) pomijane przy zmiennej całkowitej, której bit znaku ginie w iloczynie ze stałą krótką (po obrotach o stałe, w `sign_masked`), np. `X*(-12)◊7777`.

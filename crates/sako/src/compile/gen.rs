@@ -1619,6 +1619,9 @@ impl Gen<'_> {
     /// znak dzielnej (reszta dostaje znak dzielnej); `DZD` omija następny rozkaz, gdy |r| > |A|,
     /// czyli gdy r ≠ 0. Dzielenie przez zero: wynik 0 i nadmiar [G 303].
     fn div_mod(&mut self, quot: bool, l: Val, r: Val) {
+        // Dzielnik będący niezerową stałą: |r| > |A| (A ma sam znak), więc nadmiar jest
+        // niemożliwy i ścieżki `DF` nie ma.
+        let nonzero = matches!(r.loc, Loc::Const(w, _) if w & MAG_MASK != 0);
         let r = self.in_memory(r);
         let l = self.in_memory(l);
         self.spill();
@@ -1631,6 +1634,16 @@ impl Gen<'_> {
         self.release(l);
         self.release(r);
         let (fail, done) = (self.fresh_label("DF"), self.fresh_label("DE"));
+        if nonzero {
+            // Słowo przeskakiwane przez `DZD` (nie wykonuje się nigdy).
+            self.out.ins("SKO", Sym::Label(done));
+            if quot {
+                self.out.ins("ZAM", Operand::new(Sym::Abs(0)));
+            }
+            self.out.place(done);
+            self.stack.push(Val::int(Loc::Acc));
+            return;
+        }
         self.out.ins("SKO", Sym::Label(fail));
         if quot {
             self.out.ins("ZAM", Operand::new(Sym::Abs(0)));
