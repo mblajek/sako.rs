@@ -1,0 +1,10 @@
+X = 0.2
+FI = 1.5
+Y = SIN(X - FI)◊SH(X - FI)+COS(2◊X)◊(SH(2◊FI))*2
+STOP 1
+PODPROGRAM : SH(X)
+A = EXP(X)
+B = EXP(-X)
+SH() = (A - B) / 2
+WROC
+KONIEC

@@ -1,0 +1,9 @@
+## wydruk
+
+X1 =    +2.00000     X2 =    +1.00000
+## zakończenie
+Term(Stop(Some("NASTEPNY")))
+## błędy miękkie
+[]
+## bęben
+(zera)

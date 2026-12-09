@@ -1,0 +1,7 @@
+CALKOWITE : I, J, K
+K = 0
+*)GDY I = 0 : NASTEPNY, INACZEJ 1
+J = 1
+SKOCZ DO 2
+1) J = J ◊ I
+2) POWTORZ : I = 0 (1) K

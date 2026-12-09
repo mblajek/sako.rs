@@ -1,0 +1,7 @@
+CALKOWITE : SI( )
+A = SI (X)
+STOP 1
+PODPROGRAM : SI (Z)
+SI ( ) = 2.0
+WROC
+KONIEC

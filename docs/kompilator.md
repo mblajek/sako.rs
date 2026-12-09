@@ -416,3 +416,9 @@ Przebieg testów `laravel.sako` jest szybszy (26–28 ms zamiast 30–31 ms). Pr
 **Mniej rozkazów (K-k).** Dwie zmiany bez zmiany zachowania; `RND` z `work/bench/rnd.sako` ma 379 rozkazów na wywołanie zamiast 399.
 - `DIV`/`MOD` przez niezerową stałą: `A` ma po `MNL` sam znak, więc `|r| > |A|` i nadmiar jest niemożliwy. Zostaje `DZD`, słowo przeskakiwane i `ZAM` (dla `DIV`), bez ścieżki `DF` i bez końcowego `SKO`.
 - Zdanie logiczne: `+ 0` (normalizacja −0) pomijane przy zmiennej całkowitej, której bit znaku ginie w iloczynie ze stałą krótką (po obrotach o stałe, w `sign_masked`), np. `X*(-12)◊7777`.
+
+## Wzorce zamiast interpretera
+
+`crates/sako/tests/compile_golden.rs` sprawdza kompilator bez interpretera: dla każdego przypadku z `compile_diff` (te same źródła, wspólny moduł `tests/common`) porównuje wynik kompilatora (wydruk, zakończenie z kodem i wierszem błędu, błędy miękkie, bęben) z plikiem `tests/golden/<przypadek>.out`. Brak wzorca, osierocony wzorzec albo odmowa kompilatora to błąd testu. Odświeżanie: `SAKO_BLESS=1 cargo test -p sako --test compile_golden` (w kontenerze `cbox rust env SAKO_BLESS=1 cargo test ...`); wzorzec powstaje z kompilatora, ale odświeżanie przerywa się, gdy przypadek różni się od interpretera i nie jest w `KNOWN_DIFF` (jedyny wyjątek, `k4_sas_sin`, opisuje `tests/golden/README.md`). Dzięki temu interpreter przestanie być wyrocznią, gdy `compile_diff` zostanie porzucony.
+
+Programy z testów jednostkowych interpretera (`interp/tests*.rs`) trafiły do `crates/sako/tests/compile/jednostkowe/*.sako` (+ `.dane`), 416 programów zgodnych z kompilatorem; nazwa pliku to test i numer programu w teście. Obejmują je `compile_diff` i `compile_golden`. Testy interpretera zostają bez zmian.

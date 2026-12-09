@@ -1,0 +1,4 @@
+CALKOWITE : A,B
+B=12
+A=3
+DRUKUJ (A) : 5+B

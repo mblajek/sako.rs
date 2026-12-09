@@ -1,0 +1,4 @@
+STOP 1
+PODPROGRAM : (A,* B) = F (A, *D, F1())
+WROC
+KONIEC

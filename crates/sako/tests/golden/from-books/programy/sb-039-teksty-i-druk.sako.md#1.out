@@ -1,0 +1,13 @@
+## wydruk
+
+DRUKOWANIE WYNIKOW
+
+N = 127  M =  -5
+A =  +6.000
+DELTA = +0.32100
+## zakończenie
+Term(Stop(Some("NASTEPNY")))
+## błędy miękkie
+[]
+## bęben
+(zera)

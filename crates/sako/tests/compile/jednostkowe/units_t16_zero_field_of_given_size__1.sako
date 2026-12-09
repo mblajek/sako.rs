@@ -1,0 +1,12 @@
+CALKOWITE : I,J
+BLOK (6,3) : A,B
+A (=I,=J) = 1.
+B (=I,=J) = 1.
+( )= F(*B, 7◊4◊2)
+STOP 1
+PODPROGRAM : ( )= F(*A,N)
+CALKOWITE : N,I
+STRUKTURA (N-1) : A
+A (=I) = 0.
+WROC
+KONIEC

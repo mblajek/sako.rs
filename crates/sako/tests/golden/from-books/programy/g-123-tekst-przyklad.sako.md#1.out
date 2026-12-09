@@ -1,0 +1,9 @@
+## wydruk
+
+ 123TO  JEST  TEKST 1234
+## zakończenie
+Term(Stop(Some("NASTEPNY")))
+## błędy miękkie
+[]
+## bęben
+(zera)

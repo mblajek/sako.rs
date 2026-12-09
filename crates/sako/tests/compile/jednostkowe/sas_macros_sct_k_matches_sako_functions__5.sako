@@ -1,0 +1,8 @@
+CALKOWITE : K
+X = -2.5
+K = 10
+R = TG(X)
+JEZYK SAS : X,Y,K
+  SCT (X,Y,K)
+JEZYK SAKO
+KONIEC

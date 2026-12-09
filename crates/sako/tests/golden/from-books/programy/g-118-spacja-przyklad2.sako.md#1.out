@@ -1,0 +1,8 @@
+## wydruk
+ 123       4567    
+## zakończenie
+Term(Stop(Some("NASTEPNY")))
+## błędy miękkie
+[]
+## bęben
+(zera)

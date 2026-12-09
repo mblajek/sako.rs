@@ -1,0 +1,11 @@
+## wydruk
+kontrola 1
+   12
+koniec
+
+## zakończenie
+Term(Stop(Some("1")))
+## błędy miękkie
+[]
+## bęben
+(zera)

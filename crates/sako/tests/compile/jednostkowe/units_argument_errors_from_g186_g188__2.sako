@@ -1,0 +1,8 @@
+BLOK (0) : B, C, D
+CALKOWITE : K
+( ) = FOR (A, * B, * D, * C)
+STOP 1
+PODPROGRAM : (* C1) = FOR (AA, * CB)
+STRUKTURA (0) : C1, CB
+WROC
+KONIEC

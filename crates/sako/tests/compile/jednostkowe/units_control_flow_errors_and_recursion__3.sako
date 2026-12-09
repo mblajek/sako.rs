@@ -1,0 +1,9 @@
+( ) = P (Q())
+STOP 1
+PODPROGRAM : P (FF())
+( ) = FF
+WROC
+PODPROGRAM : Q
+( ) = P (Q())
+WROC
+KONIEC

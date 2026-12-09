@@ -1,0 +1,9 @@
+## wydruk
+    1    1    0
+
+## zakończenie
+Err { kind: Program, code: Some(Bk), translator: None, cause: None, line: 14 }
+## błędy miękkie
+[]
+## bęben
+0: 00000001

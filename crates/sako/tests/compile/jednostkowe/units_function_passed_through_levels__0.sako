@@ -1,0 +1,15 @@
+M = 1.
+B = 2.
+C = 0.
+PODSTAW: F1 (M, B)
+(L) = F2 (F1 ( ), C)
+STOP 1
+PODPROGRAM : (L1) = F2 (FF ( ), C1)
+M = 7.
+(Z) = FF (. , . , M)
+L1 = Z
+WROC
+PODPROGRAM : (Z1) = F1 (A1, A2, A3)
+Z1 = A1 + 10.◊A2 + 100.◊A3
+WROC
+KONIEC

@@ -1,0 +1,12 @@
+## wydruk
+     8     9    10    11     9
+       +0.00       +0.00
+TEKST PIERWSZY
+DRUGI 12
+
+## zakończenie
+Term(Stop(Some("1")))
+## błędy miękkie
+[]
+## bęben
+(zera)

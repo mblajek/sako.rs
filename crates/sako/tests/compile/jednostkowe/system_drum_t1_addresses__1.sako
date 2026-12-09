@@ -1,0 +1,9 @@
+BLOK (3) : A,B,E
+C=7.5
+B(0)=1.5
+B(1)=2.5
+B(2)=3.5
+B(3)=4.5
+A(0)=9.25
+PISZ NA BEBEN OD 0 : C,*B, A
+CZYTAJ Z BEBNA OD 0 : D,*E,F

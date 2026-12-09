@@ -1,0 +1,13 @@
+X = 0.5
+Y = TH(X)
+STOP 1
+PODPROGRAM : SH(X)
+SH() = (EXP(X) - EXP(-X)) / 2
+WROC
+PODPROGRAM : CH(X)
+CH() = (EXP(X) + EXP(-X)) / 2
+WROC
+PODPROGRAM : TH(X)
+TH() = SH(X)/CH(X)
+WROC
+KONIEC

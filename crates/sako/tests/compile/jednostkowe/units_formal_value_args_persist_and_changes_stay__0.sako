@@ -1,0 +1,11 @@
+X = 10.
+PODSTAW : INC (X)
+( ) = INC
+( ) = INC
+Y = INC (.)
+STOP 1
+PODPROGRAM : INC (A)
+A = A + 1.
+INC () = A
+WROC
+KONIEC

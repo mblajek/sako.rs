@@ -1,0 +1,4 @@
+CALKOWITE : I1,I2
+BLOK (3) : A1,I1,A3
+BLOK (0) : B
+CZYTAJ : A2, * I1, * A1, I2, A3, * B

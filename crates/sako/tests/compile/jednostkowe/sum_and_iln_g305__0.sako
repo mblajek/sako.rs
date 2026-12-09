@@ -1,0 +1,14 @@
+CALKOWITE : I,N,K
+N = 3
+X = SUM (I, N, I + 0.5)
+DRUKUJ (4.1) : X
+DRUKUJ (1) : I
+K = SUM (I, N, I ◊ I)
+DRUKUJ (2) : K
+K = ILN (I, N, I + 1)
+DRUKUJ (2) : K, I
+N = 0
+K = SUM (I, N, 7)
+DRUKUJ (1) : K
+STOP : 1
+KONIEC

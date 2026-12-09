@@ -1,0 +1,18 @@
+BLOK (0) : B,C
+B = 100.
+A = 1.
+PODSTAW : F (A, ., *B)
+(*C) = F( ., 2.)
+R1 = C
+(*C) = F( ., 5.)
+R2 = C
+A = 7.
+PODSTAW : F (A)
+( )= F (., 5., ., * C)
+R3 = C
+STOP 1
+PODPROGRAM : (*C1) = F (A1, K1, *B1)
+STRUKTURA (0) : B1, C1
+C1 = A1 + K1 + B1
+WROC
+KONIEC

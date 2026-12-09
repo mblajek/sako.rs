@@ -1,0 +1,3 @@
+CALKOWITE : A,I,J
+BLOK (1,2) : A
+A (=I,=J) = I ◊ 10 + J

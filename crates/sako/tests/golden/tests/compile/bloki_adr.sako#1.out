@@ -1,0 +1,9 @@
+## wydruk
+   -8   24    8       +1.25
+
+## zakończenie
+Term(Stop(Some("1")))
+## błędy miękkie
+[]
+## bęben
+(zera)

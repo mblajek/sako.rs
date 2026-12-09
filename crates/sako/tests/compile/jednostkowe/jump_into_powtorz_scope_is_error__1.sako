@@ -1,0 +1,8 @@
+CALKOWITE : I,N
+N = 0
+SKOCZ DO 5
+*) 5) N = N + 1
+POWTORZ : I = 0 (1) 2
+DRUKUJ (1) : N
+STOP : 1
+KONIEC

@@ -1,0 +1,10 @@
+## wydruk
+   0   0  -5   0   1  -2   2
+ZERA ROWNE
+
+## zakończenie
+Term(Stop(Some("2")))
+## błędy miękkie
+[]
+## bęben
+(zera)

@@ -1,0 +1,8 @@
+CALKOWITE : K
+X = 0.7
+K = 4
+R = COS(X)
+JEZYK SAS : X,Y,K
+  SCT (X,Y,K)
+JEZYK SAKO
+KONIEC

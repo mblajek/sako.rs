@@ -1,0 +1,21 @@
+CALKOWITE : I
+BLOK (3) : T
+T (0) = 0.
+T (1) = 0.
+T (2) = 0.
+T (3) = 0.
+I = 2
+(*T) = ZAP(*T, I)
+STOP NASTEPNY
+PODPROGRAM: (*C) = ZAP(*D, N)
+CALKOWITE : N
+JEZYK SAS : C,N
+  UMB N
+  UAM STA
+  PAD C*
+  SKO KONI
+STA) 5.
+KONI)
+JEZYK SAKO
+WROC
+KONIEC

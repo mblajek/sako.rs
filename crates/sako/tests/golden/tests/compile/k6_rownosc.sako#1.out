@@ -1,0 +1,14 @@
+## wydruk
+A ROZNE OD -5
+-0=+0
+-0 ROZNE OD -5
+  -3   0
+   3   1
+SUMY ROWNE
+
+## zakończenie
+Term(Stop(Some("1")))
+## błędy miękkie
+[]
+## bęben
+(zera)

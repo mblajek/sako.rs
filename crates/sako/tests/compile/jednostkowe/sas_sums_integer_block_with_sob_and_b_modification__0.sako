@@ -1,0 +1,18 @@
+CALKOWITE : N,S,A
+BLOK (3) : A
+A (0) = 1
+A (1) = 20
+A (2) = 300
+A (3) = 4000
+N = 3
+S = 0
+JEZYK SAS : A,N,S
+  UMB N
+  UMA S
+PETL) DOA A +
+  SOB PETL
+  PZA S
+JEZYK SAKO
+DRUKUJ (4) : S
+STOP NASTEPNY
+KONIEC

@@ -1,0 +1,12 @@
+## wydruk
+  199  100
+   15       +1.700       +1.700
+       +5.000   24
+      +13.00      +13.00
+
+## zakończenie
+Term(Stop(Some("1")))
+## błędy miękkie
+[]
+## bęben
+(zera)

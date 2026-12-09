@@ -1,0 +1,6 @@
+( ) = P
+STOP 1
+PODPROGRAM : P (FF())
+( ) = FF
+WROC
+KONIEC

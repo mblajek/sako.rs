@@ -1,0 +1,13 @@
+calkowite:alfa,beta,gama
+fi=6.4
+(alfa,beta,gama)=rad(fi)
+stop 100
+podprogram:(st,min,sek)=rad(beta)
+calkowite:st,min,sek
+btst=(180/3.141592654)◊beta
+st=ent(btst)
+btm=(btst-st)◊60
+min=ent(btm)
+sek=ent((btm-min)◊60+0.5)
+wroc
+koniec:0

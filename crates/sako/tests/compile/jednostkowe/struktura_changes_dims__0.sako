@@ -1,0 +1,6 @@
+BLOK (99) : A
+A (99) = 199
+STRUKTURA (9,9) : A
+Z = A (9,9)
+STRUKTURA (2,3,1) : A
+A (1,1,1) = 3

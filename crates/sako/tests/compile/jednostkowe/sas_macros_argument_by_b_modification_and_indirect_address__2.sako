@@ -1,0 +1,11 @@
+BLOK (2) : A
+CALKOWITE : K
+X = 0.7
+K = 4
+R = COS(X)
+JEZYK SAS : A,X,K
+  UEB 2
+  SCT (X,A+,K)
+JEZYK SAKO
+Y = A(1)
+KONIEC

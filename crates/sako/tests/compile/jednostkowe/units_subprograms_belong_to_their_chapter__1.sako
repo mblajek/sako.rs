@@ -1,0 +1,8 @@
+ROZDZIAL : 3
+X = F(2.)
+STOP 1
+ROZDZIAL : 1
+PODPROGRAM : F (A)
+F() = A
+WROC
+KONIEC : 3

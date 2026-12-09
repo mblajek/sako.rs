@@ -1,0 +1,12 @@
+BLOK (12) : A,B
+BLOK ( 7) : C
+A = 1.
+B = 2.
+C = 3.
+C(7) = 4.
+IDZ DO ROZDZIALU : 1
+ROZDZIAL : 1
+BLOK (12◊2+7+2) : K
+DRUKUJ(3,1): K, K(7), K(7+1), K(7+1+12+1)
+STOP NASTEPNY
+KONIEC

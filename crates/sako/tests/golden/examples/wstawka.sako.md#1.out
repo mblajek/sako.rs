@@ -1,0 +1,10 @@
+## wydruk
+SUMA  30
+X+Y+3.750
+
+## zakończenie
+Term(Stop(Some("NASTEPNY")))
+## błędy miękkie
+[]
+## bęben
+(zera)

@@ -1,0 +1,16 @@
+X = 1.5
+Y = 2.25
+Z = 0.1
+W = 3.7
+JEZYK SAS : X,Y,Z,W,R,Q
+  UAD X
+  DOZ Y
+  PAD R
+  UAD Z
+  MNZ W
+  PAD Q
+JEZYK SAKO
+R2 = X + Y
+Q2 = Z ◊ W
+STOP NASTEPNY
+KONIEC

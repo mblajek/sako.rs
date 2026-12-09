@@ -1,0 +1,5 @@
+S=1
+'S=5
+?DRUKUJ (2,4) : ALARM
+'DRUKUJ (2,3) : Z * 2
+STOP 1

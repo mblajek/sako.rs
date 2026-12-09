@@ -1,0 +1,9 @@
+CALKOWITE : B
+I = 3
+TABLICA (3) : B
+1  TO JEST TABLICA CALKOWITA
+2
+3    4
+*
+I = I + B (3)
+DRUKUJ (1) : B (0), B (3)

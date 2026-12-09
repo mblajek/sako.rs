@@ -1,0 +1,6 @@
+A = F(1.)
+STOP 1
+PODPROGRAM : F (X)
+F() = F(X)
+WROC
+KONIEC

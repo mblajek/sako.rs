@@ -1,0 +1,8 @@
+CALKOWITE : K
+X = 2.5
+K = 0
+R = EXP(X)
+JEZYK SAS : X,Y,K
+  EXP (X,Y,K)
+JEZYK SAKO
+KONIEC

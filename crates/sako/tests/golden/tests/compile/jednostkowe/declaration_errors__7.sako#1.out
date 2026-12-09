@@ -1,0 +1,4 @@
+## wydruk
+
+## zakończenie
+błąd kompilacji: Err { kind: Program, code: None, translator: Some(33), cause: None, line: 3 }

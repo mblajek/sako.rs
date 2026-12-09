@@ -1,0 +1,8 @@
+CALKOWITE : C,D,E,F,G,H
+CZYTAJ OKTALNIE : C
+D [ -C
+E [ C+D
+F [ C*(-2)
+G [ C*2
+H [ C◊E
+DRUKUJ OKTALNIE : C,D,E,F,G,H

@@ -1,0 +1,5 @@
+CALKOWITE : SUMA, I
+BLOK (3) : SUMA
+I = 2
+SUMA (I) = 6
+DRUKUJ (2) : SUMA (I) + SUMA (2)

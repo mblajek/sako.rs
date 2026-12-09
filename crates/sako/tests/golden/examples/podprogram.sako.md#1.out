@@ -1,0 +1,12 @@
+## wydruk
+X    Y   NWD   NWW
+   12   18     6     36
+    7   13     1     91
+  100   75    25    300
+
+## zakończenie
+Term(Stop(Some("NASTEPNY")))
+## błędy miękkie
+[]
+## bęben
+(zera)
