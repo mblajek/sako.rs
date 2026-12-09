@@ -1,0 +1,19 @@
+p:sako,program,zako;
+t:x.
+translacja
+rozdzial:0
+calkowite:a,b,c,d,i,j
+ tekst:
+  ala ma kota  
+ spacja 3
+ tekst:
+x
+ linia 2
+ spacja
+ linia
+ a=-2
+ spacja a
+ linia a
+ linia 0
+ stop 3
+koniec:0

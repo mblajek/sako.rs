@@ -67,7 +67,7 @@ pub fn first_diff(a: &str, b: &str) -> String {
 }
 
 /// Jeden program z danymi: klasa i opis.
-pub fn diff_case(code: &str, data: &str) -> (Class, String) {
+pub fn diff_case(code: &str, data: &str, limit: Option<u64>) -> (Class, String) {
     let Ok(prog) = parse_program(code) else {
         return (Class::Skipped, "parser odrzuca program".into());
     };
@@ -92,6 +92,9 @@ pub fn diff_case(code: &str, data: &str) -> (Class, String) {
     let (mut drum_int, mut soft_int) = (Vec::new(), Vec::new());
     let r_int = match Interp::new(&prog) {
         Ok(mut it) => {
+            if let Some(n) = limit {
+                it.set_max_steps(n);
+            }
             let r = it.run(&mut StringInput::new(data), &mut o_int);
             drum_int = it.drum().to_vec();
             soft_int = it.soft_errors().to_vec();
@@ -108,7 +111,7 @@ pub fn diff_case(code: &str, data: &str) -> (Class, String) {
         &image,
         &mut StringInput::new(data),
         &mut o_cmp,
-        &RunConfig::default(),
+        &cmp_config(limit),
         &mut host,
     );
     let (ei, ec) = (end_of(r_int), end_of(r_cmp));
@@ -147,8 +150,21 @@ pub fn collect(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Wszystkie przypadki: (nazwa `plik#n`, kod, dane).
-pub fn all_cases() -> Vec<(String, String, String)> {
+/// Konfiguracja kompilatora: limit kroków kompilatu to czterokrotność limitu interpretera,
+/// jak w ustawieniach domyślnych (`rt::DEFAULT_MAX_STEPS`).
+fn cmp_config(limit: Option<u64>) -> RunConfig {
+    let mut c = RunConfig::default();
+    if let Some(n) = limit {
+        c.max_steps = 4 * n;
+    }
+    c
+}
+
+/// Przypadek: (nazwa `plik#n`, kod, dane, limit kroków interpretera).
+pub type Case = (String, String, String, Option<u64>);
+
+/// Wszystkie przypadki.
+pub fn all_cases() -> Vec<Case> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let root = manifest.join("../..");
     let mut cases = Vec::new();
@@ -178,6 +194,7 @@ pub fn all_cases() -> Vec<(String, String, String)> {
                     format!("{prefix}/{rel}#{}", c.n),
                     c.kod.clone(),
                     c.dane.clone().unwrap_or_default(),
+                    None,
                 ));
             }
         }
@@ -197,6 +214,10 @@ pub fn all_cases() -> Vec<(String, String, String)> {
             std::fs::read_to_string(&f).unwrap(),
             // Dane dla `CZYTAJ`: plik `nazwa.dane` obok programu.
             std::fs::read_to_string(f.with_extension("dane")).unwrap_or_default(),
+            // Limit kroków (krótkie programy z limitem): plik `nazwa.limit` z liczbą.
+            std::fs::read_to_string(f.with_extension("limit"))
+                .ok()
+                .and_then(|t| t.trim().parse().ok()),
         ));
     }
     cases
@@ -204,7 +225,7 @@ pub fn all_cases() -> Vec<(String, String, String)> {
 
 /// Wynik samego kompilatora jako tekst wzorca (`None`: parser odrzuca program, wzorca nie ma;
 /// `Err`: kompilator odmówił jako nieobsługiwane).
-pub fn golden_run(code: &str, data: &str) -> Result<Option<String>, String> {
+pub fn golden_run(code: &str, data: &str, limit: Option<u64>) -> Result<Option<String>, String> {
     let Ok(prog) = parse_program(code) else {
         return Ok(None);
     };
@@ -224,7 +245,7 @@ pub fn golden_run(code: &str, data: &str) -> Result<Option<String>, String> {
         &image,
         &mut StringInput::new(data),
         &mut out,
-        &RunConfig::default(),
+        &cmp_config(limit),
         &mut host,
     );
     let soft: Vec<_> = machine.soft.iter().map(|s| s.code).collect();

@@ -1,0 +1,11 @@
+p:sako,program,zako;
+t:x.
+translacja
+rozdzial:0
+blok(0):a
+1)czytaj:a
+tekst:
+a=
+drukuj(4.5):a
+stop 1
+koniec:0

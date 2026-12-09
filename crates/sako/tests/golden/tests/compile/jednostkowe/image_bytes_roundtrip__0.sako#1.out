@@ -1,0 +1,10 @@
+## wydruk
+abc    4
+    0
+## zakończenie
+Term(Stop(Some("1")))
+## błędy miękkie
+[]
+## bęben
+4: 24000000
+5: 00000002

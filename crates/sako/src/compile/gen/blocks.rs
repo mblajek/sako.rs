@@ -11,6 +11,7 @@
 use super::*;
 use crate::ast::{MultiIndex, Name};
 use crate::compile::asm::{StructDesc, CODE_BASE};
+use crate::compile::rt::OUT_OF_POOL;
 use crate::interp::K1Block;
 
 /// Pozycja elementu w bloku (liczona w elementach, nie w słowach).
@@ -21,10 +22,6 @@ pub(super) enum Pos {
     /// Wartość całkowita (zmienna, miejsce robocze albo A).
     Val(Val),
 }
-
-/// Komunikat dostępu poza pamięć programu (jak interpreter, 06 §10.2).
-const OUT_OF_POOL: &str =
-    "dostęp poza pamięć programu (nielegalny rozkaz, przyczyna 511; G 70, 396)";
 
 impl Gen<'_> {
     pub(super) fn block(&self, id: u32) -> &K1Block {

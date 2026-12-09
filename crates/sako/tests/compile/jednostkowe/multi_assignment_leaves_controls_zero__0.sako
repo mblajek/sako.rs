@@ -1,0 +1,11 @@
+p:sako,program,zako;
+t:x.
+translacja
+rozdzial:0
+calkowite:a,b,c,d,i,j
+ calkowite:a,s
+ blok(3,2):a
+ a(=i,=j)=7
+ s=a(0,0)+a(3,2)+a(2,1)
+ stop 1
+koniec:0

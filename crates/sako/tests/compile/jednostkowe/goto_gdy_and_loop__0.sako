@@ -1,0 +1,17 @@
+p:sako,program,zako;
+t:x.
+translacja
+rozdzial:0
+calkowite:a,b,c,d,i,j
+ i=0
+ a=0
+1)i=i+1
+ a=a+i
+ gdy i>9:2,inaczej 1
+2)drukuj(4):a,i
+ gdy a=45:3,inaczej 4
+3)tekst:
+rowne
+ linia
+4)stop 2
+koniec:0

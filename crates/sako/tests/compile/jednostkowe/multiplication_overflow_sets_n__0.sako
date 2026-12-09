@@ -1,0 +1,10 @@
+p:sako,program,zako;
+t:x.
+translacja
+rozdzial:0
+calkowite:a,b,c,d,i,j
+ a=4000
+ b=4000
+ c=a◊b
+ stop 1
+koniec:0

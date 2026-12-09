@@ -1,0 +1,14 @@
+p:sako,program,zako;
+t:x.
+translacja
+rozdzial:0
+calkowite:i,n
+ blok(2):a
+ blok(1):b
+ i=7
+ n=i-9
+ a(0)=1.5
+ a(2)=2.25
+ b(1)=0.1
+ stop 2A
+koniec

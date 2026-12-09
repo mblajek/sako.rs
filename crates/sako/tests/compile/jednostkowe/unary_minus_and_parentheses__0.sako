@@ -1,0 +1,15 @@
+p:sako,program,zako;
+t:x.
+translacja
+rozdzial:0
+calkowite:a,b,c,d,i,j
+ a=5
+ b=-a
+ c=-(-a)
+ d=-(a-9)◊3
+ drukuj(3):b,c,d
+ i=0
+ j=-i
+ drukuj(2):j
+ stop 1
+koniec:0

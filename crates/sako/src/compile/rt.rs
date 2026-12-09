@@ -394,6 +394,10 @@ fn run_error(line: u32, message: impl Into<String>) -> RunError {
     }
 }
 
+/// Komunikat dostępu poza pamięć programu (jak interpreter, 06 §10.2); przyczyna 511.
+pub(super) const OUT_OF_POOL: &str =
+    "dostęp poza pamięć programu (nielegalny rozkaz, przyczyna 511; G 70, 396)";
+
 /// Zatrzymanie procesora jako błąd wykonania [rozkazy §7.2].
 fn stop_error(st: Stop, line: u32) -> RunError {
     match st {
@@ -589,6 +593,8 @@ fn exec(
 ) -> Result<Termination, RunError> {
     // Adres ostatnio wykonanego rozkazu (wiersz błędu zmiennoprzecinkowego, wektory 4/5).
     let mut last_pc = 0;
+    // Adres ostatniego rozkazu spoza obszaru wektorów i usług (wiersz błędu po skoku w niego).
+    let mut last_code_pc = 0;
     loop {
         if cfg.step_reset.as_ref().is_some_and(|f| f.replace(false)) {
             m.steps = 0;
@@ -668,6 +674,9 @@ fn exec(
             }
         }
         last_pc = pc;
+        if pc >= RT_END {
+            last_code_pc = pc;
+        }
         match m.cpu.step(&mut m.mem) {
             Ok(()) => {}
             Err(Stop::Sto(x)) if x <= 399 => return Ok(Termination::Sto(x)),
@@ -682,7 +691,15 @@ fn exec(
                 let mac = img.chapters[host.chapter].macros[&addr];
                 exec_macro(img, m, mac, addr, img.line_at(host.chapter, addr))?;
             }
-            Err(st) => return Err(stop_error(st, img.line_at(host.chapter, pc))),
+            Err(st) => {
+                // Skok wstawki SAS poza kod rozdziału (np. `SKO 6`): adres nie ma wiersza,
+                // błąd dostaje wiersz ostatniego wykonanego rozkazu, jak w interpreterze.
+                let line = match img.line_at(host.chapter, pc) {
+                    0 => img.line_at(host.chapter, last_code_pc),
+                    n => n,
+                };
+                return Err(stop_error(st, line));
+            }
         }
     }
 }
@@ -886,6 +903,10 @@ fn service(
             let mut err = run_error(if e.line != 0 { e.line } else { line }, e.message.clone());
             err.code = e.code;
             err.translator_code = e.translator;
+            // Stały indeks poza polem bloków: ta sama przyczyna 511 co przy `Stop::Memory` (06 §10.2).
+            if e.message == OUT_OF_POOL {
+                err.cause = Some(crate::interp::DEFAULT_ERROR_CAUSE);
+            }
             return Err(err);
         }
         Service::Itof => {

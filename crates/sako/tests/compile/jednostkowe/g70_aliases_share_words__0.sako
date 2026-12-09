@@ -1,0 +1,15 @@
+p:sako,program,zako;
+t:x.
+translacja
+rozdzial:0
+calkowite:a,b,c,d,i,j
+ blok(2):m,n,i
+ blok(3):j,k
+ blok(1,2):l
+ j(0)=5
+ j(1)=2
+ k(4)=12.1
+ k(2)=7.5
+ i(2)=9
+ stop 1
+koniec:0

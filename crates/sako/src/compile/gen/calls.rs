@@ -1299,10 +1299,12 @@ impl Gen<'_> {
             names.push((n, op));
         }
         self.spill();
-        self.out.add_insert(insert, names);
+        // Znacznik „wynik ma wartość” jeszcze przed wstawką: powrót z niej (`WRO`) opuszcza
+        // jednostkę i kod po wstawce się nie wykona [G 194].
         for slot in set_results {
             self.mark_set(slot);
         }
+        self.out.add_insert(insert, names);
         Ok(())
     }
 

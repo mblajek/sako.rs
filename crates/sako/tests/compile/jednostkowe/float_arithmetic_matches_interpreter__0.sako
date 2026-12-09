@@ -1,0 +1,13 @@
+p:sako,program,zako;
+t:x.
+translacja
+rozdzial:0
+calkowite:a,b,c,d,i,j
+ x=1.5
+ y=x*2+0.25
+ z=y/3
+ i=7
+ w=i/2
+ j=2.5
+ stop 1
+koniec:0

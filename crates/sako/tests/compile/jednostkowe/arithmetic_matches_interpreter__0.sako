@@ -1,0 +1,13 @@
+p:sako,program,zako;
+t:x.
+translacja
+rozdzial:0
+calkowite:a,b,c,d,i,j
+ a=7
+ b=-3
+ c=a+b◊2-(a-b)
+ drukuj(4):a,b,c,-a,-(a+b)
+ d=a◊b+c◊c-b
+ drukuj(4):d
+ stop 1
+koniec:0

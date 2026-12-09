@@ -1,0 +1,13 @@
+p:sako,program,zako;
+t:x.
+translacja
+rozdzial:0
+calkowite:a,b,c,d,i,j
+ calkowite:b,s
+ tablica(1,1):b
+1 2
+3 4
+*
+ s=b(1,1)
+ stop 1
+koniec:0

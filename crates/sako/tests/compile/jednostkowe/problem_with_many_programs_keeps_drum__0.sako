@@ -1,0 +1,12 @@
+p:sako,program,program,zako;
+t:x.
+translacja
+rozdzial:0
+calkowite:n
+ czytaj z bebna od 0:n
+ n=n+1
+ pisz na beben od 0:n
+ drukuj(3):n
+ linia
+ stop 1
+koniec

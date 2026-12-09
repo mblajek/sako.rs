@@ -28,9 +28,9 @@ fn compiler_matches_golden() {
     let mut failures = Vec::new();
     let mut expected_files = std::collections::BTreeSet::new();
     let mut checked = 0;
-    for (name, code, data) in &cases {
+    for (name, code, data, limit) in &cases {
         let t0 = std::time::Instant::now();
-        let text = match golden_run(code, data) {
+        let text = match golden_run(code, data, *limit) {
             Ok(Some(t)) => t,
             Ok(None) => continue, // parser odrzuca: bez wzorca
             Err(msg) => {
@@ -44,7 +44,7 @@ fn compiler_matches_golden() {
         let path = golden_path(name);
         expected_files.insert(path.clone());
         if bless {
-            let (class, why) = diff_case(code, data);
+            let (class, why) = diff_case(code, data, *limit);
             let known = KNOWN_DIFF.iter().any(|(k, _)| k == name);
             if class == Class::Differ && !known {
                 failures.push(format!("{name}: RÓŻNE od interpretera: {why}"));

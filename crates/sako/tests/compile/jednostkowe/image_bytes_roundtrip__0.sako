@@ -1,0 +1,21 @@
+p:sako,program,zako;
+t:x.
+translacja
+rozdzial:0
+calkowite:i,k
+ blok(2):a
+ tablica(1):b
+1.5 2.5
+*
+ pisz na beben od 3:i,b(1)
+ i=i+4
+ tekst:
+abc
+ drukuj(4):i
+ linia
+ idz do rozdzialu:1
+rozdzial:1
+calkowite:k
+ drukuj(4):k
+ stop 1
+koniec

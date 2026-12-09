@@ -1,0 +1,18 @@
+p:sako,program,zako;
+t:x.
+translacja
+rozdzial:0
+calkowite:a,b,c,d,i,j
+ a=-8
+ b=-9
+ gdy a>b:nastepny,inaczej 1
+ tekst:
+gt
+ skocz do nastepny
+1)tekst:
+le
+ gdy b>a:2,inaczej nastepny
+2)tekst:
+??
+ stop 1
+koniec:0

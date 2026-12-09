@@ -1,0 +1,22 @@
+p:sako,program,zako;
+t:x.
+translacja
+rozdzial:0
+calkowite:a,b,c,d,i,j
+ a=5
+ b=a-a
+ c=0
+ gdy b=c:1,inaczej 2
+1)tekst:
+zero
+ skocz do 3
+2)tekst:
+rozne
+3)gdy c>b:4,inaczej 5
+4)tekst:
+wiekszy
+ skocz do 6
+5)tekst:
+nie wiekszy
+6)stop 1
+koniec:0

@@ -1,0 +1,13 @@
+p:sako,program,zako;
+t:x.
+translacja
+rozdzial:0
+calkowite:a,b,c,d,i,j
+ calkowite:n
+ blok(99):a
+ a(99)=199
+ struktura(9,9):a
+ z=a(9,9)
+ n=elm(a)
+ stop 1
+koniec:0

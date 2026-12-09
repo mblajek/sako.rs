@@ -28,8 +28,8 @@ fn compiler_agrees_with_interpreter() {
     let mut differ: Vec<(String, String)> = Vec::new();
     let mut agree_names: Vec<String> = Vec::new();
     let mut unsupported_reasons: std::collections::BTreeMap<String, usize> = Default::default();
-    for (name, code, data) in &cases {
-        let (class, msg) = diff_case(code, data);
+    for (name, code, data, limit) in &cases {
+        let (class, msg) = diff_case(code, data, *limit);
         counts[class as usize] += 1;
         match class {
             Class::Differ => differ.push((name.clone(), msg)),

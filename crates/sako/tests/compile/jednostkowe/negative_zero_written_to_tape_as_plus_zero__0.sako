@@ -1,0 +1,15 @@
+p:sako,program,zako;
+t:x.
+translacja
+rozdzial:0
+calkowite:a,b,c,d,i,j
+ blok(2):c
+ i=7
+ c(0)=i-i
+ c(1)=-i
+ c(2)=5
+ otworz 0:robo
+ zapisz 0:c
+ zamknij(z)0
+ stop 1
+koniec:0
