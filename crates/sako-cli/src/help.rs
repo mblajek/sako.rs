@@ -62,7 +62,7 @@ pub const SECTIONS: &[Section] = &[
         pl: "Dane i wydruk
   -d, --dane PLIK     dane dla CZYTAJ; bez tej opcji dane idą ze standardowego wejścia
                       (program z własnymi danymi po wierszu DANE czyta tylko je)
-                      Przy terminalu każdy odczyt ze standardowego wejścia zeruje limity S i K (--pomoc limit).
+                      Przy terminalu lub odczycie czekającym ≥200 ms każdy odczyt ze standardowego wejścia zeruje limity S i K (--pomoc limit).
       --postmortem    po zakończeniu wypisz wartości zmiennych programu głównego
                       (bloki do 15 elementów)
 
@@ -71,7 +71,7 @@ pub const SECTIONS: &[Section] = &[
         en: "Data and output
   -d, --dane FILE     data for CZYTAJ; without it, data is read from stdin
                       (a program with its own data after a DANE line reads only that)
-                      When stdin is a terminal, every read from it resets the S and K limits (--help limit).
+                      When stdin is a terminal or a read waited >=200 ms, every read from it resets the S and K limits (--help limit).
       --postmortem    after the run print the values of the main program's variables
                       (blocks up to 15 elements)
 
@@ -124,7 +124,8 @@ pub const SECTIONS: &[Section] = &[
   -t, --tasma S:N:PLIK    komplet szpul 0..N (N od 0 do 99) w plikach PLIK z numerem przed
                           ostatnim rozszerzeniem: A:3:tasma.bin = tasma.0.bin ... tasma.3.bin
   Kilka taśm po przecinku w jednej opcji: -t A:p.tape,B:2:q.tape (opcję można też powtarzać).
-  Nazwy plików z przecinkiem nie są obsługiwane. Istniejące pliki są wczytywane na starcie
+  Przecinek dzieli taśmy tylko przed nową stacją (`,B:`, `,3:`); w nazwie pliku może stać.
+  Istniejące pliki są wczytywane na starcie
   (brak = pusta szpula), założona jest szpula 0; ZMIEN przełącza kolejno 0, 1, ... N, 0.
   Zapis tylko zmienionych szpul. Odpowiednik w sako.ini: tasma_a ... tasma_h.
 
@@ -135,7 +136,7 @@ pub const SECTIONS: &[Section] = &[
   -t, --tasma S:N:FILE    set of reels 0..N (N from 0 to 99) in files FILE with the number
                           before the last extension: A:3:tape.bin = tape.0.bin ... tape.3.bin
   Several tapes separated by commas in one option: -t A:p.tape,B:2:q.tape (the option may also
-  be repeated). File names containing a comma are not supported. Existing files are loaded at
+  be repeated). A comma splits tapes only before a new station (,B: or ,3:); otherwise it belongs to the file name. Existing files are loaded at
   start (missing = empty reel), reel 0 is mounted; ZMIEN switches 0, 1, ... N, 0. Only changed
   reels are written. sako.ini equivalent: tasma_a ... tasma_h.
 
@@ -156,7 +157,7 @@ pub const SECTIONS: &[Section] = &[
   0 = bez tego limitu. Goła liczba (--limit 5) jest błędem. Kończy ten limit z S i K, który
   padnie pierwszy; przekroczenie to błąd wykonania, kod 1. Czas nie obejmuje czekania na
   wejście ani na blokady plików.
-  Interakcja: gdy standardowe wejście jest terminalem (dane nie z -d ani z DANE), każdy
+  Interakcja: gdy standardowe wejście jest terminalem lub odczyt czekał ≥200 ms, np. ssh/socat (dane nie z -d ani z DANE), każdy
   odczyt zeruje liczniki kroków i czasu, więc S i K dotyczą odcinka między odczytami.
   Przy potoku lub pliku (np. CGI: ./program < plik) nie zeruje: limit chroni cały przebieg.
   W sako.ini: limit = S:2,K:20k,C:5.
@@ -174,7 +175,7 @@ pub const SECTIONS: &[Section] = &[
   0 = no such limit. A bare number (--limit 5) is an error. Whichever of S and K is hit first
   ends the run; exceeding a limit is a runtime error, exit code 1. The time does not include
   waiting for input or for file locks.
-  Interaction: when stdin is a terminal (data not from -d or DANE), every read resets the
+  Interaction: when stdin is a terminal or a read waited >=200 ms, e.g. ssh/socat (data not from -d or DANE), every read resets the
   step and time counters, so S and K apply to the stretch between reads. With a pipe or
   a file (e.g. CGI: ./program < file) nothing is reset: the limit guards the whole run.
   In sako.ini: limit = S:2,K:20k,C:5.

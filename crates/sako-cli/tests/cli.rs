@@ -660,3 +660,34 @@ fn keys_option_overrides_ini() {
     let (z2, _, code) = run(Command::new(&exe).args(["--klucze", "99"]), b"");
     assert_eq!((z2, code), (b, 0));
 }
+
+/// Interakcja empiryczna: odczyt ze stdin, który czekał dłużej niż `INTERACTION_WAIT_MS`
+/// (człowiek po drugiej stronie potoku), zeruje limit kroków; szybki potok nie.
+#[test]
+fn slow_pipe_resets_step_limit() {
+    let d = dir("slowpipe");
+    let rd = "CZYTAJ : A\n*) S=S+A\nPOWTORZ : I=1(1)3000\n";
+    let src = format!("CALKOWITE : A,I,S\nS=0\n{rd}{rd}{rd}DRUKUJ (6) : S\nLINIA\nKONIEC\n");
+    let p = d.join("p.sako");
+    std::fs::write(&p, src).unwrap();
+    let go = |feed: &str| {
+        let o = Command::new("sh")
+            .arg("-c")
+            .arg(format!("({feed}) | \"$0\" --limit K:40000 \"$1\""))
+            .arg(SAKO)
+            .arg(&p)
+            .output()
+            .unwrap();
+        (
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    };
+    let (out, err) = go("echo 1; sleep 0.4; echo 2; sleep 0.4; echo 3");
+    assert!(
+        out.contains("18000") && !err.contains("limit"),
+        "{out} {err}"
+    );
+    let (_, err) = go("echo 1; echo 2; echo 3");
+    assert!(err.contains("limit 40000 kroków"), "{err}");
+}

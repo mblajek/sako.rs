@@ -35,6 +35,29 @@ type Pause = std::rc::Rc<std::cell::Cell<std::time::Duration>>;
 /// Początek odmierzania limitu czasu `S:`; odczyt ze standardowego wejścia przesuwa go na „teraz”.
 type Start = std::rc::Rc<std::cell::Cell<Option<std::time::Instant>>>;
 
+/// Odczyt ze stdin, który czekał na dane co najmniej tyle milisekund, uznajemy za interakcję
+/// z człowiekiem (np. po drugiej stronie potoku: ssh, socat) i zerujemy limity S i K
+/// [docs/interpreter.md §4.5].
+const INTERACTION_WAIT_MS: u64 = 200;
+
+/// Dzieli wartość `-t` na taśmy tylko na przecinku, po którym zaczyna się nowa stacja (`S:`,
+/// S = A–H, a–h, 0–7); inne przecinki należą do nazwy pliku.
+fn split_tapes(v: &str) -> Vec<&str> {
+    let b = v.as_bytes();
+    let (mut out, mut from) = (Vec::new(), 0);
+    for i in 0..b.len().saturating_sub(2) {
+        if b[i] == b','
+            && matches!(b[i + 1], b'A'..=b'H' | b'a'..=b'h' | b'0'..=b'7')
+            && b[i + 2] == b':'
+        {
+            out.push(&v[from..i]);
+            from = i + 1;
+        }
+    }
+    out.push(&v[from..]);
+    out
+}
+
 /// Wejście z dowolnego `BufRead` (stdin, plik). BOM UTF-8 na początku danych jest usuwany
 /// [docs/interpreter.md §4.1].
 struct ReaderInput<R: BufRead> {
@@ -43,14 +66,17 @@ struct ReaderInput<R: BufRead> {
     error: InputError,
     name: String,
     pause: Pause,
-    /// Tylko standardowe wejście będące terminalem: po odczycie zeruje czas i kroki.
+    /// Tylko standardowe wejście: po odczycie będącym interakcją zeruje czas i kroki.
     restart: Option<(Start, sako::interp::StepReset)>,
+    /// Wejście jest terminalem: każdy odczyt jest interakcją.
+    terminal: bool,
 }
 
 impl<R: BufRead> ReaderInput<R> {
     fn new(reader: R, name: &str, error: InputError, pause: Pause) -> Self {
         ReaderInput {
             restart: None,
+            terminal: false,
             pause,
             reader,
             first: true,
@@ -68,11 +94,14 @@ impl<R: BufRead> Input for ReaderInput<R> {
         let mut b = Vec::new();
         let started = std::time::Instant::now();
         let read = self.reader.read_until(b'\n', &mut b);
-        self.pause.set(self.pause.get() + started.elapsed());
+        let waited = started.elapsed();
+        self.pause.set(self.pause.get() + waited);
         if let Some((start, steps)) = &self.restart {
-            start.set(Some(std::time::Instant::now()));
-            self.pause.set(std::time::Duration::ZERO);
-            steps.set(true);
+            if self.terminal || waited >= std::time::Duration::from_millis(INTERACTION_WAIT_MS) {
+                start.set(Some(std::time::Instant::now()));
+                self.pause.set(std::time::Duration::ZERO);
+                steps.set(true);
+            }
         }
         match read {
             Ok(0) => None,
@@ -379,7 +408,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "-b" | "--beben" => drum = Some(it.next().ok_or("brak N po -b")?.clone()),
             "-t" | "--tasma" => {
                 // Kilka taśm po przecinku w jednej opcji (`A:p.tape,B:2:q.tape`).
-                for t in it.next().ok_or("brak S:PLIK po -t")?.split(',') {
+                for t in split_tapes(it.next().ok_or("brak S:PLIK po -t")?) {
                     parse_tape(t)?;
                     tapes.push(t.to_string());
                 }
@@ -957,9 +986,8 @@ fn execute(
                 input_error.clone(),
                 pause.clone(),
             );
-            if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                input.restart = Some((start.clone(), step_reset.clone()));
-            }
+            input.terminal = std::io::IsTerminal::is_terminal(&std::io::stdin());
+            input.restart = Some((start.clone(), step_reset.clone()));
             Box::new(input)
         })
     };
@@ -1110,7 +1138,8 @@ mod tests {
         assert_eq!(r.tapes, ["B:2:b.bin"]);
         let r = parse_args(&a(&["-t", "A:p.tape,B:2:q.tape", "-t", "C:r", "p.sako"])).unwrap();
         assert_eq!(r.tapes, ["A:p.tape", "B:2:q.tape", "C:r"]);
-        assert!(parse_args(&a(&["-t", "A:p.tape,", "p.sako"])).is_err());
+        let r = parse_args(&a(&["-t", "A:a,b.c", "p.sako"])).unwrap();
+        assert_eq!(r.tapes, ["A:a,b.c"]);
         assert!(parse_args(&a(&["--czekaj", "1", "p.sako"])).is_err());
         assert!(parse_args(&a(&["--sas", "l", "p.sako"])).is_err());
         assert!(parse_args(&a(&["-t", "B:100:b.bin", "p.sako"])).is_err());
@@ -1127,6 +1156,14 @@ mod tests {
         assert_eq!(numbered_name("kat.d/plik.bin", 2), "kat.d/plik.2.bin");
         assert_eq!(numbered_name(".ukryty", 2), ".ukryty.2");
         let one = parse_tape("A:plik.xxx").unwrap();
+        // przecinek w nazwie pliku vs. przecinek przed nową stacją
+        assert_eq!(split_tapes("A:a,b.c"), ["A:a,b.c"]);
+        assert_eq!(
+            split_tapes("A:p.tape,B:2:q.tape"),
+            ["A:p.tape", "B:2:q.tape"]
+        );
+        assert_eq!(split_tapes("A:1:a,b.tape,3:c"), ["A:1:a,b.tape", "3:c"]);
+        assert_eq!(parse_tape("A:1:a,b.tape").unwrap().file, "a,b.tape");
         assert_eq!((one.reel_count(), one.reel_path(0)), (1, "plik.xxx".into()));
         let set = parse_tape("A:3:plik.xxx").unwrap();
         assert_eq!(
