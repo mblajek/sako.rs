@@ -43,7 +43,7 @@ struct ReaderInput<R: BufRead> {
     error: InputError,
     name: String,
     pause: Pause,
-    /// Tylko standardowe wejście: po odczycie zeruje czas i kroki.
+    /// Tylko standardowe wejście będące terminalem: po odczycie zeruje czas i kroki.
     restart: Option<(Start, sako::interp::StepReset)>,
 }
 
@@ -717,7 +717,7 @@ fn same_file(a: &str, b: &str) -> bool {
 }
 
 /// Uruchomienie osadzonego programu. Argumenty (§8.3) nadpisują ustawienia domyślne:
-/// `-d PLIK` (dane zamiast osadzonych), `-b N[:PLIK]`, `-t S[:N]:PLIK`, `--limit`, `--postmortem`.
+/// `-d PLIK` (dane zamiast osadzonych), `-b N[:PLIK]`, `-t S[:N]:PLIK`, `--limit`, `--klucze`, `--postmortem`.
 /// Ustawienia z ładunku pliku wykonywalnego; uszkodzony ładunek to błąd, nie ciche domyślne.
 fn settings_from_payload(p: &bundle::Payload) -> Result<Settings, String> {
     Ok(Settings {
@@ -781,10 +781,21 @@ fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
+            "--klucze" => {
+                let Some(v) = it.next() else {
+                    eprintln!("sako: brak wartości po {a}");
+                    return ExitCode::from(2);
+                };
+                if let Err(m) = check_keys(v, "--klucze") {
+                    eprintln!("sako: {m}");
+                    return ExitCode::from(2);
+                }
+                settings.keys = v.clone();
+            }
             "--postmortem" => settings.postmortem = true,
             _ => {
                 eprintln!(
-                    "sako: nieznany argument {a}; dozwolone: -d PLIK, -b N[:PLIK], -t S[:N]:PLIK[,…], --limit S:N,K:N,C:N, --postmortem"
+                    "sako: nieznany argument {a}; dozwolone: -d PLIK, -b N[:PLIK], -t S[:N]:PLIK[,…], --limit S:N,K:N,C:N, --klucze LISTA, --postmortem"
                 );
                 return ExitCode::from(2);
             }
@@ -1001,14 +1012,16 @@ fn execute(
                 pause.clone(),
             ))
         } else {
-            // Odczyt ze standardowego wejścia to interakcja z użytkownikiem: zeruje limity S i K.
+            // Odczyt z terminala to interakcja z użytkownikiem: zeruje limity S i K (potok nie).
             let mut input = ReaderInput::new(
                 std::io::BufReader::new(std::io::stdin()),
                 "stdin",
                 input_error.clone(),
                 pause.clone(),
             );
-            input.restart = Some((start.clone(), step_reset.clone()));
+            if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                input.restart = Some((start.clone(), step_reset.clone()));
+            }
             Box::new(input)
         })
     };

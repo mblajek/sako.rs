@@ -62,7 +62,7 @@ pub const SECTIONS: &[Section] = &[
         pl: "Dane i wydruk
   -d, --dane PLIK     dane dla CZYTAJ; bez tej opcji dane idą ze standardowego wejścia
                       (program z własnymi danymi po wierszu DANE czyta tylko je)
-                      Każdy odczyt ze standardowego wejścia zeruje limity S i K (--pomoc limit).
+                      Przy terminalu każdy odczyt ze standardowego wejścia zeruje limity S i K (--pomoc limit).
       --postmortem    po zakończeniu wypisz wartości zmiennych programu głównego
                       (bloki do 15 elementów)
 
@@ -71,8 +71,7 @@ pub const SECTIONS: &[Section] = &[
         en: "Data and output
   -d, --dane FILE     data for CZYTAJ; without it, data is read from stdin
                       (a program with its own data after a DANE line reads only that)
-                      Every read from stdin resets the S and K limits (--help limit).
-                      Every read from stdin resets the S and K limits (--help limit).
+                      When stdin is a terminal, every read from it resets the S and K limits (--help limit).
       --postmortem    after the run print the values of the main program's variables
                       (blocks up to 15 elements)
 
@@ -157,8 +156,9 @@ pub const SECTIONS: &[Section] = &[
   0 = bez tego limitu. Goła liczba (--limit 5) jest błędem. Kończy ten limit z S i K, który
   padnie pierwszy; przekroczenie to błąd wykonania, kod 1. Czas nie obejmuje czekania na
   wejście ani na blokady plików.
-  Interakcja: każdy odczyt ze standardowego wejścia (dane nie z -d ani z DANE) zeruje
-  liczniki kroków i czasu, więc S i K dotyczą odcinka między kolejnymi odczytami.
+  Interakcja: gdy standardowe wejście jest terminalem (dane nie z -d ani z DANE), każdy
+  odczyt zeruje liczniki kroków i czasu, więc S i K dotyczą odcinka między odczytami.
+  Przy potoku lub pliku (np. CGI: ./program < plik) nie zeruje: limit chroni cały przebieg.
   W sako.ini: limit = S:2,K:20k,C:5.
 
   Przykład:
@@ -174,8 +174,9 @@ pub const SECTIONS: &[Section] = &[
   0 = no such limit. A bare number (--limit 5) is an error. Whichever of S and K is hit first
   ends the run; exceeding a limit is a runtime error, exit code 1. The time does not include
   waiting for input or for file locks.
-  Interaction: every read from stdin (data not from -d or DANE) resets the step and time
-  counters, so S and K apply to the stretch between consecutive reads.
+  Interaction: when stdin is a terminal (data not from -d or DANE), every read resets the
+  step and time counters, so S and K apply to the stretch between reads. With a pipe or
+  a file (e.g. CGI: ./program < file) nothing is reset: the limit guards the whole run.
   In sako.ini: limit = S:2,K:20k,C:5.
 
   Example:
@@ -191,7 +192,7 @@ pub const SECTIONS: &[Section] = &[
   Do pliku trafiają: program, zawartość pliku -d, klucze, postmortem, limity (S, K, C) oraz
   bęben i taśmy jako ustawienia domyślne (rozmiar, ścieżki), z sako.ini/-m i z opcji.
   Uruchomiony plik zachowuje się jak `sako program.sako` i przyjmuje -d, -b, -t,
-  --limit, --postmortem, które nadpisują wbudowane wartości.
+  --limit, --klucze, --postmortem, które nadpisują wbudowane wartości.
 
   Przykład:
     sako -z obliczenia -d dane.txt obliczenia.sako
@@ -203,7 +204,7 @@ pub const SECTIONS: &[Section] = &[
   The file embeds: the program, contents of the -d file, keys, postmortem, limits (S, K, C),
   and the drum and tapes as defaults (size, paths), from sako.ini/-m and from options.
   The built file behaves like `sako program.sako` and accepts -d, -b, -t,
-  --limit, --postmortem, which override the embedded values.
+  --limit, --klucze, --postmortem, which override the embedded values.
 
   Example:
     sako -z calc -d data.txt calc.sako

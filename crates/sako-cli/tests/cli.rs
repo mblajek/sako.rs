@@ -557,9 +557,9 @@ fn limit_list_milliseconds_and_removed_options() {
     }
 }
 
-/// Każdy odczyt ze standardowego wejścia zeruje liczniki kroków i czasu; z `-d` nie.
+/// Zerowanie limitów tylko przy terminalu: z potoku (jak CGI) ani z `-d` nie zeruje.
 #[test]
-fn stdin_read_resets_step_and_time_limits() {
+fn stdin_pipe_does_not_reset_step_limits() {
     let d = dir("stdin_reset");
     let p = d.join("p.sako");
     // trzy liczby, między nimi pętla ok. 3000 powtórzeń
@@ -572,10 +572,10 @@ fn stdin_read_resets_step_and_time_limits() {
     // odcinek między odczytami zajmuje 20–40 tys. kroków, a suma trzech ponad 40 tys.
     let (out, err, code) = steps("K:0", b"1\n2\n3\n");
     assert_eq!((code, out.trim()), (0, "18000"), "{err}");
+    // potok (nie terminal): limit obejmuje cały przebieg, suma przekracza K:40000
     let (_, err, code) = steps("K:40000", b"1\n2\n3\n");
-    assert_eq!(code, 0, "każdy odcinek jest krótszy niż K: {err}");
-    let (_, err, code) = steps("K:20000", b"1\n2\n3\n");
-    assert_eq!(code, 1, "pojedynczy odcinek przekracza K: {err}");
+    assert_eq!(code, 1, "potok nie zeruje: {err}");
+    assert!(err.contains("limit 40000 kroków"), "{err}");
     // te same dane z pliku -d: bez zerowania, suma przekracza K:40000
     let data = d.join("d.txt");
     std::fs::write(&data, "1\n2\n3\n").unwrap();
@@ -652,4 +652,10 @@ fn keys_option_overrides_ini() {
     assert_eq!(code, 0);
     let (z, _, _) = run(&mut Command::new(&exe), b"");
     assert_eq!(z, b);
+    // plik wykonywalny przyjmuje --klucze (nadpisuje wbudowane) i sprawdza listę
+    let (z1, _, _) = run(Command::new(&exe).args(["--klucze", "1"]), b"");
+    assert_eq!(z1, a);
+    let (_, err, code) = run(Command::new(&exe).args(["--klucze", "99"]), b"");
+    assert_eq!(code, 2);
+    assert!(err.contains("--klucze:"), "{err}");
 }
