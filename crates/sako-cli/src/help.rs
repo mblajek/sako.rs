@@ -191,8 +191,8 @@ pub const SECTIONS: &[Section] = &[
                       z dopisanym tekstem programu)
   Do pliku trafiają: program, zawartość pliku -d, klucze, postmortem, limity (S, K, C) oraz
   bęben i taśmy jako ustawienia domyślne (rozmiar, ścieżki), z sako.ini/-m i z opcji.
-  Uruchomiony plik zachowuje się jak `sako program.sako` i przyjmuje -d, -b, -t,
-  --limit, --klucze, --postmortem, które nadpisują wbudowane wartości.
+  Uruchomiony plik zachowuje się jak `sako program.sako` z wbudowaną konfiguracją
+  i ignoruje argumenty wiersza poleceń.
 
   Przykład:
     sako -z obliczenia -d dane.txt obliczenia.sako
@@ -203,8 +203,8 @@ pub const SECTIONS: &[Section] = &[
                       with the program text appended)
   The file embeds: the program, contents of the -d file, keys, postmortem, limits (S, K, C),
   and the drum and tapes as defaults (size, paths), from sako.ini/-m and from options.
-  The built file behaves like `sako program.sako` and accepts -d, -b, -t,
-  --limit, --klucze, --postmortem, which override the embedded values.
+  The built file behaves like `sako program.sako` and with the embedded
+  configuration and ignores command-line arguments.
 
   Example:
     sako -z calc -d data.txt calc.sako
@@ -289,7 +289,7 @@ pub const SECTIONS: &[Section] = &[
   -m, --maszyna PLIK  plik konfiguracji maszyny. Bez tej opcji używany jest sako.ini z
                       bieżącego katalogu, jeśli istnieje (nie szuka się go gdzie indziej).
   Format: wiersze `klucz = wartość`; komentarz od ; lub # na początku wiersza albo po
-  spacji; BOM ignorowany; nagłówki [sekcja] pomijane; nieznany klucz daje ostrzeżenie.
+  spacji; nagłówki [sekcja] pomijane; nieznany klucz daje ostrzeżenie.
   Opcje wiersza poleceń mają pierwszeństwo przed plikiem, a czołówka programu (KLUCZE)
   przed obiema.
   Klucze:
@@ -306,7 +306,7 @@ pub const SECTIONS: &[Section] = &[
   -m, --maszyna FILE  machine configuration file. Without it, sako.ini in the current
                       directory is used if it exists (it is not searched for elsewhere).
   Format: lines `key = value`; comments start with ; or # at line start or after a space;
-  BOM ignored; [section] headers skipped; an unknown key gives a warning.
+  [section] headers skipped; an unknown key gives a warning.
   Command-line options override the file, and the program header (KLUCZE) overrides both.
   Keys:
     beben = 40k            like -b (N, N:FILE, R:M or R:M:FILE)

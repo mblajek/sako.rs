@@ -128,8 +128,9 @@ fn step_limit_option_ini_and_bundle() {
     let (_, err, code) = run(&mut Command::new(&exe), b"");
     assert_eq!(code, 1);
     assert!(err.contains("limit 300 kroków"), "{err}");
+    // argumenty zbudowanego pliku są ignorowane
     let (_, err, _) = run(Command::new(&exe).args(["--limit", "K:400"]), b"");
-    assert!(err.contains("limit 400 kroków"), "{err}");
+    assert!(err.contains("limit 300 kroków"), "{err}");
     // usunięty alias `--kroki` i stary klucz `kroki=`
     let (_, _, code) = run(Command::new(SAKO).args(["--kroki", "5"]).arg(&p), b"");
     assert_eq!(code, 2);
@@ -193,8 +194,9 @@ fn limit_option_time_steps_ini_and_bundle() {
     assert_eq!(code, 0, "{err}");
     let (_, err, _) = run(&mut Command::new(&exe), b"");
     assert!(err.contains("limit 2000 kroków"), "{err}");
+    // argumenty zbudowanego pliku są ignorowane
     let (_, err, _) = run(Command::new(&exe).args(["--limit", "K:1M"]), b"");
-    assert!(err.contains("limit 1000000 kroków"), "{err}");
+    assert!(err.contains("limit 2000 kroków"), "{err}");
     // błędy składni: kod 2 i jasny komunikat
     for bad in ["20k", "X:1", "K:abc", "S:-1", "S:x"] {
         let (_, err, code) = run(Command::new(SAKO).args(["--limit", bad]).arg(&p), b"");
@@ -652,10 +654,9 @@ fn keys_option_overrides_ini() {
     assert_eq!(code, 0);
     let (z, _, _) = run(&mut Command::new(&exe), b"");
     assert_eq!(z, b);
-    // plik wykonywalny przyjmuje --klucze (nadpisuje wbudowane) i sprawdza listę
+    // plik wykonywalny ignoruje argumenty (także błędne)
     let (z1, _, _) = run(Command::new(&exe).args(["--klucze", "1"]), b"");
-    assert_eq!(z1, a);
-    let (_, err, code) = run(Command::new(&exe).args(["--klucze", "99"]), b"");
-    assert_eq!(code, 2);
-    assert!(err.contains("--klucze:"), "{err}");
+    assert_eq!(z1, b);
+    let (z2, _, code) = run(Command::new(&exe).args(["--klucze", "99"]), b"");
+    assert_eq!((z2, code), (b, 0));
 }

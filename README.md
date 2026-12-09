@@ -77,7 +77,7 @@ sako [--interpretuj] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]|R:M[:PLIK]] [-t 
 
 Wynik programu idzie na standardowe wyjście, komunikaty o błędach na standardowe wyjście błędów.
 
-**Plik `sako.ini`** to proste wiersze `klucz = wartość`; komentarze od `;` lub `#` na początku wiersza albo po spacji (`out#1.bin` zostaje ścieżką), BOM na początku pliku jest ignorowany, nieznany klucz daje ostrzeżenie na stderr, nagłówki `[sekcja]` są pomijane:
+**Plik `sako.ini`** to proste wiersze `klucz = wartość`; komentarze od `;` lub `#` na początku wiersza albo po spacji (`out#1.bin` zostaje ścieżką), nieznany klucz daje ostrzeżenie na stderr, nagłówki `[sekcja]` są pomijane:
 
 ```ini
 beben = 40k          ; jak -b (opcja wiersza poleceń ma pierwszeństwo)
@@ -96,7 +96,7 @@ sako -z prog -d dane.txt -b 40k -t A:1:tasma.bin --postmortem prog.sako
 ./prog < dane.txt
 ```
 
-Do pliku trafiają: program, zawartość pliku `-d`, `klucze`, `postmortem`, `limit` (S, K, C) oraz bęben i taśmy jako ustawienia domyślne (rozmiar bębna, ścieżki plików i liczba szpul kompletu, nie zawartość plików), z `sako.ini`/`-m` i z opcji. Uruchomiony plik przyjmuje `-d PLIK`, `-b N[:PLIK]`, `-t S[:N]:PLIK`, `--limit S:N,K:N,C:N`, `--klucze LISTA`, `--postmortem`, które nadpisują wbudowane wartości.
+Do pliku trafiają: program, zawartość pliku `-d`, `klucze`, `postmortem`, `limit` (S, K, C) oraz bęben i taśmy jako ustawienia domyślne (rozmiar bębna, ścieżki plików i liczba szpul kompletu, nie zawartość plików), z `sako.ini`/`-m` i z opcji. Uruchomiony plik ignoruje argumenty wiersza poleceń (działa jak `sako kod.sako` z wbudowaną konfiguracją).
 
 Współbieżność (kilka procesów naraz, np. CGI, na tych samych plikach): dostęp do pliku bębna lub szpuli chroni wyłączna blokada na osobnym pliku `PLIK.lock` obok niego (tworzonym, jeśli go nie ma; zostaje po zakończeniu programu, można go zostawić). Blokada obejmuje cały dostęp do `PLIK`: wczytanie i zapis. Bęben jest blokowany przez cały czas działania. Z kompletu szpul blokowana jest tylko szpula założona na stacji: na starcie szpula 0 każdego kompletu, przy `ZMIEN` zdejmowana szpula jest zapisywana i zwalniana, a następna blokowana i wczytywana świeżo z dysku (inny proces mógł ją zmienić). Zapis jest atomowy (plik tymczasowy `PLIK.tmp`, `sync_all`, `rename` przy trzymanej blokadzie), więc przerwany proces nie zostawia uciętego pliku. Zapisywane są tylko pliki zmienione w trakcie działania (szpula tylko do odczytu może leżeć w katalogu bez prawa zapisu, jeśli program jej nie zmienia). Błąd zapisu jednego pliku nie przerywa zapisu pozostałych; wypisywane są wszystkie błędy, a kod wyjścia jest taki jak dla błędu programu, jeśli był, inaczej 2. Błąd wykonania nie wstrzymuje zapisu (stan z chwili błędu też trafia do plików). Kolejność zakładania blokad na starcie jest stała: bęben, potem stacje A–H, co wyklucza zakleszczenie przy starcie. Przy `ZMIEN` zakleszczenie dwóch programów jest możliwe (każdy trzyma szpulę, której chce drugi); chroni przed nim `--limit C:N`. Pliki bez `-b`/`-t` (pamięć) nie są blokowane.
 

@@ -739,72 +739,16 @@ fn settings_from_payload(p: &bundle::Payload) -> Result<Settings, String> {
     })
 }
 
-fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
-    let mut settings = match settings_from_payload(&p) {
+fn run_bundled(p: bundle::Payload, _argv: &[String]) -> ExitCode {
+    let settings = match settings_from_payload(&p) {
         Ok(s) => s,
         Err(m) => {
             eprintln!("sako: ładunek pliku jest uszkodzony: {m}");
             return ExitCode::from(2);
         }
     };
-    let mut tape_specs = Vec::new();
-    let mut data_file = None;
-    let mut it = argv.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "-d" | "--dane" | "-b" | "--beben" => {
-                let Some(v) = it.next().cloned() else {
-                    eprintln!("sako: brak wartości po {a}");
-                    return ExitCode::from(2);
-                };
-                if a.starts_with("-d") || a == "--dane" {
-                    data_file = Some(v);
-                } else {
-                    settings.drum = Some(v);
-                }
-            }
-            "-t" | "--tasma" => {
-                let Some(v) = it.next().cloned() else {
-                    eprintln!("sako: brak wartości po {a}");
-                    return ExitCode::from(2);
-                };
-                tape_specs.push(v);
-            }
-            "--limit" => match it.next().map(|v| parse_limit(v)) {
-                Some(Ok(l)) => settings.limit = settings.limit.or(l),
-                Some(Err(m)) => {
-                    eprintln!("sako: {m}");
-                    return ExitCode::from(2);
-                }
-                None => {
-                    eprintln!("sako: brak wartości po {a}");
-                    return ExitCode::from(2);
-                }
-            },
-            "--klucze" => {
-                let Some(v) = it.next() else {
-                    eprintln!("sako: brak wartości po {a}");
-                    return ExitCode::from(2);
-                };
-                if let Err(m) = check_keys(v, "--klucze") {
-                    eprintln!("sako: {m}");
-                    return ExitCode::from(2);
-                }
-                settings.keys = v.clone();
-            }
-            "--postmortem" => settings.postmortem = true,
-            _ => {
-                eprintln!(
-                    "sako: nieznany argument {a}; dozwolone: -d PLIK, -b N[:PLIK], -t S[:N]:PLIK[,…], --limit S:N,K:N,C:N, --klucze LISTA, --postmortem"
-                );
-                return ExitCode::from(2);
-            }
-        }
-    }
-    if let Err(m) = add_tapes(&mut settings, &tape_specs) {
-        eprintln!("sako: {m}");
-        return ExitCode::from(2);
-    }
+    // 1.0: plik zbudowany przez `-z` działa jak `sako kod.sako` z wbudowaną konfiguracją
+    // i ignoruje argumenty wiersza poleceń (docelowo `-z` poda listę przyjmowanych opcji).
     // `SAKOEXE2`: gotowy obraz, bez parsowania i analizy.
     let image = match p.image.as_deref().map(sako::compile::Image::from_bytes) {
         Some(Ok(i)) => Some(i),
@@ -818,13 +762,7 @@ fn run_bundled(p: bundle::Payload, argv: &[String]) -> ExitCode {
         Some(i) => Code::Image(i),
         None => Code::Source(&p.program),
     };
-    execute(
-        "program",
-        code,
-        &settings,
-        p.data.as_deref(),
-        data_file.as_deref(),
-    )
+    execute("program", code, &settings, p.data.as_deref(), None)
 }
 
 /// Limit czasu mierzony tu, w gospodarzu (rdzeń nie używa `Instant`, bo WASM go nie ma);

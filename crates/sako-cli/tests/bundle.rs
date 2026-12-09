@@ -80,13 +80,16 @@ fn bundle_with_embedded_data_and_bad_args() {
     assert!(ok);
     let (got, ok) = run(&mut Command::new(&out), "");
     assert!(ok && got.contains('7'), "{got:?}");
-    let (_, ok) = run(Command::new(&out).arg("--nieznany"), "");
-    assert!(!ok);
-    // `-d` przy uruchomieniu nadpisuje dane osadzone.
+    // Zbudowany plik ignoruje argumenty wiersza poleceń (także `-d` i nieznane).
     let other = dir.join("d2.txt");
     std::fs::write(&other, "A=9\n").unwrap();
-    let (got, ok) = run(Command::new(&out).arg("-d").arg(&other), "");
-    assert!(ok && got.contains('9'), "{got:?}");
+    for args in [
+        vec!["--nieznany".to_string()],
+        vec!["-d".into(), other.display().to_string()],
+    ] {
+        let (got, ok) = run(Command::new(&out).args(&args), "");
+        assert!(ok && got.contains('7'), "{got:?}");
+    }
 }
 
 #[test]
@@ -206,8 +209,18 @@ KONIEC
 ";
     std::fs::write(&src, code).unwrap();
     let out = dir.join("prog_k");
+    let drum = dir.join("b.bin");
+    let tape = dir.join("t.bin");
     let (_, ok) = run(
-        Command::new(SAKO).arg("-z").arg(&out).arg("-k").arg(&src),
+        Command::new(SAKO)
+            .arg("-z")
+            .arg(&out)
+            .arg("-k")
+            .arg("-b")
+            .arg(format!("1k:{}", drum.display()))
+            .arg("-t")
+            .arg(format!("A:{}", tape.display()))
+            .arg(&src),
         "",
     );
     assert!(ok);
@@ -219,19 +232,10 @@ KONIEC
     );
     // Bez źródła; bęben trwały w pliku zachowuje licznik między uruchomieniami.
     std::fs::remove_file(&src).unwrap();
-    let drum = dir.join("b.bin");
-    let tape = dir.join("t.bin");
     let input = "A=2\nB=3\n";
     let mut results = Vec::new();
     for _ in 0..2 {
-        let (got, ok) = run(
-            Command::new(&out)
-                .arg("-b")
-                .arg(format!("1k:{}", drum.display()))
-                .arg("-t")
-                .arg(format!("A:{}", tape.display())),
-            input,
-        );
+        let (got, ok) = run(&mut Command::new(&out), input);
         assert!(ok, "{got}");
         results.push(got);
     }
