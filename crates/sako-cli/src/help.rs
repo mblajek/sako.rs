@@ -314,7 +314,7 @@ pub const SECTIONS: &[Section] = &[
         name: "rygor",
         aliases: &["rygor", "--rygor"],
         pl: "Rygor źródła (--rygor)
-  --rygor Z:KW6|Z:kw6  cały plik źródłowy (także komentarze, TEKST, dane po DANE, wstawki SAS,
+  --rygor LISTA       cały plik źródłowy (także komentarze, TEKST, dane po DANE, wstawki SAS,
                       czołówka) musi być zapisany w KW6: każdy znak ma kod KW6 w jednej
                       pisowni (◊, nie ×; bez tabulatora), litery tylko wielkie (Z:KW6)
                       albo tylko małe (Z:kw6). Polskie litery trzeba pisać A◊. Domyślnie
@@ -327,7 +327,7 @@ pub const SECTIONS: &[Section] = &[
   Przykład:
     sako --rygor Z:kw6 program_malymi.sako",
         en: "Source strictness (--rygor)
-  --rygor Z:KW6|Z:kw6  the whole source file (comments, TEKST, data after DANE, SAS inserts,
+  --rygor LIST        the whole source file (comments, TEKST, data after DANE, SAS inserts,
                       header too) must be written in KW6: every character has a KW6 code in
                       one spelling (◊, not ×; no tab), letters only upper case (Z:KW6) or
                       only lower case (Z:kw6). Polish letters must be written A◊. The
@@ -353,7 +353,7 @@ pub const SECTIONS: &[Section] = &[
   Przykład:
     sako --sprawdz program.sako && echo poprawny",
         en: "Checking (--sprawdz)
-  --sprawdz           compiles the program (with strictness) and exits: no run, no output
+  --sprawdz           compiles the program (with --rygor) and exits: no run, no output
                       file, no data read. Success: exit code 0 and nothing on stdout. Errors
                       as usual (syntax, strictness: 1; usage: 2; unsupported: 3). With
                       --interpretuj it checks what the interpreter would accept. With -z or
@@ -509,7 +509,7 @@ const GROUPS_PL: &[Group] = &[
             ("-z, --zbuduj PLIK", "plik wykonywalny z programem"),
             (
                 "--sprawdz",
-                "tylko sprawdź program (z rygorem), bez wykonania",
+                "tylko sprawdź program (kompilacja i --rygor), bez wykonania",
             ),
             (
                 "--do-sas PLIK",
@@ -583,7 +583,7 @@ const GROUPS_EN: &[Group] = &[
             ("-z, --zbuduj FILE", "executable file with the program"),
             (
                 "--sprawdz",
-                "only check the program (with strictness), no run",
+                "only check the program (compilation and --rygor), no run",
             ),
             (
                 "--do-sas FILE",
