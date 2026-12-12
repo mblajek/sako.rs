@@ -1,9 +1,14 @@
 //! Wiersz poleceń programu SAKO (docs/interpreter.md §4.5):
-//! `sako [--interpretuj] [--do-sas PLIK] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK[,…]]… [--limit S:N,K:N,C:N] [--klucze LISTA] [--postmortem] kod.sako`.
+//! `sako [--interpretuj] [--sprawdz] [--do-sas PLIK] [-z PLIK] [-d PLIK] [-m PLIK] [-b N[:PLIK]] [-t S[:N]:PLIK[,…]]… [--limit S:N,K:N,C:N] [--klucze LISTA] [--konsola TRYB] [--rygor Z:KW6|Z:kw6] [--postmortem] kod.sako`.
 //! Domyślnie program jest kompilowany do kodu ZAM-41 i wykonywany na emulatorze;
 //! `--interpretuj` (eksperymentalne) wykonuje go interpreterem, `-k` jest przestarzałe i bez skutku,
 //! `--do-sas PLIK` zapisuje listing SAS (wymusza kompilację). `--pomoc [TEMAT]`, `--help`, `--wersja`: moduł `help`.
 //! Z `-z PLIK` zamiast uruchomić program buduje samodzielny plik wykonywalny (§8.3).
+//! `sako` mówi wyłącznie w KW6: `--rygor Z:KW6|Z:kw6` (domyślnie `Z:KW6`) wymaga, by cały plik
+//! źródłowy był zapisany w KW6 (litery jednej wielkości, polskie litery jako `A◊`);
+//! `--konsola KW6|Kw6|kW6|kw6` (domyślnie `Kw6`) ustala wielkość liter wyjścia programu i to, co
+//! przyjmuje wejście (stdin, `-d`) (moduł `console`, §4.5.1–§4.5.2). `--sprawdz` tylko kompiluje
+//! (z rygorem) i kończy: bez wykonania, bez pliku wyjściowego, bez czytania danych.
 //!
 //! Wynik programu idzie na stdout, błędy na stderr. Kod wyjścia: 0 = program zakończony,
 //! 1 = błąd programu (składnia, typ, błąd wykonania), 2 = błąd wywołania lub pliku,
@@ -12,11 +17,13 @@
 //! a przy `ZMIEN` błąd wykonania (1).
 
 mod bundle;
+mod console;
 mod drum;
 mod files;
 mod help;
 mod ini;
 
+use console::{Console, Fault, Rigor};
 use files::Wait;
 
 use sako::interp::{ErrorKind, Input, Output, StringInput};
@@ -130,6 +137,60 @@ impl<R: BufRead> Input for ReaderInput<R> {
     }
 }
 
+/// Wejście z konsoli: każdy wiersz z `inner` jest sprawdzany przy odczycie ([`Console::check_input`]).
+/// Naruszenie to błąd urządzenia ([`Fault`]): zatrzymuje program i kończy `sako` kodem 1;
+/// wejście udaje wtedy koniec danych. Błąd samego `inner` (zły UTF-8) zostaje błędem wywołania.
+struct CheckedInput {
+    inner: Box<dyn Input>,
+    console: Console,
+    name: String,
+    line_no: u32,
+    fault: Fault,
+}
+
+impl Input for CheckedInput {
+    fn next_line(&mut self) -> Option<String> {
+        if self.fault.borrow().is_some() {
+            return None;
+        }
+        let line = self.inner.next_line()?;
+        self.line_no += 1;
+        if let Err(m) = self.console.check_input(&self.name, self.line_no, &line) {
+            *self.fault.borrow_mut() = Some(m);
+            return None;
+        }
+        Some(line)
+    }
+}
+
+/// Wyjście programu przez konsolę: litery na wielkie albo małe wg trybu. Znak bez kodu KW6 nie
+/// ma skąd przyjść (rygor), więc to błąd wewnętrzny `sako`: zapisujemy go we [`Fault`], a dalsze
+/// wyjście jest ignorowane (program zatrzymuje `AbortCheck`).
+struct ConsoleOutput {
+    inner: StdoutOutput,
+    console: Console,
+    fault: Fault,
+    buf: String,
+}
+
+impl Output for ConsoleOutput {
+    fn put_str(&mut self, s: &str) {
+        if self.fault.borrow().is_some() {
+            return;
+        }
+        self.buf.clear();
+        let res = self.console.convert_output(s, &mut self.buf);
+        self.inner.put_str(&self.buf);
+        if let Err(c) = res {
+            *self.fault.borrow_mut() = Some(console::output_fault(c));
+        }
+    }
+
+    fn console(&mut self, s: &str) {
+        self.inner.console(s);
+    }
+}
+
 /// Wyjście na stdout buforowane wierszami (komunikaty widać przed oczekiwaniem na dane); błąd zapisu (np. zamknięty potok) nie przerywa programu.
 struct StdoutOutput(std::io::LineWriter<std::io::Stdout>);
 
@@ -154,6 +215,12 @@ struct Args {
     limit: Limits,
     /// `--klucze LISTA`: jak `klucze=` w `sako.ini`, ale ma pierwszeństwo przed plikiem.
     keys: Option<String>,
+    /// `--konsola TRYB`: ma pierwszeństwo przed `konsola=` pliku.
+    console: Option<Console>,
+    /// `--rygor Z:KW6|Z:kw6`: ma pierwszeństwo przed `rygor=` pliku.
+    rigor: Option<Rigor>,
+    /// `--sprawdz`: tylko kompilacja (z rygorem), bez wykonania.
+    check_only: bool,
     build: Option<String>,
     /// Kompilator (domyślnie) zamiast interpretera (`--interpretuj`).
     compile: bool,
@@ -399,7 +466,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let (mut drum, mut postmortem, mut tapes) = (None, false, Vec::new());
     let (mut build, mut limit) = (None, Limits::default());
     let (mut interpret, mut k_seen, mut sas) = (false, false, None);
-    let mut keys = None;
+    let (mut keys, mut console, mut rigor, mut check_only) = (None, None, None, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -429,6 +496,15 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 check_keys(v, "--klucze")?;
                 keys = Some(v.clone());
             }
+            "--konsola" => {
+                let v = it.next().ok_or("brak TRYBU po --konsola")?;
+                console = Some(Console::parse(v).ok_or_else(|| Console::bad("--konsola", v))?);
+            }
+            "--rygor" => {
+                let v = it.next().ok_or("brak LISTY po --rygor")?;
+                rigor = Some(Rigor::parse_for("--rygor", v)?);
+            }
+            "--sprawdz" => check_only = true,
             s if s.starts_with('-') && s.len() > 1 => return Err(format!("nieznana opcja {s}")),
             _ if program.is_none() => program = Some(a.clone()),
             _ => return Err("podano więcej niż jeden plik programu".into()),
@@ -440,7 +516,16 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     if interpret && k_seen {
         return Err("-k (kompilacja) i --interpretuj wykluczają się".into());
     }
+    if check_only && build.is_some() {
+        return Err("--sprawdz nie łączy się z -z (nic nie jest budowane)".into());
+    }
+    if check_only && sas.is_some() {
+        return Err("--sprawdz nie łączy się z --do-sas (nic nie jest zapisywane)".into());
+    }
     Ok(Args {
+        console,
+        rigor,
+        check_only,
         compile: !interpret,
         sas,
         build,
@@ -469,6 +554,10 @@ struct Settings {
     compile: bool,
     /// `--do-sas`: plik listingu SAS.
     sas: Option<String>,
+    /// Tryb konsoli (`konsola=`, `--konsola`); `None` = domyślny (`Kw6`).
+    console: Option<Console>,
+    /// Rygor źródła (`rygor=`, `--rygor`); `None` = domyślny (`Z:KW6`); nie trafia do pliku z `-z`.
+    rigor: Option<Rigor>,
 }
 
 /// Sprawdza listę kluczy (`klucze=` w pliku, `--klucze`); `what` otwiera komunikat błędu.
@@ -503,9 +592,12 @@ fn load_settings(machine: Option<&str>) -> Result<Settings, String> {
     }
     // Nieznany klucz to najczęściej literówka (`beb=`): ostrzeżenie na stderr, bez przerywania.
     for (k, _) in &config.values {
-        let known = matches!(k.as_str(), "klucze" | "beben" | "postmortem" | "limit")
-            || k.strip_prefix("tasma_")
-                .is_some_and(|c| matches!(c, "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h"));
+        let known = matches!(
+            k.as_str(),
+            "klucze" | "beben" | "postmortem" | "limit" | "konsola" | "rygor"
+        ) || k
+            .strip_prefix("tasma_")
+            .is_some_and(|c| matches!(c, "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h"));
         if !known {
             eprintln!("sako: {path}: nieznany klucz „{k}” (ignoruję)");
         }
@@ -523,9 +615,19 @@ fn load_settings(machine: Option<&str>) -> Result<Settings, String> {
         })
         .transpose()?
         .unwrap_or(false);
+    let console = config
+        .get("konsola")
+        .map(|v| Console::parse(v).ok_or_else(|| Console::bad(&format!("{path}: konsola"), v)))
+        .transpose()?;
+    let rigor = config
+        .get("rygor")
+        .map(|v| Rigor::parse_for(&format!("{path}: rygor"), v))
+        .transpose()?;
     Ok(Settings {
         limit,
         keys,
+        console,
+        rigor,
         drum: config.get("beben").map(str::to_string),
         tapes,
         postmortem,
@@ -585,6 +687,8 @@ fn main() -> ExitCode {
         eprintln!("sako: {m}");
         return ExitCode::from(2);
     }
+    settings.console = args.console.or(settings.console);
+    settings.rigor = args.rigor.or(settings.rigor);
     settings.postmortem |= args.postmortem;
     settings.compile = args.compile;
     settings.sas = args.sas.clone();
@@ -596,6 +700,14 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Rygor: przed parsowaniem, na całym tekście, w każdym trybie (domyślnie `Z:KW6`).
+    if let Err(m) = settings.rigor.unwrap_or_default().check(&source) {
+        eprintln!("sako: {}: {m}", args.program);
+        return ExitCode::from(1);
+    }
+    if args.check_only {
+        return check_only(&args.program, &source, args.compile);
+    }
     execute(
         &args.program,
         Code::Source(&source),
@@ -605,6 +717,29 @@ fn main() -> ExitCode {
     )
 }
 
+/// `--sprawdz`: przygotowanie programu jak przed wykonaniem (kompilacja, z `--interpretuj` parsowanie
+/// i budowa interpretera), bez wykonania i bez czytania danych. Błędy jak zwykle.
+fn check_only(name: &str, source: &str, compile: bool) -> ExitCode {
+    let syntax = |m: &str| {
+        eprintln!("sako: {name}: {m}");
+        ExitCode::from(1)
+    };
+    if compile {
+        return match sako::runner::compile_source(source) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(f) if f.phase == Phase::Syntax => syntax(&f.error.message),
+            Err(f) => report(name, &f.error, true),
+        };
+    }
+    match sako::parser::parse_program(source) {
+        Err(e) => syntax(&sako::interp::RunError::from(e).message),
+        Ok(p) => match sako::interp::Interp::new(&p) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(e) => report(name, &e, false),
+        },
+    }
+}
+
 /// `--pomoc [TEMAT]`, `--help`, `--wersja`: wypisuje i kończy (`Some(kod)`), gdy któraś z nich
 /// występuje jako opcja (nie jako wartość innej opcji, np. nazwa pliku po `-d`).
 fn meta_option(argv: &[String]) -> Option<ExitCode> {
@@ -612,7 +747,7 @@ fn meta_option(argv: &[String]) -> Option<ExitCode> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "-d" | "--dane" | "-m" | "--maszyna" | "-b" | "--beben" | "-t" | "--tasma" | "-z"
-            | "--zbuduj" | "--do-sas" | "--limit" | "--klucze" => {
+            | "--zbuduj" | "--do-sas" | "--limit" | "--klucze" | "--konsola" | "--rygor" => {
                 it.next();
             }
             "--pomoc" | "--help" => {
@@ -667,6 +802,13 @@ fn make_bundle(args: &Args) -> Result<(), String> {
     }
     let read = |p: &str| std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"));
     let source = read(&args.program)?;
+    let mut settings = load_settings(args.machine.as_deref())?;
+    // Rygor sprawdzamy przy budowaniu i nie zapisujemy go w pliku.
+    args.rigor
+        .or(settings.rigor)
+        .unwrap_or_default()
+        .check(&source)
+        .map_err(|m| format!("{}: {m}", args.program))?;
     // `-z -k`: ładunek niesie kod maszynowy ZAM-41 (`SAKOEXE2`), program jest tłumaczony teraz.
     let image = if args.compile {
         let img = sako::runner::compile_source(&source)
@@ -676,7 +818,6 @@ fn make_bundle(args: &Args) -> Result<(), String> {
         sako::parser::parse_program(&source).map_err(|e| format!("{}: {e}", args.program))?;
         None
     };
-    let mut settings = load_settings(args.machine.as_deref())?;
     if args.drum.is_some() {
         settings.drum = args.drum.clone();
     }
@@ -712,6 +853,10 @@ fn make_bundle(args: &Args) -> Result<(), String> {
         tapes: settings.tapes.iter().map(TapeSpec::to_text).collect(),
         postmortem: settings.postmortem || args.postmortem,
         limit: settings.limit.to_text(),
+        console: args
+            .console
+            .or(settings.console)
+            .map(|m| m.name().to_string()),
     };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut f = std::fs::File::open(&exe).map_err(|e| format!("{}: {e}", exe.display()))?;
@@ -758,6 +903,11 @@ fn settings_from_payload(p: &bundle::Payload) -> Result<Settings, String> {
             .map(|t| parse_tape(t))
             .collect::<Result<_, _>>()?,
         postmortem: p.postmortem,
+        console: p
+            .console
+            .as_deref()
+            .map(|c| Console::parse(c).ok_or_else(|| Console::bad("tryb konsoli w ładunku", c)))
+            .transpose()?,
         limit: p
             .limit
             .as_deref()
@@ -954,7 +1104,18 @@ fn execute(
     let start = Start::default();
     let step_reset = sako::interp::StepReset::default();
     run.step_reset = Some(step_reset.clone());
-    run.abort = time_abort(settings.limit.millis, pause.clone(), &start);
+    // Błąd urządzenia (znak spoza KW6 na wejściu albo wyjściu) zatrzymuje program przy najbliższym
+    // sprawdzeniu `AbortCheck`, obok limitu czasu.
+    let fault = Fault::default();
+    let timeout = time_abort(settings.limit.millis, pause.clone(), &start);
+    let fault_check = fault.clone();
+    run.abort = Some(sako::interp::AbortCheck(std::rc::Rc::new(move || {
+        fault_check
+            .borrow()
+            .clone()
+            .or_else(|| timeout.as_ref().and_then(|c| (c.0)()))
+    })));
+    let console = settings.console.unwrap_or_default();
     let reels: Option<Box<dyn sako::interp::ReelStore>> = if settings.tapes.is_empty() {
         None
     } else {
@@ -968,36 +1129,55 @@ fn execute(
     let input_error: InputError = Default::default();
     // Dane z programu (po `DANE`) runner bierze sam; to wejście powstaje tylko bez nich.
     let open_input = || -> Result<Box<dyn Input>, String> {
-        Ok(if let (Some(d), None) = (embedded_data, data_file) {
-            Box::new(StringInput::new(d.trim_start_matches('\u{feff}')))
-        } else if let Some(p) = data_file {
-            let f = std::fs::File::open(p).map_err(|e| format!("{p}: {e}"))?;
-            Box::new(ReaderInput::new(
-                std::io::BufReader::new(f),
-                p,
-                input_error.clone(),
-                pause.clone(),
-            ))
-        } else {
-            // Odczyt z terminala to interakcja z użytkownikiem: zeruje limity S i K (potok nie).
-            let mut input = ReaderInput::new(
-                std::io::BufReader::new(std::io::stdin()),
-                "stdin",
-                input_error.clone(),
-                pause.clone(),
-            );
-            input.terminal = std::io::IsTerminal::is_terminal(&std::io::stdin());
-            input.restart = Some((start.clone(), step_reset.clone()));
-            Box::new(input)
-        })
+        let (name, inner): (&str, Box<dyn Input>) =
+            if let (Some(d), None) = (embedded_data, data_file) {
+                (
+                    "dane z pliku wykonywalnego",
+                    Box::new(StringInput::new(d.trim_start_matches('\u{feff}'))),
+                )
+            } else if let Some(p) = data_file {
+                let f = std::fs::File::open(p).map_err(|e| format!("{p}: {e}"))?;
+                (
+                    p,
+                    Box::new(ReaderInput::new(
+                        std::io::BufReader::new(f),
+                        p,
+                        input_error.clone(),
+                        pause.clone(),
+                    )),
+                )
+            } else {
+                // Odczyt z terminala to interakcja z użytkownikiem: zeruje limity S i K (potok nie).
+                let mut input = ReaderInput::new(
+                    std::io::BufReader::new(std::io::stdin()),
+                    "stdin",
+                    input_error.clone(),
+                    pause.clone(),
+                );
+                input.terminal = std::io::IsTerminal::is_terminal(&std::io::stdin());
+                input.restart = Some((start.clone(), step_reset.clone()));
+                ("stdin", Box::new(input))
+            };
+        Ok(Box::new(CheckedInput {
+            inner,
+            console,
+            name: name.to_string(),
+            line_no: 0,
+            fault: fault.clone(),
+        }))
     };
 
-    let mut out = StdoutOutput(std::io::LineWriter::new(std::io::stdout()));
+    let mut out = ConsoleOutput {
+        inner: StdoutOutput(std::io::LineWriter::new(std::io::stdout())),
+        console,
+        fault: fault.clone(),
+        buf: String::new(),
+    };
     let outcome = match code {
         Code::Source(source) => run_program(source, &run, open_input, &mut out, reels),
         Code::Image(image) => sako::runner::run_image(image, &run, open_input, &mut out, reels),
     };
-    let _ = out.0.flush();
+    let _ = out.inner.0.flush();
     if let Err(f) = &outcome.result {
         match f.phase {
             Phase::Call => {
@@ -1047,6 +1227,11 @@ fn execute(
     // Błąd danych wyprzedza `BK`, który jest tylko jego skutkiem (udawany koniec danych).
     if input_failed.is_some() || (!write_errors.is_empty() && outcome.result.is_ok()) {
         return ExitCode::from(2);
+    }
+    // Błąd urządzenia zatrzymał program (wtórny błąd z `AbortCheck` albo „koniec danych” pomijamy).
+    if let Some(m) = fault.borrow().as_ref() {
+        eprintln!("sako: {m}");
+        return ExitCode::from(1);
     }
     match outcome.result {
         Ok(_) => ExitCode::SUCCESS,

@@ -6,7 +6,7 @@ pub mod ast;
 pub mod compile;
 pub mod hcode;
 pub mod interp;
-pub(crate) mod kw6;
+pub mod kw6;
 pub mod lexer;
 pub mod num;
 pub mod parser;

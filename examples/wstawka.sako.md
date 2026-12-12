@@ -8,7 +8,7 @@ Zdanie `JEZYK SAS` z kodem maszynowym ZAM-41 między zdaniami SAKO: pętla `DOA 
 
 ## Kod
 ```
-K) suma kwadratow 0..4 we wstawce SAS
+K) SUMA KWADRATOW 0..4 WE WSTAWCE SAS
 CALKOWITE : N,S,A,I
 BLOK (4) : A
 N = 4

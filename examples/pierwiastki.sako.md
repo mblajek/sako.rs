@@ -8,7 +8,7 @@ Pętla po liczbach ułamkowych `X=0.(0.1)1.`, funkcje `PWK` i `SIN`, `TEKST`, `S
 
 ## Kod
 ```
-K) tabela x, PWK(x), SIN(x)
+K) TABELA X, PWK(X), SIN(X)
 TEKST :
      X     PWK(X)    SIN(X)
 LINIA

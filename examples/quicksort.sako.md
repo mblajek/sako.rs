@@ -8,7 +8,7 @@ Sortowanie rosnące bez rekurencji: stos przedziałów w blokach `SL` i `SR`. Po
 
 ## Kod
 ```
-K) quicksort z jawnym stosem
+K) QUICKSORT Z JAWNYM STOSEM
 CALKOWITE : N,I,J,L,R,S,K
 BLOK (50) : A,SL,SR
 CZYTAJ : N

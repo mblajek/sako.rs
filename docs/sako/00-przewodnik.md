@@ -4,10 +4,10 @@ Jak napisać i uruchomić program w SAKO (dialekt ZAM-41), bez czytania całej s
 
 ## 1. Minimalny program i uruchomienie
 
-Program to ciąg zdań, **po jednym w wierszu**. Czołówka (`PROBLEM:`, `TRANSLACJA`…) nie jest potrzebna. Program kończy zdanie `KONIEC`, a po nim może stać wiersz `DANE` i dane dla `CZYTAJ`. Wielkość liter i spacje nie mają znaczenia (poza tekstem i danymi). Wiersz `K) …` to komentarz. Odsyłacze: [01 §2](01-przeglad.md), [02](02-leksyka-znaki-kody.md), [10 §1](10-system-translator.md).
+Program to ciąg zdań, **po jednym w wierszu**. Czołówka (`PROBLEM:`, `TRANSLACJA`…) nie jest potrzebna. Program kończy zdanie `KONIEC`, a po nim może stać wiersz `DANE` i dane dla `CZYTAJ`. Dla kompilatora wielkość liter i spacje nie mają znaczenia (poza tekstem i danymi), ale `sako` domyślnie wymaga źródła w KW6 wielkimi literami: bez polskich liter (`A◊` zamiast `Ą`), tabulatorów i znaków spoza KW6, także w komentarzach i w `TEKST`. Małymi literami piszesz z `--rygor Z:kw6`. Dane i wydruk idą przez konsolę `Kw6` (wydruk wielkimi literami; `--konsola`), zob. [docs/interpreter.md §4.5](../interpreter.md). Wiersz `K) …` to komentarz. Odsyłacze: [01 §2](01-przeglad.md), [02](02-leksyka-znaki-kody.md), [10 §1](10-system-translator.md).
 
 ```sako
-K) suma liczb od 1 do N
+K) SUMA LICZB OD 1 DO N
 CALKOWITE : N,S,I
 CZYTAJ : N
 S=0
@@ -81,7 +81,7 @@ DANE
 A=2.5
 B=A◊4
 DRUKUJ (3,1) : B
-K) potęga: 2*3 to 2 do trzeciej
+K) POTEGA: 2*3 TO 2 DO TRZECIEJ
 C=2*3
 DRUKUJ (3,1) : C
 LINIA
@@ -208,15 +208,15 @@ CALKOWITE : I
 CZYTAJ : I
 SKOCZ WEDLUG I : 1, 2, 3
 1) TEKST :
-zero
+ZERO
 LINIA
 STOP 9
 2) TEKST :
-jeden
+JEDEN
 LINIA
 STOP 9
 3) TEKST :
-dwa
+DWA
 LINIA
 STOP NASTEPNY
 KONIEC
@@ -225,7 +225,7 @@ DANE
 ```
 
 ```text
-jeden
+JEDEN
 ```
 
 ### 2.6. Pętla `POWTORZ` ([05 §6](05-zdania.md))
@@ -309,7 +309,7 @@ SPACJA 2
 DRUKUJ (4) : -12
 LINIA 2
 TEKST :
-koniec
+KONIEC
 LINIA
 KONIEC
 ```
@@ -321,7 +321,7 @@ KONIEC
  12345
    12    -12
 
-koniec
+KONIEC
 ```
 
 ### 2.9. Podprogram i funkcja ([08](08-podprogramy-i-rozdzialy.md))
@@ -389,7 +389,7 @@ KONIEC
 **Stos zamiast rekurencji.** Stos to blok i licznik `S` (liczba elementów). Wstaw: `ST(S)=x`, `S=S+1`. Zdejmij: `S=S-1`, `x=ST(S)`. Pełny przykład (quicksort ze stosem przedziałów): [examples/quicksort.sako.md](../../examples/quicksort.sako.md).
 
 ```sako
-K) odwrócenie kolejności trzech liczb przez stos
+K) ODWROCENIE KOLEJNOSCI TRZECH LICZB PRZEZ STOS
 CALKOWITE : S,I,X
 BLOK (9) : ST
 S=0

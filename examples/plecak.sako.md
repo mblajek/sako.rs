@@ -8,14 +8,14 @@ Tablica dwuwymiarowa `T(I,J)`, pętle zagnieżdżone, relacja `>=` zapisana prze
 
 ## Kod
 ```
-K) plecak 0/1, programowanie dynamiczne
+K) PLECAK 0/1, PROGRAMOWANIE DYNAMICZNE
 CALKOWITE : C,N,I,J,W,V,T,A,B,X
 BLOK (10) : W,V
 BLOK (10,30) : T
 CZYTAJ : C,N
 *) CZYTAJ : W(I),V(I)
 POWTORZ : I=1(1)N
-K) wiersz zerowy tablicy
+K) WIERSZ ZEROWY TABLICY
 *) T(0,J)=0
 POWTORZ : J=0(1)C
 *) *) A=T(I-1,J)

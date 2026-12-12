@@ -190,8 +190,9 @@ pub const SECTIONS: &[Section] = &[
   -z, --zbuduj PLIK   zamiast uruchamiać program, zbuduj samodzielny plik wykonywalny
                       (kopia sako z dopisanym kodem maszynowym ZAM-41; z --interpretuj:
                       z dopisanym tekstem programu)
-  Do pliku trafiają: program, zawartość pliku -d, klucze, postmortem, limity (S, K, C) oraz
-  bęben i taśmy jako ustawienia domyślne (rozmiar, ścieżki), z sako.ini/-m i z opcji.
+  Do pliku trafiają: program, zawartość pliku -d, klucze, postmortem, limity (S, K, C), tryb
+  konsoli oraz bęben i taśmy jako ustawienia domyślne (rozmiar, ścieżki), z sako.ini/-m i z opcji.
+  Rygor źródła jest sprawdzany przy budowaniu i nie jest zapisywany.
   Uruchomiony plik zachowuje się jak `sako program.sako` z wbudowaną konfiguracją
   i ignoruje argumenty wiersza poleceń.
 
@@ -203,7 +204,8 @@ pub const SECTIONS: &[Section] = &[
                       (a copy of sako with ZAM-41 machine code appended; with --interpretuj:
                       with the program text appended)
   The file embeds: the program, contents of the -d file, keys, postmortem, limits (S, K, C),
-  and the drum and tapes as defaults (size, paths), from sako.ini/-m and from options.
+  console mode, and the drum and tapes as defaults (size, paths), from sako.ini/-m and from options.
+  The source strictness is checked at build time and is not stored.
   The built file behaves like `sako program.sako` and with the embedded
   configuration and ignores command-line arguments.
 
@@ -277,6 +279,90 @@ pub const SECTIONS: &[Section] = &[
     sako --klucze 1,5,7 program.sako",
     },
     Section {
+        name: "konsola",
+        aliases: &["konsola", "--konsola"],
+        pl: "Konsola (--konsola)
+  --konsola TRYB      urządzenie programu: wyjście na stdout oraz dane ze stdin i z pliku -d
+                      (także dane z -d zapisane w pliku z -z). Nie dotyczy: danych po DANE
+                      w programie (to źródło, pilnuje ich --rygor), taśm, bębna, konsoli
+                      operatora ani komunikatów na stderr. Wartości, z wielkością liter:
+                      KW6, Kw6, kW6, kw6; domyślnie Kw6. To samo co konsola= w sako.ini,
+                      opcja ma pierwszeństwo. Jest wbudowywane w plik z -z.
+  Pierwsza litera nazwy to wielkość liter na wyjściu (KW6, Kw6: wielkie; kW6, kw6: małe).
+  Pisownia jednolita (KW6, kw6) przyjmuje na wejściu tylko litery tej wielkości, mieszana
+  (Kw6, kW6) obie. Każdy znak wejścia musi mieć kod KW6 (◊ tak, × nie; tabulator i polskie
+  litery nie). Naruszenie zatrzymuje program (kod 1) z nazwą pliku, wierszem i kolumną.
+
+  Przykład:
+    sako --konsola kw6 program.sako < dane.txt",
+        en: "Console (--konsola)
+  --konsola MODE      the program's device: output to stdout and data from stdin and from
+                      the -d file (also -d data stored in a -z file). Does not apply to:
+                      data after DANE in the program (that is source, --rygor checks it),
+                      tapes, drum, the operator console or stderr messages. Values, case
+                      sensitive: KW6, Kw6, kW6, kw6; default Kw6. Same as konsola= in
+                      sako.ini, the option wins. Embedded in the file built with -z.
+  The first letter of the name is the output letter case (KW6, Kw6: upper; kW6, kw6: lower).
+  A uniform spelling (KW6, kw6) accepts only letters of that case on input, a mixed one
+  (Kw6, kW6) both. Every input character must have a KW6 code (◊ yes, × no; tab and Polish
+  letters no). A violation stops the program (exit code 1) with file, line and column.
+
+  Example:
+    sako --konsola kw6 program.sako < data.txt",
+    },
+    Section {
+        name: "rygor",
+        aliases: &["rygor", "--rygor"],
+        pl: "Rygor źródła (--rygor)
+  --rygor Z:KW6|Z:kw6  cały plik źródłowy (także komentarze, TEKST, dane po DANE, wstawki SAS,
+                      czołówka) musi być zapisany w KW6: każdy znak ma kod KW6 w jednej
+                      pisowni (◊, nie ×; bez tabulatora), litery tylko wielkie (Z:KW6)
+                      albo tylko małe (Z:kw6). Polskie litery trzeba pisać A◊. Domyślnie
+                      Z:KW6 i nie można go wyłączyć. Składnia jak --limit: przełączniki
+                      LITERA:WARTOŚĆ po przecinku; na razie tylko Z:. To samo co rygor= w
+                      sako.ini, opcja ma pierwszeństwo.
+  Naruszenie to błąd programu (kod 1) z wierszem i kolumną. Sprawdzane przed parsowaniem
+  w każdym trybie (także -z, --do-sas, --sprawdz). Nie jest zapisywane w pliku z -z.
+
+  Przykład:
+    sako --rygor Z:kw6 program_malymi.sako",
+        en: "Source strictness (--rygor)
+  --rygor Z:KW6|Z:kw6  the whole source file (comments, TEKST, data after DANE, SAS inserts,
+                      header too) must be written in KW6: every character has a KW6 code in
+                      one spelling (◊, not ×; no tab), letters only upper case (Z:KW6) or
+                      only lower case (Z:kw6). Polish letters must be written A◊. The
+                      default is Z:KW6 and it cannot be turned off. Syntax like --limit:
+                      LETTER:VALUE switches separated by commas; only Z: for now. Same as
+                      rygor= in sako.ini, the option wins.
+  A violation is a program error (exit code 1) with line and column. Checked before parsing
+  in every mode (also -z, --do-sas, --sprawdz). Not stored in the file built with -z.
+
+  Example:
+    sako --rygor Z:kw6 lowercase_program.sako",
+    },
+    Section {
+        name: "sprawdz",
+        aliases: &["sprawdz", "sprawdź", "--sprawdz"],
+        pl: "Sprawdzanie (--sprawdz)
+  --sprawdz           kompiluje program (z rygorem) i kończy: bez wykonania, bez pliku
+                      wyjściowego, bez czytania danych. Sukces: kod 0 i nic na stdout. Błędy
+                      jak zwykle (składnia, rygor: 1; wywołanie: 2; nieobsługiwane: 3).
+                      Z --interpretuj sprawdza to, co przyjąłby interpreter. Z -z albo
+                      --do-sas to błąd wywołania.
+
+  Przykład:
+    sako --sprawdz program.sako && echo poprawny",
+        en: "Checking (--sprawdz)
+  --sprawdz           compiles the program (with strictness) and exits: no run, no output
+                      file, no data read. Success: exit code 0 and nothing on stdout. Errors
+                      as usual (syntax, strictness: 1; usage: 2; unsupported: 3). With
+                      --interpretuj it checks what the interpreter would accept. With -z or
+                      --do-sas it is a usage error.
+
+  Example:
+    sako --sprawdz program.sako && echo ok",
+    },
+    Section {
         name: "ini",
         aliases: &[
             "ini",
@@ -299,6 +385,8 @@ pub const SECTIONS: &[Section] = &[
     limit = S:2,K:20k,C:5  jak --limit (lista po przecinku)
     postmortem = tak       jak --postmortem (tylko tak albo nie)
     klucze = 1,5,7         włączone klucze pulpitu (0-23) dla GDY KLUCZ
+    konsola = kw6          jak --konsola (KW6, Kw6, kW6, kw6)
+    rygor = Z:kw6          jak --rygor (Z:KW6 albo Z:kw6)
 
   Przykład (zawartość sako.ini):
     beben = 2k:beben.bin
@@ -315,6 +403,8 @@ pub const SECTIONS: &[Section] = &[
     limit = S:2,K:20k,C:5  like --limit (comma-separated list)
     postmortem = tak       like --postmortem (only tak or nie)
     klucze = 1,5,7         enabled console keys (0-23) for GDY KLUCZ
+    konsola = kw6          like --konsola (KW6, Kw6, kW6, kw6)
+    rygor = Z:kw6          like --rygor (Z:KW6 or Z:kw6)
 
   Example (contents of sako.ini):
     beben = 2k:drum.bin
@@ -398,6 +488,14 @@ const GROUPS_PL: &[Group] = &[
                 "--klucze 1,5,7",
                 "klucze stolika operatora w stanie 1 (GDY KLUCZ)",
             ),
+            (
+                "--konsola TRYB",
+                "wejście i wyjście: KW6, Kw6, kW6, kw6; domyślnie Kw6 (--pomoc konsola)",
+            ),
+            (
+                "--rygor Z:KW6|Z:kw6",
+                "źródło tylko ze znaków KW6, domyślnie Z:KW6 (--pomoc rygor)",
+            ),
             ("--postmortem", "wartości zmiennych po zakończeniu"),
             (
                 "--interpretuj",
@@ -409,6 +507,10 @@ const GROUPS_PL: &[Group] = &[
         "Kompilacja",
         &[
             ("-z, --zbuduj PLIK", "plik wykonywalny z programem"),
+            (
+                "--sprawdz",
+                "tylko sprawdź program (z rygorem), bez wykonania",
+            ),
             (
                 "--do-sas PLIK",
                 "zapisz listing SAS skompilowanego programu",
@@ -460,6 +562,14 @@ const GROUPS_EN: &[Group] = &[
                 "--klucze 1,5,7",
                 "operator console keys set to 1 (GDY KLUCZ)",
             ),
+            (
+                "--konsola MODE",
+                "input and output: KW6, Kw6, kW6, kw6; default Kw6 (--help konsola)",
+            ),
+            (
+                "--rygor Z:KW6|Z:kw6",
+                "source in KW6 characters only, default Z:KW6 (--help rygor)",
+            ),
             ("--postmortem", "variable values after the run"),
             (
                 "--interpretuj",
@@ -471,6 +581,10 @@ const GROUPS_EN: &[Group] = &[
         "Compilation",
         &[
             ("-z, --zbuduj FILE", "executable file with the program"),
+            (
+                "--sprawdz",
+                "only check the program (with strictness), no run",
+            ),
             (
                 "--do-sas FILE",
                 "write the SAS listing of the compiled program",

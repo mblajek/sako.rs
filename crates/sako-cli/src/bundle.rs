@@ -9,11 +9,13 @@
 //!
 //! Ładunek (wersja 1; wersja 2 ma bit 4 i obraz zamiast programu):
 //! `flagi: u8` (bit 0 = są dane, bit 1 = POST MORTEM, bit 2 = nieużywany (dawny czas czekania; ładunek z tym bitem jest odrzucany), bit 3 = jest limit,
-//! bit 4 = obraz zamiast tekstu programu), potem pola, każde jako
+//! bit 4 = obraz zamiast tekstu programu, bit 5 = jest tryb konsoli), potem pola, każde jako
 //! `u32 długość + bajty UTF-8` (obraz: bajty): program (albo obraz, [`Image::to_bytes`]), dane (tylko gdy bit 0), klucze (tekst jak `klucze=`
 //! w `sako.ini`, może być pusty), bęben (tekst jak `-b`, pusty = brak), potem taśmy
 //! (pole tekstowe: wiersze `S:N:PLIK` albo `S:PLIK` jak w `-t`, czyli z numerem ostatniej szpuli kompletu;
-//! pusty = brak), potem limit (tylko gdy bit 3; tekst jak `--limit`, np. `S:2,K:20k,C:5`). Bęben i taśmy to więc ustawienia
+//! pusty = brak), potem limit (tylko gdy bit 3; tekst jak `--limit`, np. `S:2,K:20k,C:5`), na końcu
+//! tryb konsoli (tylko gdy bit 5; tekst jak `--konsola`, np. `kW6`). Pliki z 1.0.0 nie mają bitu 5
+//! i działają w trybie domyślnym. Bęben i taśmy to więc ustawienia
 //! domyślne (rozmiar i ścieżki plików), nie zawartość plików.
 
 use std::io::{Read, Seek, SeekFrom};
@@ -40,6 +42,9 @@ pub struct Payload {
     pub postmortem: bool,
     /// Limit (tekst jak `--limit`; bez gołej liczby); `None` = domyślny.
     pub limit: Option<String>,
+    /// Tryb konsoli (tekst jak `--konsola`); `None` = domyślny. Argumenty pliku są ignorowane,
+    /// więc tryb musi siedzieć w ładunku.
+    pub console: Option<String>,
 }
 
 fn crc32(bytes: &[u8]) -> u32 {
@@ -68,7 +73,8 @@ impl Payload {
             u8::from(self.data.is_some())
                 | u8::from(self.postmortem) << 1
                 | u8::from(self.limit.is_some()) << 3
-                | u8::from(self.image.is_some()) << 4,
+                | u8::from(self.image.is_some()) << 4
+                | u8::from(self.console.is_some()) << 5,
         ];
         match &self.image {
             Some(img) => {
@@ -85,6 +91,9 @@ impl Payload {
         put_str(&mut out, &self.tapes.join("\n"));
         if let Some(n) = &self.limit {
             put_str(&mut out, n);
+        }
+        if let Some(c) = &self.console {
+            put_str(&mut out, c);
         }
         out
     }
@@ -128,6 +137,11 @@ impl Payload {
         } else {
             None
         };
+        let console = if flags & 32 != 0 {
+            Some(text(bytes()?)?)
+        } else {
+            None
+        };
         if pos != b.len() {
             return Err(bad());
         }
@@ -140,6 +154,7 @@ impl Payload {
             tapes,
             postmortem: flags & 2 != 0,
             limit,
+            console,
         })
     }
 }
@@ -234,7 +249,29 @@ mod tests {
             tapes: vec!["A:3:a.bin".into(), "3:t.bin".into()],
             postmortem: true,
             limit: Some("S:2,K:20k,C:3".into()),
+            console: Some("kW6".into()),
         }
+    }
+
+    /// Ładunek z 1.0.0 (bez bitu 5 i pola trybu konsoli) wczytuje się w trybie domyślnym.
+    #[test]
+    fn payload_without_console_field_is_default() {
+        // flagi 0, program „AB”, klucze, bęben i taśmy puste (układ z 1.0.0).
+        let old = [
+            0u8, 2, 0, 0, 0, b'A', b'B', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let p = Payload::decode(&old).unwrap();
+        assert_eq!((p.program.as_str(), p.console), ("AB", None));
+        // Z polem trybu: bit 5 i dopisany tekst.
+        let with = Payload {
+            console: Some("KW6".into()),
+            ..Payload::default()
+        };
+        let b = with.encode();
+        assert_eq!(b[0], 32);
+        assert_eq!(Payload::decode(&b).unwrap(), with);
+        // Obcięte pole trybu to uszkodzenie.
+        assert!(Payload::decode(&b[..b.len() - 1]).is_err());
     }
 
     #[test]

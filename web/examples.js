@@ -33,7 +33,7 @@ var SAKO_EXAMPLES = [
  {
   "id": "wstawka",
   "title": "Wstawka SAS: kod maszynowy ZAM-41",
-  "source": "K) suma kwadratow 0..4 we wstawce SAS\nCALKOWITE : N,S,A,I\nBLOK (4) : A\nN = 4\n*) A (I) = I ◊ I\nPOWTORZ : I = 0(1)N\nX = 1.5\nY = 2.25\nS = 0\nJEZYK SAS : A,N,S,X,Y,R\n  UMB N\n  UMA S\nPETL) DOA A +\n  SOB PETL\n  PZA S\n  UAD X\n  DOZ Y\n  PAD R\nJEZYK SAKO\nTEKST :\nSUMA\nDRUKUJ (3) : S\nLINIA\nTEKST :\nX+Y\nDRUKUJ (1,3) : R\nLINIA\nSTOP NASTEPNY\nKONIEC",
+  "source": "K) SUMA KWADRATOW 0..4 WE WSTAWCE SAS\nCALKOWITE : N,S,A,I\nBLOK (4) : A\nN = 4\n*) A (I) = I ◊ I\nPOWTORZ : I = 0(1)N\nX = 1.5\nY = 2.25\nS = 0\nJEZYK SAS : A,N,S,X,Y,R\n  UMB N\n  UMA S\nPETL) DOA A +\n  SOB PETL\n  PZA S\n  UAD X\n  DOZ Y\n  PAD R\nJEZYK SAKO\nTEKST :\nSUMA\nDRUKUJ (3) : S\nLINIA\nTEKST :\nX+Y\nDRUKUJ (1,3) : R\nLINIA\nSTOP NASTEPNY\nKONIEC",
   "data": ""
  }
 ];

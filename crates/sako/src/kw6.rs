@@ -153,6 +153,155 @@ pub fn polish_letter(base: char) -> Option<char> {
     })
 }
 
+/// Litera bazowa polskiej litery (`ą` → `a`, `Ż` → `Z`; wielkość zachowana). Polska litera to
+/// w KW6 litera bazowa + `◊` (`A◊`), więc `ĄB` ≡ `A◊B`. `Ż` i `Ź` mają tę samą bazę `Z`
+/// (jak w DW2, [G 295, 297]). Dla innych znaków `None`.
+pub fn polish_base(c: char) -> Option<char> {
+    if c.is_ascii() {
+        return None;
+    }
+    Some(match c {
+        'Ą' => 'A',
+        'Ć' => 'C',
+        'Ę' => 'E',
+        'Ł' => 'L',
+        'Ń' => 'N',
+        'Ó' => 'O',
+        'Ś' => 'S',
+        'Ź' | 'Ż' => 'Z',
+        'ą' => 'a',
+        'ć' => 'c',
+        'ę' => 'e',
+        'ł' => 'l',
+        'ń' => 'n',
+        'ó' => 'o',
+        'ś' => 's',
+        'ź' | 'ż' => 'z',
+        _ => return None,
+    })
+}
+
+/// Naruszenie `--rygor`: pierwszy znak, którego nie wolno użyć, z pozycją (wiersz i kolumna od 1,
+/// kolumna w znakach) i podpowiedzią.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StrictViolation {
+    pub line: u32,
+    pub col: u32,
+    pub ch: char,
+    /// Nazwa trybu w komunikacie: `KW6` albo `kw6`.
+    pub mode: &'static str,
+    pub hint: String,
+}
+
+impl std::fmt::Display for StrictViolation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let shown = if self.ch.is_control() {
+            self.ch.escape_default().to_string()
+        } else {
+            self.ch.to_string()
+        };
+        write!(
+            f,
+            "wiersz {}, kolumna {}: znak „{shown}” niedozwolony przy --rygor Z:{} ({})",
+            self.line, self.col, self.mode, self.hint
+        )
+    }
+}
+
+impl std::error::Error for StrictViolation {}
+
+/// Sprawdza `--rygor`: cały tekst (komentarze, `TEKST`, wstawki, czołówki) musi składać się ze
+/// znaków mających kod KW6, każdy kod w jednej pisowni: litery tylko wielkie (`upper`) albo
+/// tylko małe, `◊` (nie `×`), kody sterujące w postaci kanonicznej z [`to_char`] (z `\r`, bez
+/// tabulatora). Polskie litery są niedozwolone: trzeba pisać `A◊`. Wiodący BOM jest pomijany.
+/// Zwraca pierwsze naruszenie.
+pub fn check_strict(text: &str, upper: bool) -> Result<(), StrictViolation> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mode = if upper { "KW6" } else { "kw6" };
+    let (mut line, mut col) = (1u32, 0u32);
+    for ch in text.chars() {
+        col += 1;
+        let ok = if ch.is_ascii_alphabetic() {
+            ch.is_ascii_uppercase() == upper
+        } else {
+            from_char(ch).and_then(to_char) == Some(ch)
+        };
+        if ok {
+            if ch == '\n' {
+                line += 1;
+                col = 0;
+            }
+            continue;
+        }
+        let case_word = if upper { "wielkie" } else { "małe" };
+        let hint = if ch.is_ascii_alphabetic() {
+            format!("litery muszą być {case_word}")
+        } else if let Some(b) = polish_base(ch) {
+            let b = if upper {
+                b.to_ascii_uppercase()
+            } else {
+                b.to_ascii_lowercase()
+            };
+            format!("pisz {b}◊")
+        } else if from_char(ch).is_some() {
+            match to_char(from_char(ch).unwrap_or(0)) {
+                Some(c) => format!("pisz {c}"),
+                None => "znak spoza KW6".to_string(),
+            }
+        } else if ch == '\t' {
+            "tabulator nie ma kodu KW6; użyj spacji".to_string()
+        } else {
+            format!("znak spoza KW6; litery tylko {case_word}")
+        };
+        return Err(StrictViolation {
+            line,
+            col,
+            ch,
+            mode,
+            hint,
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod strict_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_clean_kw6() {
+        assert!(check_strict("\u{feff}P:SAKO,◊\r\nA = B◊C ? > ]\n", true).is_ok());
+        assert!(check_strict("a = b◊c\n", false).is_ok());
+    }
+
+    #[test]
+    fn rejects_with_position_and_hint() {
+        let e = check_strict("A\nBb\n", true).unwrap_err();
+        assert_eq!((e.line, e.col, e.ch), (2, 2, 'b'));
+        assert!(e.to_string().contains("wiersz 2, kolumna 2"), "{e}");
+        assert!(e.hint.contains("wielkie"));
+        let e = check_strict("a ą\n", false).unwrap_err();
+        assert_eq!((e.col, e.hint.as_str()), (3, "pisz a◊"));
+        let e = check_strict("Ż", true).unwrap_err();
+        assert_eq!(e.hint, "pisz Z◊");
+        let e = check_strict("A×B", true).unwrap_err();
+        assert_eq!((e.col, e.hint.as_str()), (2, "pisz ◊"));
+        let e = check_strict("A\tB", true).unwrap_err();
+        assert!(e.to_string().contains("„\\t”"), "{e}");
+        assert!(check_strict("A{", true).is_err());
+        assert!(check_strict("≡", true).is_err());
+    }
+
+    #[test]
+    fn polish_base_letters() {
+        assert_eq!(polish_base('ą'), Some('a'));
+        assert_eq!(polish_base('Ż'), Some('Z'));
+        assert_eq!(polish_base('ź'), Some('z'));
+        assert_eq!(polish_base('a'), None);
+        assert_eq!(polish_base('ж'), None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

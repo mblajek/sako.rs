@@ -8,7 +8,7 @@ Blok całkowity `S`, `GDY` jako pętla z etykietami, mnożenie `◊`, wydruk po 
 
 ## Kod
 ```
-K) sito Eratostenesa
+K) SITO ERATOSTENESA
 CALKOWITE : N,I,J,S,K
 BLOK (200) : S
 CZYTAJ : N

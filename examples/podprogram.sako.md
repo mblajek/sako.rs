@@ -8,7 +8,7 @@ Formuła operacyjna `(G)=NWD(X,Y)`, `CALKOWITE` w programie głównym i w podpro
 
 ## Kod
 ```
-K) NWD i NWW kilku par, podprogram NWD
+K) NWD I NWW KILKU PAR, PODPROGRAM NWD
 CALKOWITE : M,X,Y,G,W,K
 CZYTAJ : M
 TEKST :
