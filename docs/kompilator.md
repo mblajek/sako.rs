@@ -269,7 +269,7 @@ ID')    0 / SKO ID' + 6 / 0 0 0 0
 
 **Znane różnice względem interpretera** (`KNOWN_DIFF` i dalsze):
 - adres `E'` funkcji SIN w przykładzie G 356: obraz ma własny adres zastępczy (`k4_sas_sin.sako`);
-- blok formalny ma `MAX 4` wymiary widoku, nadmiarowe wchodzą do zerowego; za mało indeksów lub za dużo względem rzędu *aktualnego* bloku nie daje błędu 24, tylko liczy z wymiarem 1 (interpreter zgłasza 24);
+- blok formalny ma `MAX 4` wymiary widoku, nadmiarowe wchodzą do zerowego; za mało indeksów lub za dużo względem rzędu *aktualnego* bloku (innego niż rząd z podprogramu) nie daje błędu 24, tylko liczy z wymiarem 1 (interpreter zgłasza 24);
 - wyniki proste mają znacznik ustawiany przy zapisach znanych generatorowi; nazwa użyta tylko jako wynik formuły (bez innych użyć w jednostce) dostaje osobne słowo i typ ułamkowy;
 - skok SAS poza wstawkę i wejście do SO nie są przechwytywane jak w interpreterze (maszyna wykonuje to, co tam jest);
 - `STRUKTURA` bloku formalnego: kompilat zapamiętuje wymiary z ostatniego *wykonanego* zdania (jak w §10).
@@ -342,7 +342,21 @@ Wizjer przestrzega trzech ograniczeń:
 - słów między etykietą a `etykieta ± k` (ramka);
 - obszaru za etykietą użytą z B albo pośrednio (tablica `SKOCZ WEDLUG`).
 
-Program ze wstawką SAS nie jest zmieniany.
+**Wstawki SAS a wizjer.** Wstawka (`Item::Sas`) to jedna niepodzielna pozycja: nic w środku nie znika ani się nie przesuwa względem siebie. Jej początek i koniec są barierami jak etykiety, więc kod martwy przed nią znika jak zawsze, a kod za nią zostaje (można tam dojść z jej wnętrza, `SKO`, `WRO` albo spadnięcie). Numeracja słów (okna przeskoku, chronione zakresy) liczy wstawkę jako jej długość. Nazwy z listy wstawki, które wskazują na etykiety (ramki podprogramów: `A − 2`, `A − 4`), są użyte pośrednio: za taką etykietą nic nie znika do następnej odwołanej. Tak chronione są też etykiety, które wstawka adresuje przez `F' ± k`.
+
+*Decyzja: adresowanie względne poza wstawkę.* Interpreter traktuje skok poza wstawkę (`SKO * + n` z celem za jej końcem albo przed początkiem) jako błąd, ale kompilat nie ma tej kontroli i po prostu skacze na słowo pod tym adresem (§11, znane różnice). Wizjer nie zmienia tego zachowania: `Insert::star_reach` podaje zasięg adresów `* ± n` (bez modyfikacji B), a słowa leżące po drodze poza wstawką są chronione jak ramka (nie znikają, nie przesuwają się). Adres względny z modyfikacją B oraz adresy bezwzględne na kod programu nie są śledzone (nie ma ich w dokumentacji wstawek poza SO). Rachunek: ochrona jest tania (najwyżej kilka słów za wstawką), a pozwala nie dopisywać zakazu, którego interpreter i tak nie spełnia.
+
+*Pomiar* (przykłady z `examples/` z dopisaną jednowierszową wstawką `JEZYK SAS / SKO * + 1 / JEZYK SAKO` przed `STOP`; słowa obrazu rozdziału, czyli kod, stałe, miejsca robocze i zmienne):
+
+| przykład | bez wstawki | ze wstawką przed | ze wstawką po |
+|---|---|---|---|
+| `plecak` | 239 | 247 (+8) | 240 (+1) |
+| `quicksort` | 201 | 207 (+6) | 202 (+1) |
+| `pierwsze` | 127 | 135 (+8) | 128 (+1) |
+| `podprogram` | 125 | 131 (+6) | 126 (+1) |
+| `pierwiastki` | 69 | 72 (+3) | 70 (+1) |
+
+Zostaje jedno słowo samej wstawki. Test: `compile::tests::optimizer_works_around_sas_insert` (`k6_wizjer_wstawka.sako` to `plecak` z wstawką) i dwa testy jednostkowe w `asm/opt.rs`. Przykład `wstawka.sako.md` ma 78 słów zamiast 80, a adres `E'` w `k4_sas_sin` spadł z 888 na 886 (wzorzec odświeżony: adres zależy od długości kodu, `tests/golden/README.md`).
 
 **Krótsze ciągi.**
 - Para `E'`, `E"` funkcji przekazywanej przez nazwę idzie jednym `UAM`/`PAM`, a stałe-adresy są parą w puli (`addr_constant_pair`).
@@ -416,6 +430,18 @@ Przebieg testów `laravel.sako` jest szybszy (26–28 ms zamiast 30–31 ms). Pr
 **Mniej rozkazów (K-k).** Dwie zmiany bez zmiany zachowania; `RND` z `work/bench/rnd.sako` ma 379 rozkazów na wywołanie zamiast 399.
 - `DIV`/`MOD` przez niezerową stałą: `A` ma po `MNL` sam znak, więc `|r| > |A|` i nadmiar jest niemożliwy. Zostaje `DZD`, słowo przeskakiwane i `ZAM` (dla `DIV`), bez ścieżki `DF` i bez końcowego `SKO`.
 - Zdanie logiczne: `+ 0` (normalizacja −0) pomijane przy zmiennej całkowitej, której bit znaku ginie w iloczynie ze stałą krótką (po obrotach o stałe, w `sign_masked`), np. `X*(-12)◊7777`.
+
+## 17. Stan K6: braki zamknięte
+
+Cztery odmowy kompilatora z `work/odrzucone.md` (28 programów) są zamknięte; programy z testów interpretera trafiły do `tests/compile/jednostkowe`, a własne do `tests/compile/k6_*.sako`.
+- **Błąd translacji 24.** `index_pos` (`gen/blocks.rs`) przy liczbie indeksów większej od rzędu bloku zgłasza w miejscu użycia błąd 24 „niewłaściwa ilość indeksów zmiennej N” (nazwa z miejsca użycia: `K1Op::Elem::name`, cel przypisania, `CZYTAJ`). Rząd bloku formalnego to największa liczba indeksów użyta w podprogramie (§11), więc tam błąd nie powstaje.
+- **Funkcje dwuprecyzyjne** `DOD`, `ODD`, `MND`, `DZD`, `ABD`, `IKD`, `IDK`, `CZD`, `DRD` (usługa 25 `Dbl`, `rt/dbl.rs`; generator `gen/dbl.rs`). Postaci: formuła operacyjna `(*A) = F (…)` i `( ) = F (…)`, `PODSTAW : DRD (.,I,J,K,S)` i wywołanie w wyrażeniu (`IDK (*A)`, `CZD (*A)`). Liczą te same funkcje co interpreter (`num::dbl`, `interp::czd_read`, `drd_merge`, `drd_format`); stan `DRD` (zapamiętane parametry) i reszta wiersza `CZD` leżą w `Host`. Kształt listy argumentów jest sprawdzany przy kompilacji, a niezgodność zgłaszana błędem wykonania w miejscu wywołania (te same teksty co w interpreterze). Funkcja dwuprecyzyjna podstawiona przez nazwę do funkcji formalnej nadal jest błędem wykonania.
+- **Wartość funkcji w zdaniu logicznym** `n ( ) [ a` (G 210): słowo krótkie to wartość całkowita, długie ułamkowa; te same słowa `RV` i znacznik `RF` co przy `n ( ) = a` (`store_func_value`).
+- **`GDY KLUCZ` z numerem niestałym:** numer do pamięci, `UMA; DOA 0` (−0 → +0), kontrola 0..23 (`SMA`, `ODA 24`, `SZA`), potem `UMB n; CKA; LCA 0 +` (klucz n z bitu 23 − n na bit znaku) i `MNL 0x800000`. Komunikat błędu zakresu nie ma numeru (jest znany dopiero w czasie wykonania): „GDY KLUCZ: numer poza zakresem 0..23”; reszta (rodzaj, kod, wiersz) jak w interpreterze.
+
+Usług jest 26 (słowa 58–109). Wizjer przy wstawkach SAS: §16.
+
+**Wynik harnessu:** ZGODNE 692, RÓŻNE 1 (znane: `k4_sas_sin`), NIEOBSŁUGIWANE 0, POMINIĘTE 23.
 
 ## Wzorce zamiast interpretera
 

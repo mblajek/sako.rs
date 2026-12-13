@@ -398,6 +398,27 @@ impl Insert {
         self.vars.clone()
     }
 
+    /// Zasięg adresów względnych (`* ± n`, bez modyfikacji B) względem początku wstawki: najmniejszy
+    /// i największy adres docelowy w słowach (może leżeć poza wstawką, `< 0` lub `≥ len`).
+    /// `None`, gdy wstawka nie ma adresów względnych.
+    pub fn star_reach(&self) -> Option<(i64, i64)> {
+        let mut reach: Option<(i64, i64)> = None;
+        let mut note = |p: &Placed, a: &Addr| {
+            if a.base == Base::Star && !a.modify_b {
+                let t = p.offset as i64 + a.add;
+                reach = Some(reach.map_or((t, t), |(lo, hi)| (lo.min(t), hi.max(t))));
+            }
+        };
+        for p in &self.items {
+            match &p.item {
+                Item::Op { addr, .. } => note(p, addr),
+                Item::Macro { args, .. } => args.iter().for_each(|a| note(p, a)),
+                _ => {}
+            }
+        }
+        reach
+    }
+
     /// Przesunięcie etykiety (klucz 4 znaki) względem początku wstawki.
     pub fn label_offset(&self, key: &str) -> Option<usize> {
         self.labels.get(key).copied()

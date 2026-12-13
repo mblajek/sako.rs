@@ -787,3 +787,31 @@ fn header_pao_limits_memory() {
         4096
     );
 }
+
+/// Wstawka SAS nie wyłącza wizjera dla reszty programu (kompilator.md §16): `plecak` z jednowierszową
+/// wstawką `SKO * + 1` ma o jedno słowo więcej niż bez niej (przedtem o 8), a wydruk jest ten sam.
+#[test]
+fn optimizer_works_around_sas_insert() {
+    let with = include_str!("../../tests/compile/k6_wizjer_wstawka.sako");
+    let without = with.replace("JEZYK SAS\n  SKO * + 1\nJEZYK SAKO\n", "");
+    assert_ne!(with, without);
+    let size = |src: &str| {
+        let img = compile(&parse_program(src).unwrap()).unwrap();
+        img.chapters.iter().map(|c| c.image.len()).sum::<usize>()
+    };
+    assert_eq!(size(with), size(&without) + 1);
+    let data = include_str!("../../tests/compile/k6_wizjer_wstawka.dane");
+    let run = |src: &str| {
+        let img = compile(&parse_program(src).unwrap()).unwrap();
+        let mut out = String::new();
+        run(
+            &img,
+            &mut StringInput::new(data),
+            &mut out,
+            &RunConfig::default(),
+        )
+        .unwrap();
+        out
+    };
+    assert_eq!(run(with), run(&without));
+}

@@ -16,7 +16,12 @@
 //! - Za etykietą użytą z modyfikacją B albo pośrednio (tablica skoków `SKO SW +` zdania
 //!   `SKOCZ WEDLUG`, słowa ramki) nic nie znika aż do następnej etykiety, na którą coś
 //!   wskazuje, bo adres liczy się dopiero przy wykonaniu.
-//! - Program ze wstawkami SAS nie jest zmieniany, bo wstawka może skakać pod adresy liczbowe.
+//! - Wstawka SAS (`Item::Sas`) to nienaruszalny blok słów: nic w środku nie znika ani się nie
+//!   przesuwa względem siebie. Jej początek i koniec są barierami jak etykiety (za wstawką kod
+//!   jest żywy, bo można tam dojść z jej wnętrza), a nazwy z listy wstawki, które wskazują na
+//!   etykiety (ramki podprogramów), są użyte pośrednio. Adres względny `* ± n` wychodzący poza
+//!   wstawkę chroni słowa po drodze (interpreter zgłasza tam błąd, kompilat po prostu skacze,
+//!   więc zostawiamy tę drogę taką, jaka była); adresy bezwzględne i `* ± n` z B nie są śledzone.
 
 use super::{Item, LabelId, Operand, Program, Sym};
 use crate::compile::rt::Service;
@@ -43,7 +48,7 @@ fn no_return(s: Service) -> bool {
     )
 }
 
-/// Czy pozycja zajmuje słowo (wstawki SAS nie ma w programie, który jest zmieniany).
+/// Czy pozycja zajmuje słowo (wstawka SAS zajmuje kilka, ale jest jedną niepodzielną pozycją).
 fn is_word(it: &Item) -> bool {
     matches!(
         it,
@@ -52,6 +57,7 @@ fn is_word(it: &Item) -> bool {
             | Item::AddrWordInd(_)
             | Item::AddrWordTag(..)
             | Item::Word(_)
+            | Item::Sas(_)
     )
 }
 
@@ -100,9 +106,6 @@ impl Program {
 
     /// Wizjer (opis w nagłówku modułu). Przebiegi do ustalenia się programu.
     pub fn optimize(&mut self) {
-        if !self.inserts.is_empty() {
-            return;
-        }
         for _ in 0..8 {
             let threaded = self.thread_jumps();
             let removed = self.drop_words();
@@ -126,9 +129,10 @@ impl Program {
                 label_item[*l as usize] = Some(i);
                 label_word[*l as usize] = w;
             }
-            if is_word(it) {
-                w += 1;
-            }
+            w += match it {
+                Item::Sas(k) => self.inserts[*k].0.len() as u32,
+                _ => u32::from(is_word(it)),
+            };
         }
         let mut offsets: Vec<Operand> = Vec::new();
         let mut note = |o: Operand, referenced: &mut Vec<bool>| {
@@ -153,6 +157,15 @@ impl Program {
                 _ => {}
             }
         }
+        // Nazwy z listy wstawek wskazujące na etykiety (ramki): adres liczy wstawka (`A − 2`).
+        for (_, names) in &self.inserts {
+            for (_, o) in names {
+                note(*o, &mut referenced);
+                if let Sym::Label(l) = o.sym {
+                    indexed[l as usize] = true;
+                }
+            }
+        }
         for (o, b) in &self.addr_consts {
             note(*o, &mut referenced);
             if let (true, Sym::Label(l)) = (*b, o.sym) {
@@ -167,6 +180,22 @@ impl Program {
         if let Some(l) = self.entry_label {
             referenced[l as usize] = true;
         }
+        // Zasięg adresów względnych wstawek poza nimi.
+        let mut reach: Vec<(u32, u32)> = Vec::new();
+        for (i, it) in self.items.iter().enumerate() {
+            let Item::Sas(k) = it else { continue };
+            let (ins, _) = &self.inserts[*k];
+            let Some((lo, hi)) = ins.star_reach() else {
+                continue;
+            };
+            let (w0, len) = (i64::from(word[i]), ins.len() as i64);
+            if hi >= len {
+                reach.push(((w0 + len) as u32, (w0 + hi) as u32));
+            }
+            if lo < 0 {
+                reach.push(((w0 + lo).max(0) as u32, (w0 - 1).max(0) as u32));
+            }
+        }
         let protected = offsets
             .iter()
             .filter_map(|o| {
@@ -176,6 +205,7 @@ impl Program {
                 let b = a + i64::from(o.offset);
                 Some((a.min(b).max(0) as u32, a.max(b).max(0) as u32))
             })
+            .chain(reach)
             .collect();
         Facts {
             referenced,
@@ -249,8 +279,10 @@ impl Program {
                     i += 1;
                     continue;
                 }
+                // Wstawka: bariera z obu stron, sama nigdy nie znika.
                 Item::Sas(_) => {
                     dead = false;
+                    params_left = 0;
                     i += 1;
                     continue;
                 }
@@ -487,5 +519,66 @@ mod tests {
         p.ins("UMA", Sym::Abs(5));
         p.optimize();
         assert_eq!(ops(&p), ["SZA L0", "SKO L2", "UMA 1", "SKO 0", "UMA 5"]);
+    }
+
+    fn sas_insert(src: &str) -> crate::sas::Insert {
+        let lines: Vec<crate::source::RawLine> = src
+            .lines()
+            .enumerate()
+            .map(|(i, t)| crate::source::RawLine {
+                no: i as u32 + 1,
+                text: t.to_string(),
+            })
+            .collect();
+        crate::sas::parse(&lines, &Default::default()).unwrap()
+    }
+
+    /// Wstawka SAS to niepodzielny blok i bariera: kod martwy przed nią i skok na następne słowo
+    /// znikają jak zwykle, kod za nią zostaje (można tam dojść z jej wnętrza), a numeracja słów
+    /// uwzględnia jej długość (okno `POB` za wstawką).
+    #[test]
+    fn insert_is_barrier_and_block() {
+        let mut p = Program::new();
+        let (l, m) = (p.new_label("L", false), p.new_label("M", false));
+        p.ins("SKO", lbl(l));
+        p.ins("UMA", Sym::Abs(1)); // martwe
+        p.place(l);
+        p.ins("SKO", lbl(m)); // na następne słowo: znika
+        p.place(m);
+        p.add_insert(sas_insert("  UMA 7\n  SKO * + 3\n  PZA 8"), Vec::new());
+        p.ins("UMA", Sym::Abs(2)); // za wstawką: żywe mimo SKO we wnętrzu
+        p.ins("WRO", Sym::Abs(9));
+        p.ins("UMA", Sym::Abs(3)); // martwe
+        p.optimize();
+        let kinds: Vec<&str> = p
+            .items()
+            .iter()
+            .filter_map(|it| match it {
+                Item::Sas(_) => Some("SAS"),
+                Item::Ins { op, .. } => Some(*op),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kinds, ["SAS", "UMA", "WRO"]);
+    }
+
+    /// Adres względny wstawki poza nią (`SKO * + 5` przy trzech słowach) chroni słowa po drodze:
+    /// stoją za skokiem, ale nie znikają. Gdy adres kończy się we wstawce, kod martwy znika.
+    #[test]
+    fn insert_relative_reach_protects_words() {
+        let build = |sas: &str| {
+            let mut p = Program::new();
+            p.add_insert(sas_insert(sas), Vec::new());
+            p.ins("SKO", Sym::Abs(0));
+            p.ins("UMA", Sym::Abs(1));
+            p.ins("UMA", Sym::Abs(2));
+            p.optimize();
+            ops(&p)
+        };
+        assert_eq!(
+            build("  SKO * + 5\n  PZA 8\n  PZA 9"),
+            ["SKO 0", "UMA 1", "UMA 2"]
+        );
+        assert_eq!(build("  SKO * + 1\n  PZA 8\n  PZA 9"), ["SKO 0"]);
     }
 }
