@@ -405,6 +405,12 @@ impl Gen<'_> {
     pub(super) fn func_value(&mut self, value: &Expr) -> Result<(), RunError> {
         self.expr(value)?;
         let v = self.pop();
+        self.store_func_value(v);
+        Ok(())
+    }
+
+    /// Wartość funkcji bez zamiany typów: słowa `RV` i znacznik `RF` [G 207].
+    pub(super) fn store_func_value(&mut self, v: Val) {
         let (rv, rf) = (self.ug[self.cur].ret_val, self.ug[self.cur].ret_flag);
         if v.flt {
             self.load_am(v);
@@ -416,7 +422,6 @@ impl Gen<'_> {
         let k = self.constant(if v.flt { 2 } else { 1 });
         self.out.ins("UMA", k);
         self.out.ins("PZA", rf);
-        Ok(())
     }
 
     // --- Argumenty ---------------------------------------------------------------------------

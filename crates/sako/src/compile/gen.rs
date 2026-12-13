@@ -780,6 +780,7 @@ impl Gen<'_> {
             Stmt::Wroc => self.wroc(),
             Stmt::Sas { raw, .. } => self.sas(pc, raw)?,
             Stmt::FuncValue { value, .. } => self.func_value(value)?,
+            Stmt::FuncValueLogic { value, .. } => self.func_value_logic(value)?,
             Stmt::Operacyjna { results, call } => self.formula(results, call)?,
             Stmt::Podstaw { call } => self.podstaw(call)?,
             other => return Err(unsupported(line, format!("zdanie {}", stmt_label(other)))),
@@ -912,7 +913,8 @@ impl Gen<'_> {
     }
 
     /// `GDY KLUCZ n`: `CKA` daje rejestr kluczy (klucz n na bicie 23 − n), `MNL` zostawia bit klucza.
-    /// Numer musi być stałą (inaczej nieobsługiwane); poza 0..23 błąd wykonania [05 §8, G 105].
+    /// Numer stały: maska z góry; niestały: sprawdzany w czasie wykonania (0..23, inaczej błąd
+    /// wykonania), a klucz wędruje na bit znaku obrotem rejestru kluczy o `n` w lewo [05 §8, G 105].
     fn gdy_klucz(
         &mut self,
         pc: usize,
@@ -920,12 +922,12 @@ impl Gen<'_> {
         then_: &Target,
         else_: &Target,
     ) -> Result<(), RunError> {
-        let [K1Op::Const(k)] = self.view.exprs[key.id as usize].as_slice() else {
-            return Err(unsupported(self.line, "GDY KLUCZ z numerem niestałym"));
-        };
-        let k = k.to_i32();
         let yes = self.dest(then_, pc);
         let no = self.dest(else_, pc);
+        let [K1Op::Const(k)] = self.view.exprs[key.id as usize].as_slice() else {
+            return self.gdy_klucz_dyn(key, yes, no);
+        };
+        let k = k.to_i32();
         if !(0..24).contains(&k) {
             let e = self.stub_label(
                 None,
@@ -940,6 +942,43 @@ impl Gen<'_> {
         self.out.ins("MNL", mask);
         self.out.ins("SZA", Sym::Label(no));
         self.out.ins("SKO", Sym::Label(yes));
+        Ok(())
+    }
+
+    /// `GDY KLUCZ` z numerem liczonym w czasie wykonania. Komunikat błędu nie podaje numeru
+    /// (jest w czasie wykonania, a błąd ma jedną treść).
+    fn gdy_klucz_dyn(&mut self, key: &Expr, yes: LabelId, no: LabelId) -> Result<(), RunError> {
+        self.expr(key)?;
+        let v = self.pop();
+        if v.flt {
+            self.release(v);
+            self.raise(None, "numer klucza musi być całkowite, a jest ułamkowe");
+            return Ok(());
+        }
+        let v = self.in_memory(v);
+        let range = self.stub_label(None, "GDY KLUCZ: numer poza zakresem 0..23", self.line);
+        let ok = self.fresh_label("GK");
+        let (zero, c24) = (self.constant(0), self.constant(24));
+        let n = self.addr(v);
+        // `n + 0` zamienia −0 na +0; ujemny i ≥ 24 (`n − 24` nieujemne) to błąd.
+        self.out.ins("UMA", n);
+        self.out.ins("DOA", zero);
+        self.out.ins("SMA", Sym::Label(range));
+        self.out.ins("ODA", c24);
+        // Zero (24 − 24) bywa −0, więc przed testem znaku osobno.
+        self.out.ins("SZA", Sym::Label(range));
+        self.out.ins("SMA", Sym::Label(ok));
+        self.out.ins("SKO", Sym::Label(range));
+        self.out.place(ok);
+        let mask = self.constant(1 << 23);
+        self.out.ins("UMB", n);
+        self.out.ins("CKA", Operand::new(Sym::Abs(0)));
+        self.out
+            .ins_mod("LCA", Operand::new(Sym::Abs(0)), true, false);
+        self.out.ins("MNL", mask);
+        self.out.ins("SZA", Sym::Label(no));
+        self.out.ins("SKO", Sym::Label(yes));
+        self.release(v);
         Ok(())
     }
 

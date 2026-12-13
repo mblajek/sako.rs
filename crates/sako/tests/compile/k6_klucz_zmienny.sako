@@ -1,0 +1,16 @@
+p:sako,program,zako;
+klucze:0,3,5,23
+translacja
+rozdzial:0
+calkowite : i, s
+s = 0
+*) gdy klucz i : 1a, inaczej 1b
+1a) s = s + 1
+1b) drukuj (3) : i
+powtorz : i = 0 (1) 23
+gdy klucz s - 1 + 1 : 2a, inaczej 2b
+2a) linia
+2b) i = 24
+gdy klucz i : 3a, inaczej 3b
+3a) stop 1
+3b) stop 2

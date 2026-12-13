@@ -416,7 +416,7 @@ impl Interp<'_> {
                 }
             };
             for s in &self.prog.sentences[unit.start..unit.end] {
-                if matches!(s.node, Stmt::FuncValue { .. }) {
+                if matches!(s.node, Stmt::FuncValue { .. } | Stmt::FuncValueLogic { .. }) {
                     has_func_value = true;
                 }
                 match &s.node {

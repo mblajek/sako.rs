@@ -28,6 +28,18 @@ impl Gen<'_> {
         Ok(())
     }
 
+    /// `n ( ) [ a`: wartość oktalna funkcji; słowo krótkie to wartość całkowita, długie ułamkowa
+    /// [G 210].
+    pub(super) fn func_value_logic(&mut self, value: &LogExpr) -> Result<(), RunError> {
+        for (i, it) in value.items.iter().enumerate() {
+            let raw = matches!(it, LogItem::Var(_)) && Self::sign_masked(&value.items, i);
+            self.log_item(it, raw)?;
+        }
+        let v = self.pop();
+        self.store_func_value(v);
+        Ok(())
+    }
+
     fn oct_of(v: Val) -> Option<OctWord> {
         match v.loc {
             Loc::Const(a, b) => Some(if v.flt {

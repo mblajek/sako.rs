@@ -1,0 +1,24 @@
+CALKOWITE : L(), K, M()
+X [ 7.77.3
+Z = 0.5
+K = L (.)
+DRUKUJ (9) : K
+LINIA
+X = DL (.)
+DRUKUJ (1,12) : X
+LINIA
+K = M (7)
+DRUKUJ (9) : K
+STOP 1
+PODPROGRAM : L
+L ( ) [ 7.77.3 ◊ 7.00.17
+WROC
+PODPROGRAM : DL
+DL ( ) [ Z + Z * 3
+WROC
+PODPROGRAM : M (N)
+CALKOWITE : N, M(), Y
+Y [ N + 7.77.3
+M ( ) [ Y
+WROC
+KONIEC

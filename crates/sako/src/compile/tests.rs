@@ -425,8 +425,7 @@ fn unsupported_msg(body: &str) -> String {
 #[test]
 fn unsupported_constructs_are_reported() {
     assert!(
-        unsupported_msg(" calkowite:i\n gdy klucz i:1,inaczej nastepny\n1) stop 1\n")
-            .contains("KLUCZ")
+        unsupported_msg(" blok(3):a\n calkowite:k\n k[k*a\n stop 1\n").contains("przesunięcie")
     );
 }
 
