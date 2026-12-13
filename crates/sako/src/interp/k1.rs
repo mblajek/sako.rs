@@ -28,6 +28,8 @@ pub(crate) enum K1Op {
     Elem {
         id: u32,
         argc: u32,
+        /// Nazwa jak w źródle (komunikat błędu 24).
+        name: String,
     },
     /// `ELM(A)` (liczba elementów bloku), `ADR(A)` (adres bloku); argument `A` leży na stosie.
     Elm(u32),
@@ -239,7 +241,7 @@ impl K1View {
     }
 }
 
-fn k1_op(op: &Op) -> K1Op {
+fn k1_op(op: &Op, names: &[Name]) -> K1Op {
     match op {
         Op::Const(Value::Int(i)) => K1Op::Const(*i),
         Op::Const(Value::Flt(f)) => K1Op::FConst(*f),
@@ -257,9 +259,10 @@ fn k1_op(op: &Op) -> K1Op {
         } => K1Op::Other(format!("funkcja {}", f.name())),
         Op::Std { f, argc } => K1Op::Std { f: *f, argc: *argc },
         Op::Block0(id) => K1Op::Block0(*id),
-        Op::Elem { id, argc, .. } => K1Op::Elem {
+        Op::Elem { id, argc, name } => K1Op::Elem {
             id: *id,
             argc: *argc,
+            name: names[*name as usize].to_string(),
         },
         Op::ElmBlock(id) => K1Op::Elm(*id),
         Op::AdrBlock(id) => K1Op::Adr(*id),
@@ -275,8 +278,8 @@ fn k1_op(op: &Op) -> K1Op {
             },
             int: s.int,
             product: s.product,
-            n_code: s.n_code.iter().map(k1_op).collect(),
-            w_code: s.w_code.iter().map(k1_op).collect(),
+            n_code: s.n_code.iter().map(|o| k1_op(o, names)).collect(),
+            w_code: s.w_code.iter().map(|o| k1_op(o, names)).collect(),
         })),
         Op::Call(c) => K1Op::Call(Box::new(K1Call {
             name: c.name.clone(),
@@ -326,7 +329,7 @@ impl Interp<'_> {
             self.code
                 .exprs
                 .iter()
-                .map(|v| v.iter().map(k1_op).collect())
+                .map(|v| v.iter().map(|o| k1_op(o, &self.code.names)).collect())
                 .collect(),
         );
         let targets: Rc<Vec<K1Tgt>> = Rc::new(self.code.targets.iter().map(tgt).collect());

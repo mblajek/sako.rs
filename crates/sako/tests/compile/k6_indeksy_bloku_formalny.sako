@@ -1,0 +1,11 @@
+CALKOWITE : S
+BLOK (2, 3) : B
+B (1, 2) = 7
+S = RAZEM (*B)
+DRUKUJ (3) : S
+STOP 1
+PODPROGRAM : RAZEM (*A)
+CALKOWITE : RAZEM()
+STRUKTURA (2, 3) : A
+RAZEM() = A (1, 2) + A (0)
+WROC

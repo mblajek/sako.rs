@@ -172,6 +172,8 @@ struct Gen<'a> {
     main_entry: LabelId,
     line: u32,
     seq: u32,
+    /// Nazwa bloku z bieżącego użycia (komunikat błędu 24); `None` = nazwa 4-znakowa bloku.
+    elem_name: Option<String>,
 }
 
 /// Zmienna sterująca `POWTORZ`.
@@ -228,6 +230,7 @@ pub(super) fn generate(
         main_entry: 0,
         line: 0,
         seq: 0,
+        elem_name: None,
     };
     g.out.mode = view.mode;
     g.out.header_keys = view.header_keys;
@@ -632,12 +635,13 @@ impl Gen<'_> {
                 }
                 K1Tgt::Elem { id } => {
                     let Stmt::Assign {
-                        target: LValue::Elem { indices, .. },
+                        target: LValue::Elem { name, indices },
                         ..
                     } = &s.node
                     else {
                         unreachable!("cel elementu tylko dla LValue::Elem")
                     };
+                    self.elem_name = Some(name.to_string());
                     self.assign_indexed(*id, indices, value)?;
                 }
                 K1Tgt::Other(w) => return Err(unsupported(line, format!("przypisanie: {w}"))),
@@ -1504,7 +1508,7 @@ impl Gen<'_> {
                     };
                     self.stack.push(v);
                 }
-                K1Op::Elem { id, argc } => self.op_elem(*id, *argc)?,
+                K1Op::Elem { id, argc, name } => self.op_elem(*id, *argc, name)?,
                 K1Op::Elm(id) => self.op_elm(*id),
                 K1Op::Adr(id) => self.op_adr(*id),
                 K1Op::ElmOne => {

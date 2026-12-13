@@ -131,6 +131,7 @@ impl Gen<'_> {
                 let int = self.block(id).int;
                 let desc = Param::Imm(Self::drum_desc(op, int));
                 let idx = self.index_vals(indices)?;
+                self.elem_name = Some(name.to_string());
                 let pos = self.index_pos(id, idx)?;
                 match self.pos_for(id, pos) {
                     Pos::Const(p) => match self.fixed(id, p) {
@@ -346,6 +347,7 @@ impl Gen<'_> {
                     .block_id(name)
                     .ok_or_else(|| unsupported(self.line, "ZAPISZ: nieznany blok"))?;
                 let idx = self.index_vals(indices)?;
+                self.elem_name = Some(name.to_string());
                 let pos = self.index_pos(id, idx)?;
                 self.store_elem(id, pos, v);
             }

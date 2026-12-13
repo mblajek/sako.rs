@@ -139,11 +139,18 @@ impl Gen<'_> {
     /// albo został odłożony (`spill`).
     pub(super) fn index_pos(&mut self, id: u32, mut idx: Vec<Val>) -> Result<Pos, RunError> {
         let n = idx.len();
-        if n > self.rank(id) || n == 0 {
-            return Err(unsupported(
-                self.line,
-                "liczba indeksów większa od liczby wymiarów bloku",
-            ));
+        let name = self.elem_name.take();
+        if n == 0 {
+            return Err(unsupported(self.line, "element bloku bez indeksów"));
+        }
+        if n > self.rank(id) {
+            // Błąd translacji 24 w miejscu użycia, jak w interpreterze [G 38, G 379, SB 96].
+            let name = name.unwrap_or_else(|| self.block(id).name.clone());
+            self.raise(
+                Some(24),
+                &format!("błąd translacji 24: niewłaściwa ilość indeksów zmiennej {name}"),
+            );
+            return Ok(Pos::Const(0));
         }
         let all_const: Option<Vec<i64>> = idx
             .iter()
@@ -327,7 +334,8 @@ impl Gen<'_> {
     // --- Operacje RPN na blokach ------------------------------------------------------------
 
     /// `Op::Elem`: indeksy ze stosu.
-    pub(super) fn op_elem(&mut self, id: u32, argc: u32) -> Result<(), RunError> {
+    pub(super) fn op_elem(&mut self, id: u32, argc: u32, name: &str) -> Result<(), RunError> {
+        self.elem_name = Some(name.to_string());
         let mut idx: Vec<Val> = (0..argc).map(|_| self.pop()).collect();
         idx.reverse();
         let v = self.elem_read(id, idx)?;
@@ -565,6 +573,7 @@ impl Gen<'_> {
                     .ok_or_else(|| unsupported(self.line, "CZYTAJ: nieznany blok"))?;
                 let int = self.block(id).int;
                 let idx = self.index_vals(indices)?;
+                self.elem_name = Some(name.to_string());
                 let pos = self.index_pos(id, idx)?;
                 match self.pos_for(id, pos) {
                     Pos::Const(p) => match self.fixed(id, p) {
