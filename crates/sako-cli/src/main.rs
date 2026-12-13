@@ -99,6 +99,10 @@ impl<R: BufRead> Input for ReaderInput<R> {
             return None;
         }
         let mut b = Vec::new();
+        // Standardowe wejście: najpierw wydruk zaległy w buforze (zachęta bez końca wiersza).
+        if self.restart.is_some() {
+            let _ = std::io::stdout().flush();
+        }
         let started = std::time::Instant::now();
         let read = self.reader.read_until(b'\n', &mut b);
         let waited = started.elapsed();
@@ -191,17 +195,20 @@ impl Output for ConsoleOutput {
     }
 }
 
-/// Wyjście na stdout buforowane wierszami (komunikaty widać przed oczekiwaniem na dane); błąd zapisu (np. zamknięty potok) nie przerywa programu.
-struct StdoutOutput(std::io::LineWriter<std::io::Stdout>);
+/// Wyjście na stdout, buforowane wierszami przez sam `std::io::Stdout`. Bufor jest wspólny dla
+/// całego procesu, więc wejście ze stdin może go opróżnić przed czekaniem na dane: zachęta bez
+/// `LINIA` (`TEKST` + `CZYTAJ`) jest widoczna, zanim użytkownik odpowie. Błąd zapisu (np. zamknięty
+/// potok) nie przerywa programu.
+struct StdoutOutput;
 
 impl Output for StdoutOutput {
     fn put_str(&mut self, s: &str) {
-        let _ = self.0.write_all(s.as_bytes());
+        let _ = std::io::stdout().write_all(s.as_bytes());
     }
 
     /// Konsola operatora na stderr, od razu (przed wydrukiem programu zaległym w buforze wierszy nie czekamy).
     fn console(&mut self, s: &str) {
-        let _ = self.0.flush();
+        let _ = std::io::stdout().flush();
         eprint!("{s}");
     }
 }
@@ -1168,7 +1175,7 @@ fn execute(
     };
 
     let mut out = ConsoleOutput {
-        inner: StdoutOutput(std::io::LineWriter::new(std::io::stdout())),
+        inner: StdoutOutput,
         console,
         fault: fault.clone(),
         buf: String::new(),
@@ -1177,7 +1184,7 @@ fn execute(
         Code::Source(source) => run_program(source, &run, open_input, &mut out, reels),
         Code::Image(image) => sako::runner::run_image(image, &run, open_input, &mut out, reels),
     };
-    let _ = out.inner.0.flush();
+    let _ = std::io::stdout().flush();
     if let Err(f) = &outcome.result {
         match f.phase {
             Phase::Call => {

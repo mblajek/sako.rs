@@ -434,3 +434,64 @@ fn help_topics() {
     let (full, _, _) = run(Command::new(SAKO).args(["--pomoc", "--"]), b"");
     assert!(!full.contains("BOM") && full.contains("Rygor źródła"));
 }
+
+#[test]
+fn prompt_visible_before_reading_stdin() {
+    // Zachęta bez LINIA (TEKST, potem CZYTAJ) ma być na stdout, zanim program zaczeka na dane.
+    use std::io::Read;
+    use std::time::Duration;
+    let d = dir("zacheta");
+    let p = d.join("p.sako");
+    std::fs::write(
+        &p,
+        "CALKOWITE : X\nTEKST\nPODAJ A\nCZYTAJ : X\nDRUKUJ (3) : X\nLINIA\nKONIEC\n",
+    )
+    .unwrap();
+    both(|interp| {
+        let mut c = Command::new(SAKO);
+        if interp {
+            c.arg("--interpretuj");
+        }
+        let mut child = c
+            .arg(&p)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut out = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut got, mut buf) = (Vec::new(), [0u8; 64]);
+            while !got.ends_with(b"PODAJ A") {
+                match out.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                }
+            }
+            let _ = tx.send(got);
+            let mut rest = Vec::new();
+            let _ = out.read_to_end(&mut rest);
+            let _ = tx.send(rest);
+        });
+        // Dane podajemy dopiero po zobaczeniu zachęty.
+        let prompt = match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(p) => p,
+            Err(_) => {
+                let _ = child.kill();
+                panic!("interp={interp}: zachęta nie pojawiła się przed czekaniem na dane");
+            }
+        };
+        assert_eq!(
+            String::from_utf8_lossy(&prompt),
+            "PODAJ A",
+            "interp={interp}"
+        );
+        let mut si = child.stdin.take().unwrap();
+        si.write_all(b"5\n").unwrap();
+        drop(si);
+        let rest = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(String::from_utf8_lossy(&rest), "   5\n", "interp={interp}");
+        assert!(child.wait().unwrap().success(), "interp={interp}");
+    });
+}
