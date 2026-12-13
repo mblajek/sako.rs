@@ -8,6 +8,9 @@
 //! bez zmiany kodu wywołującego). Parametr adresowy to słowo z adresem i bitami B/P jak w rozkazie
 //! (czytane przez [`Cpu::effective_address`]), parametr natychmiastowy to liczba.
 
+mod dbl;
+pub use dbl::*;
+
 use super::asm::Image;
 use crate::ast::BinOp;
 use crate::hcode::HCode;
@@ -32,7 +35,7 @@ pub const RT_BASE: u32 = 58;
 /// Odstęp wejść: słowo `RT_n` (ULR) i słowo pułapki `RT_n + 1`.
 pub const RT_STRIDE: u32 = 2;
 /// Liczba usług (słowa 58–107).
-pub const RT_COUNT: usize = 25;
+pub const RT_COUNT: usize = 26;
 /// Pierwszy adres za wejściami usług.
 const RT_END: u32 = RT_BASE + RT_STRIDE * RT_COUNT as u32;
 
@@ -123,6 +126,10 @@ pub enum Service {
     /// całkowita, bit 23 ostatnie słowo ciągu. Ustawienie adresu i zmienne proste (albo elementy
     /// o stałym miejscu) jednej listy `PISZ NA BEBEN` / `CZYTAJ Z BEBNA` w jednym wywołaniu.
     BebenK,
+    /// Funkcje dwuprecyzyjne (`rt/dbl.rs`). Parametry: słowo opisu (bity 0–7 operacja `DBL_*`,
+    /// bity 8–15 maska pozycji argumentów-wyrażeń, bity 16–23 liczba dalszych parametrów `k`),
+    /// potem adresy bloków i argumentów zależnie od operacji.
+    Dbl,
 }
 
 /// Bity opisu słowa usługi [`Service::BebenK`].
@@ -193,6 +200,7 @@ impl Service {
         Service::Rozdzial,
         Service::BladSlad,
         Service::BebenK,
+        Service::Dbl,
     ];
 
     pub fn index(self) -> u32 {
@@ -223,7 +231,8 @@ impl Service {
             | Service::Struktura
             | Service::Beben
             | Service::Tasma
-            | Service::BebenK => None,
+            | Service::BebenK
+            | Service::Dbl => None,
             Service::DrukujOkt => Some(2),
             _ => Some(1),
         }
@@ -262,6 +271,7 @@ impl Service {
             Service::Tasma => "taśmy: opis (operacja, argument, k), parametry operacji",
             Service::Rozdzial => "IDZ DO ROZDZIALU: adres numeru",
             Service::BladSlad => "błąd wykonania z zaczepu: indeks opisu, adres słowa śladu",
+            Service::Dbl => "funkcje dwuprecyzyjne: opis (operacja, maska, k), adresy bloków i argumentów",
             Service::BebenK => {
                 "bęben krótko: słowa SKO adres z opisem (bity 15-16 operacja, 17 całkowita, 23 ostatnie)"
             }
@@ -324,6 +334,9 @@ pub struct Host {
     pub chapter: usize,
     /// Kursor bębna: adres kolejnej pozycji listy `PISZ`/`CZYTAJ` [G 154].
     cursor: i64,
+    /// Parametry `DRD` zapamiętane przez `PODSTAW` i reszta wiersza `CZD` (jak w interpreterze).
+    drd: crate::interp::DrdParams,
+    czd: crate::interp::CzdBuf,
 }
 
 impl Default for Host {
@@ -334,6 +347,8 @@ impl Default for Host {
             console: String::new(),
             chapter: 0,
             cursor: 0,
+            drd: Default::default(),
+            czd: Default::default(),
         }
     }
 }
@@ -646,7 +661,9 @@ fn exec(
                         let h = imm(m, first).map_err(|s| stop_error(s, at_line))?;
                         match svc {
                             Service::Std | Service::CzytajBlok => 2 + ((h >> 8) & 0xFF),
-                            Service::Beben | Service::Tasma => 1 + ((h >> 16) & 0xFF),
+                            Service::Beben | Service::Tasma | Service::Dbl => {
+                                1 + ((h >> 16) & 0xFF)
+                            }
                             Service::Struktura => {
                                 2 + (h & 0xFF) + ((h >> 8) & 0xFF) + ((h >> 16) & 1)
                             }
@@ -1143,6 +1160,7 @@ fn service(
             }
         }
         Service::Tasma => return tape_service(img, m, host, first, out, line),
+        Service::Dbl => dbl::dbl_service(img, m, host, first, input, out, line)?,
         Service::Rozdzial => {
             let n = addr_value(m, first).map_err(st)?.to_i32();
             // Błąd RN: nie istnieje rozdział o tym numerze; stop, przyczyna 2 [G 389, 10 §3.2].

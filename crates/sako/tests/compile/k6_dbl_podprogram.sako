@@ -1,0 +1,24 @@
+BLOK (2) : A, B, C
+CALKOWITE : N, DWA()
+(*A) = IKD (1.)
+(*B) = IKD (3.)
+PODSTAW : DRD (.,1,30)
+(*C) = DZD (*A,*B)
+( ) = DRD (*C)
+N = DWA (*C, *A)
+DRUKUJ (3) : N
+X = IDK (*C) + 1.
+DRUKUJ (1,12) : X
+(*C) = ABD (*C)
+( ) = DRD (*C, 2, 4)
+STOP 1
+PODPROGRAM : DWA (*P, *Q)
+BLOK (2) : R
+CALKOWITE : DWA()
+STRUKTURA (2) : P, Q
+(*P) = DOD (*P, *Q)
+(*R) = MND (*P, *Q)
+( ) = DRD (*P, 1, 20)
+( ) = DRD (*R, 1, 20)
+DWA () = 7
+WROC

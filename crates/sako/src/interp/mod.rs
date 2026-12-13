@@ -53,7 +53,7 @@ pub(crate) use k1::{
 };
 pub(crate) use memory::{log_and_or, log_not, log_shift, read_block_values};
 mod dbl;
-pub(crate) use dbl::is_dbl_function;
+pub(crate) use dbl::{czd_read, drd_format, drd_merge, is_dbl_function, CzdBuf, DrdParams};
 mod drum;
 mod system;
 mod tape;

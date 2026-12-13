@@ -1,0 +1,7 @@
+BLOK (2) : A,B
+CALKOWITE : I
+(*A) = CZD
+I = CZD (*B) + CZD (*B)
+( ) = DRD (*A,1,1)
+( ) = DRD (*B,1,1)
+DRUKUJ (3) : I

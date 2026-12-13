@@ -1,0 +1,6 @@
+BLOK (2) : A,B
+(*B) = IKD (1.)
+(*A) = IKD (3.)
+(*B) = DZD (*B,*A)
+X = IDK (*B)
+DRUKUJ (1,12) : X

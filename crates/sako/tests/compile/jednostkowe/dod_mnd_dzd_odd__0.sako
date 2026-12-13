@@ -1,0 +1,11 @@
+BLOK (2) : A,B,C
+(*A) = IKD (1.)
+(*B) = IKD (3.)
+(*C) = DZD (*A,*B)
+( ) = DRD (*C,1,24)
+(*C) = MND (*C,*B)
+( ) = DRD (*C,1,24)
+( ) = DOD (*A,*B,*C)
+( ) = DRD (*C,1,2)
+(*C) = ODD (*A,*B)
+( ) = DRD (*C,1,2)

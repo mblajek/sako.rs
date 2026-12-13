@@ -1,0 +1,4 @@
+BLOK (2) : A
+(*A) = IKD (2.5)
+X = IDK (*A)
+DRUKUJ (2,1) : X

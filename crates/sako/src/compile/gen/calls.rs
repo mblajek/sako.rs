@@ -820,6 +820,21 @@ impl Gen<'_> {
     /// Wywołanie funkcji definiowanej w wyrażeniu [08 §3.1, G 202].
     pub(super) fn op_call(&mut self, c: &K1Call) -> Result<(), RunError> {
         match &c.target {
+            K1Target::Std(k) if crate::interp::is_dbl_function(k) => {
+                let acts = self.pop_acts(&c.specs);
+                let v = self.dbl_emit(k, &c.specs, &acts, &[], false)?;
+                self.release_acts(&acts);
+                let v = v.unwrap_or_else(|| {
+                    // Funkcja bez wartości użyta w wyrażeniu: najpierw działa, potem błąd [G 314].
+                    self.raise(
+                        None,
+                        &format!("funkcja {k} nie ma wartości, tylko wynik w bloku [G 314]"),
+                    );
+                    Val::int_const(0)
+                });
+                self.stack.push(v);
+                Ok(())
+            }
             K1Target::Std(k) => {
                 if !c.specs.iter().all(|s| matches!(s, ArgSpec::Expr)) {
                     return Err(unsupported(
@@ -1052,6 +1067,12 @@ impl Gen<'_> {
         if self.view.formal_funcs.contains(&name.key3()) {
             return self.formal_target(&name, &specs, call, None);
         }
+        if self.dbl_key(&name).as_deref() == Some("DRD") {
+            let acts = self.call_args(call, &specs)?;
+            self.dbl_emit("DRD", &specs, &acts, &[], true)?;
+            self.release_acts(&acts);
+            return Ok(());
+        }
         let u = self.unit_target(&name)?;
         let acts = self.call_args(call, &specs)?;
         self.bind_and_call(u, &acts, false);
@@ -1134,6 +1155,14 @@ impl Gen<'_> {
         let (name, specs) = Self::call_parts(call);
         if self.view.formal_funcs.contains(&name.key3()) {
             return self.formal_target(&name, &specs, call, Some(results));
+        }
+        if let Some(key) = self.dbl_key(&name) {
+            let acts = self.call_args(call, &specs)?;
+            if let Some(v) = self.dbl_emit(&key, &specs, &acts, results, false)? {
+                self.release(v);
+            }
+            self.release_acts(&acts);
+            return Ok(());
         }
         let u = self.unit_target(&name)?;
         let acts = self.call_args(call, &specs)?;
