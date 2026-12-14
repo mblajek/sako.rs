@@ -102,9 +102,7 @@ pub fn diff_case(code: &str, data: &str, limit: Option<u64>) -> (Class, String) 
         }
         Err(e) => Err(e),
     };
-    if matches!(&r_int, Err(e) if e.kind == ErrorKind::Unsupported) {
-        return (Class::Skipped, "interpreter: nieobsługiwane".into());
-    }
+    let int_unsupported = matches!(&r_int, Err(e) if e.kind == ErrorKind::Unsupported);
     let mut o_cmp = String::new();
     let mut host = Host::default();
     let (r_cmp, machine) = run_host(
@@ -115,6 +113,11 @@ pub fn diff_case(code: &str, data: &str, limit: Option<u64>) -> (Class, String) 
         &mut host,
     );
     let (ei, ec) = (end_of(r_int), end_of(r_cmp));
+    // Interpreter nie obsługuje przypadku: pomijamy, chyba że kompilator kończy tak samo
+    // (np. wstawka SAS wchodzi do SO: ten sam rodzaj, wiersz i wydruk).
+    if int_unsupported && !(o_int == o_cmp && ei == ec) {
+        return (Class::Skipped, "interpreter: nieobsługiwane".into());
+    }
     // Bęben i błędy miękkie (kody) też muszą się zgadzać.
     let soft_int: Vec<_> = soft_int.iter().map(|s| s.code).collect();
     let soft_cmp: Vec<_> = machine.soft.iter().map(|s| s.code).collect();

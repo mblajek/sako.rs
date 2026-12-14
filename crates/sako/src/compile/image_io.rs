@@ -3,14 +3,14 @@
 //! little-endian, napisy jako `u32 długość + bajty UTF-8`, słowa pamięci po 3 bajty.
 //! Listing SAS nie jest zapisywany.
 
-use super::asm::{ChapterInfo, Image, Layout, RtError, StructDesc};
+use super::asm::{ChapterInfo, Image, Layout, RtError, SasField, StructDesc};
 use crate::hcode::HCode;
 use crate::num::flt48::OverflowMode;
 use crate::sas::Macro;
 use std::collections::HashMap;
 
 const MAGIC: &[u8; 4] = b"SKIM";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const NONE: u32 = u32::MAX;
 
 struct W(Vec<u8>);
@@ -157,6 +157,16 @@ impl Image {
                 w.u32(*a);
                 w.u8(Macro::ALL.iter().position(|x| x == m).expect("makro") as u8);
             }
+            w.u32(c.inserts.len() as u32);
+            for f in &c.inserts {
+                w.u32(f.start);
+                w.u32(f.end);
+                w.u32(opt(f.frame));
+            }
+            w.u32(c.surrogates.len() as u32);
+            for &a in &c.surrogates {
+                w.u32(a);
+            }
             w.u32(c.tables.len() as u32);
             for (a, words) in &c.tables {
                 w.u32(*a);
@@ -280,6 +290,18 @@ impl Image {
                     .ok_or("obraz: zły makrorozkaz")?;
                 macros.insert(a, m);
             }
+            let mut inserts = Vec::new();
+            for _ in 0..r.count()? {
+                inserts.push(SasField {
+                    start: r.u32()?,
+                    end: r.u32()?,
+                    frame: r.opt()?,
+                });
+            }
+            let mut surrogates = Vec::new();
+            for _ in 0..r.count()? {
+                surrogates.push(r.u32()?);
+            }
             let mut tables = Vec::new();
             for _ in 0..r.count()? {
                 tables.push((r.u32()?, r.words()?));
@@ -304,6 +326,9 @@ impl Image {
             let end = layout.end;
             let ok = (base as usize) + image.len() <= end as usize
                 && entry < end
+                && inserts
+                    .iter()
+                    .all(|f| f.start <= f.end && f.end <= end && f.frame.is_none_or(|a| a < end))
                 && tables
                     .iter()
                     .all(|(a, w)| (*a as usize) + w.len() <= end as usize)
@@ -320,6 +345,8 @@ impl Image {
                 image,
                 lines,
                 macros,
+                inserts,
+                surrogates,
                 tables,
                 zero_flt,
                 pm_vars,

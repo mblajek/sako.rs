@@ -1,0 +1,10 @@
+BLOK (0) : A
+(*A) = F (SIN( ))
+STOP NASTEPNY
+PODPROGRAM: (*A) = F (SI( ))
+BLOK (0) : A
+JEZYK SAS : A
+  SKO A-2*
+JEZYK SAKO
+WROC
+KONIEC

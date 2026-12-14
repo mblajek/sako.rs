@@ -606,6 +606,11 @@ fn exec(
     out: &mut dyn Output,
     cfg: &RunConfig,
 ) -> Result<Termination, RunError> {
+    // Pola wstawek SAS po adresach (0 = poza wstawką, k = wstawka k − 1 rozdziału) i wstawka,
+    // której kod właśnie się wykonuje (PO 10.7, docs/kompilator.md §19).
+    let maps = insert_maps(img);
+    let mut tab: &[u16] = maps.get(host.chapter).map_or(&[], Vec::as_slice);
+    let mut active = ActiveInsert::default();
     // Adres ostatnio wykonanego rozkazu (wiersz błędu zmiennoprzecinkowego, wektory 4/5).
     let mut last_pc = 0;
     // Adres ostatniego rozkazu spoza obszaru wektorów i usług (wiersz błędu po skoku w niego).
@@ -637,6 +642,10 @@ fn exec(
                     message,
                 });
             }
+        }
+        let field = tab.get(pc as usize).copied().unwrap_or(0);
+        if field != active.id {
+            active.transition(img, m, host.chapter, field, pc)?;
         }
         if pc < RT_END {
             // Wektory 4 i 5: błąd zmiennoprzecinkowy / dzielenie przez zero ułamkowe. Kod błędu
@@ -687,6 +696,9 @@ fn exec(
                     Next::Resume(skip) => m.cpu.lr = first + n + skip,
                     Next::Goto(a) => m.cpu.lr = a,
                 }
+                // Wejście do rozdziału zmienia tabelę pól wstawek.
+                tab = maps.get(host.chapter).map_or(&[], Vec::as_slice);
+                active = ActiveInsert::default();
                 continue;
             }
         }
@@ -718,6 +730,82 @@ fn exec(
                 return Err(stop_error(st, line));
             }
         }
+    }
+}
+
+/// Tablice „adres → wstawka” rozdziałów (numer pola + 1, 0 = brak); pusta dla rozdziału bez wstawek.
+fn insert_maps(img: &Image) -> Vec<Vec<u16>> {
+    img.chapters
+        .iter()
+        .map(|c| {
+            if c.inserts.is_empty() {
+                return Vec::new();
+            }
+            let mut t = vec![0u16; img.mem.len()];
+            for (i, f) in c.inserts.iter().enumerate() {
+                let end = (f.end as usize).min(t.len());
+                if (f.start as usize) < end {
+                    t[f.start as usize..end].fill(i as u16 + 1);
+                }
+            }
+            t
+        })
+        .collect()
+}
+
+/// Wstawka SAS, której kod się wykonuje: numer pola (0 = żadna) i adres powrotu z `F'` w chwili
+/// wejścia (tylko wstawka w podprogramie). Sterowanie może opuścić pole tylko na jego koniec
+/// albo pod adres powrotu; inny cel poza polem to błąd klasyfikowany jak w interpreterze
+/// (`interp/sas.rs`, `sas_loop`). Słowa wektorów (4–11, 16–31) działają jak w interpreterze.
+#[derive(Default)]
+struct ActiveInsert {
+    id: u16,
+    ret: Option<u32>,
+}
+
+impl ActiveInsert {
+    /// Wywoływana, gdy pole adresu `pc` (`field`) różni się od pola bieżącej wstawki.
+    fn transition(
+        &mut self,
+        img: &Image,
+        m: &Machine,
+        chapter: usize,
+        field: u16,
+        pc: u32,
+    ) -> Result<(), RunError> {
+        let ch = &img.chapters[chapter];
+        if self.id != 0 {
+            let cur = ch.inserts[self.id as usize - 1];
+            if pc == cur.end || Some(pc) == self.ret {
+                self.id = 0;
+            } else if matches!(pc, 4..=11 | 16..=31) {
+                return Ok(());
+            } else {
+                let line = img.line_at(chapter, cur.start);
+                let at = |what: String| RunError {
+                    kind: ErrorKind::Unsupported,
+                    ..run_error(line, what)
+                };
+                return Err(match pc {
+                    0..=3 | 12..=15 | 32..=855 => {
+                        at(format!("wejście do systemu operacyjnego (adres {pc})"))
+                    }
+                    _ if ch.surrogates.binary_search(&pc).is_ok() => {
+                        at("wywołanie funkcji SAKO z wstawki nieobsługiwane".into())
+                    }
+                    _ => run_error(line, format!("skok poza wstawkę SAS (adres {pc})")),
+                });
+            }
+        }
+        if field != 0 {
+            // `WRO F'` prowadzi pod adres ULR + 1 [G 354–356].
+            self.id = field;
+            self.ret = ch.inserts[field as usize - 1]
+                .frame
+                .and_then(|a| m.mem.get(a as usize))
+                .map(|w| (w & 0x7FFF) + 1);
+        }
+        Ok(())
     }
 }
 

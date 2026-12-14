@@ -189,6 +189,20 @@ pub struct PmBlock {
     pub elems: u32,
 }
 
+/// Wstawka SAS w programie symbolicznym: kod, adresy nazw z listy i słowo `F'` ramki.
+type AsmInsert = (crate::sas::Insert, Vec<(String, Operand)>, Option<Operand>);
+
+/// Pole wstawki SAS w obrazie rozdziału (adresy bezwzględne): `start..end` to jej słowa, `frame`
+/// to adres słowa `F'` ramki podprogramu, w którym leży wstawka (`None` = program główny).
+/// Gospodarz pilnuje, by sterowanie opuszczało pole tylko na jego koniec albo pod adres powrotu
+/// z `F'` (PO 10.7, docs/kompilator.md §19).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SasField {
+    pub start: u32,
+    pub end: u32,
+    pub frame: Option<u32>,
+}
+
 /// Rozdział w obrazie (adresy bezwzględne): wejście, zakresy regenerowane przy wejściu i dane.
 #[derive(Clone, Debug)]
 pub struct ChapterInfo {
@@ -201,6 +215,10 @@ pub struct ChapterInfo {
     /// `(adres, wiersz źródła)` rosnąco po adresie i makrorozkazy wstawek SAS (adres → makro).
     pub lines: Vec<(u32, u32)>,
     pub macros: std::collections::HashMap<u32, crate::sas::Macro>,
+    /// Pola wstawek SAS rosnąco po początku i adresy zastępcze funkcji (słowa `E'`, `E"` rozdziału
+    /// i funkcji języka; skok pod nie ze wstawki to „wywołanie funkcji SAKO nieobsługiwane”).
+    pub inserts: Vec<SasField>,
+    pub surrogates: Vec<u32>,
     pub tables: Vec<(u32, Vec<u32>)>,
     pub zero_flt: Vec<(u32, u32)>,
     /// POST MORTEM: zmienne (nazwa, adres, całkowita, przypisywana) i bloki (nazwa, adres, całkowity,
@@ -252,7 +270,9 @@ pub struct Program {
     /// bez zmiany B i operandu jest pomijany); czyszczone na etykiecie i po usłudze.
     b_cache: Option<Operand>,
     /// Wstawki SAS: kod i adresy nazw z listy `JEZYK SAS` (nazwa → operand w obrazie).
-    inserts: Vec<(crate::sas::Insert, Vec<(String, Operand)>)>,
+    inserts: Vec<AsmInsert>,
+    /// Słowa zastępcze funkcji (`E'`, `E"`): skok pod nie ze wstawki jest błędem.
+    surrogates: Vec<Operand>,
     /// Wiersz ostatniego znacznika [`Item::Line`]: wiersz, który tablica wierszy obrazu przypisze
     /// następnemu słowu (zaczepy błędów biorą wiersz z adresu wywołania).
     line_now: Option<u32>,
@@ -618,10 +638,21 @@ impl Program {
     }
 
     /// Wkleja wstawkę SAS; `names` wiąże nazwy z listy z adresami w obrazie [13 §1.4, §2.8].
-    pub fn add_insert(&mut self, insert: crate::sas::Insert, names: Vec<(String, Operand)>) {
-        self.inserts.push((insert, names));
+    /// `frame` to słowo `F'` ramki podprogramu, w którym leży wstawka (`None` w programie głównym).
+    pub fn add_insert(
+        &mut self,
+        insert: crate::sas::Insert,
+        names: Vec<(String, Operand)>,
+        frame: Option<Operand>,
+    ) {
+        self.inserts.push((insert, names, frame));
         let i = self.inserts.len() - 1;
         self.push(Item::Sas(i));
+    }
+
+    /// Zgłasza słowo zastępcze funkcji (`E'`, `E"`) do tabeli rozdziału.
+    pub fn add_surrogate(&mut self, at: Operand) {
+        self.surrogates.push(at);
     }
 
     /// Rozkazy i dane programu (do testów generatora).
@@ -773,7 +804,7 @@ impl Program {
         }
         // Wejście bez rozdziału startowego (błąd RN): kod przed rozdziałami.
         let none = Ctx::default();
-        let (pre, _, _) = self.build(0..first, CODE_BASE, &none, &label_addr, &var_addr)?;
+        let (pre, ..) = self.build(0..first, CODE_BASE, &none, &label_addr, &var_addr)?;
         mem[CODE_BASE as usize..CODE_BASE as usize + pre.len()].copy_from_slice(&pre);
         let label = |l: LabelId| label_addr[l as usize].unwrap_or(0);
         let mut chapters: Vec<ChapterInfo> = Vec::new();
@@ -789,8 +820,16 @@ impl Program {
                 main_base,
                 data_base: f.data_base,
             };
-            let (mut image, lines, macros) =
+            let (mut image, lines, macros, inserts) =
                 self.build(span(c), f.base, &ctx, &label_addr, &var_addr)?;
+            let mut surrogates: Vec<u32> = self
+                .surrogates
+                .iter()
+                .filter_map(|&o| self.resolve(&ctx, &label_addr, &var_addr, o).ok())
+                .filter(|a| (f.base..f.base + f.used()).contains(a))
+                .collect();
+            surrogates.sort_unstable();
+            surrogates.dedup();
             let resolve = |o: Operand| self.resolve(&ctx, &label_addr, &var_addr, o);
             image.resize(f.used() as usize, 0);
             let cb = f.code as usize;
@@ -822,6 +861,8 @@ impl Program {
                 image,
                 lines,
                 macros,
+                inserts,
+                surrogates,
                 tables: c.tables.iter().map(|(r, w)| (abs(*r), w.clone())).collect(),
                 zero_flt: c.zero_flt.iter().map(|&(r, n)| (abs(r), n)).collect(),
                 pm_vars: c
@@ -985,6 +1026,7 @@ impl Program {
             Vec<u32>,
             Vec<(u32, u32)>,
             std::collections::HashMap<u32, crate::sas::Macro>,
+            Vec<SasField>,
         ),
         RunError,
     > {
@@ -992,6 +1034,7 @@ impl Program {
         let mut buf: Vec<u32> = Vec::new();
         let mut lines: Vec<(u32, u32)> = Vec::new();
         let mut macros = std::collections::HashMap::new();
+        let mut fields = Vec::new();
         for it in &self.items[range] {
             let at = base + buf.len() as u32;
             match it {
@@ -1018,7 +1061,7 @@ impl Program {
                 Item::AddrWordTag(o, t) => buf.push(resolve(*o)? | t),
                 Item::Word(v) => buf.push(v & WORD),
                 Item::Sas(k) => {
-                    let (ins, names) = &self.inserts[*k];
+                    let (ins, names, frame) = &self.inserts[*k];
                     let err: std::cell::RefCell<Option<RunError>> = Default::default();
                     let words = ins.assemble(at, &|n| {
                         let o = names.iter().find(|(x, _)| x == n)?.1;
@@ -1038,11 +1081,20 @@ impl Program {
                     for (a, m) in ins.macro_sites(at) {
                         macros.insert(a, m);
                     }
+                    let frame = match frame {
+                        Some(f) => Some(resolve(*f)?),
+                        None => None,
+                    };
+                    fields.push(SasField {
+                        start: at,
+                        end: at + words.len() as u32,
+                        frame,
+                    });
                     buf.extend_from_slice(&words);
                 }
             }
         }
-        Ok((buf, lines, macros))
+        Ok((buf, lines, macros, fields))
     }
 
     fn sym_name(&self, o: Operand, pb: (u32, u32)) -> String {

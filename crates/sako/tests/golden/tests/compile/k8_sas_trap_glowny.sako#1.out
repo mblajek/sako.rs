@@ -2,7 +2,7 @@
  7
 
 ## zakończenie
-Err { kind: Program, code: None, translator: Some(32), cause: None, line: 3 }
+Err { kind: Unsupported, code: None, translator: None, cause: None, line: 3 }
 ## błędy miękkie
 []
 ## bęben

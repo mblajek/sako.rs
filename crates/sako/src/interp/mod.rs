@@ -70,7 +70,7 @@ pub use crate::hcode::{cause_number, DEFAULT_ERROR_CAUSE};
 use memory::{parse_octal_value, plan_chapter, BlockDecl, UnitIn};
 pub use memory::{IL_IS_FATAL, MAX_POOL_WORDS, OUT_OF_POOL_IS_ERROR};
 pub use sas::{
-    SAS_FLOAT_TRAPS_SAKO, SAS_LIST_CUMULATIVE, SAS_SHARES_OVERFLOW, SYS_WORDS, TRAP_RET,
+    SAS_FLOAT_TRAPS_SAKO, SAS_LIST_CUMULATIVE, SAS_RETURN, SAS_SHARES_OVERFLOW, SYS_WORDS,
 };
 pub use system::POST_MORTEM_BLOCK_LIMIT;
 pub(crate) use system::{fmt_pm_value, postmortem_print, termination_text_of};

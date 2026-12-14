@@ -158,8 +158,8 @@ impl Program {
             }
         }
         // Nazwy z listy wstawek wskazujące na etykiety (ramki): adres liczy wstawka (`A − 2`).
-        for (_, names) in &self.inserts {
-            for (_, o) in names {
+        for (_, names, frame) in &self.inserts {
+            for o in names.iter().map(|(_, o)| o).chain(frame) {
                 note(*o, &mut referenced);
                 if let Sym::Label(l) = o.sym {
                     indexed[l as usize] = true;
@@ -184,7 +184,7 @@ impl Program {
         let mut reach: Vec<(u32, u32)> = Vec::new();
         for (i, it) in self.items.iter().enumerate() {
             let Item::Sas(k) = it else { continue };
-            let (ins, _) = &self.inserts[*k];
+            let (ins, ..) = &self.inserts[*k];
             let Some((lo, hi)) = ins.star_reach() else {
                 continue;
             };
@@ -603,7 +603,11 @@ mod tests {
         p.place(l);
         p.ins("SKO", lbl(m)); // na następne słowo: znika
         p.place(m);
-        p.add_insert(sas_insert("  UMA 7\n  SKO * + 3\n  PZA 8"), Vec::new());
+        p.add_insert(
+            sas_insert("  UMA 7\n  SKO * + 3\n  PZA 8"),
+            Vec::new(),
+            None,
+        );
         p.ins("UMA", Sym::Abs(2)); // za wstawką: żywe mimo SKO we wnętrzu
         p.ins("WRO", Sym::Abs(9));
         p.ins("UMA", Sym::Abs(3)); // martwe
@@ -626,7 +630,7 @@ mod tests {
     fn insert_relative_reach_protects_words() {
         let build = |sas: &str| {
             let mut p = Program::new();
-            p.add_insert(sas_insert(sas), Vec::new());
+            p.add_insert(sas_insert(sas), Vec::new(), None);
             p.ins("SKO", Sym::Abs(0));
             p.ins("UMA", Sym::Abs(1));
             p.ins("UMA", Sym::Abs(2));

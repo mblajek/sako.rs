@@ -84,27 +84,6 @@ struct Placed {
     item: Item,
 }
 
-/// Statycznie znany cel skoku wstawki (adres rozkazu bez modyfikacji B i pośredniości).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum JumpTarget {
-    /// Adres bezwzględny (`SKO 1000`).
-    Abs(i64),
-    /// Adres względem początku wstawki w słowach (`SKO * + 3`); `0..=len` leży we wstawce
-    /// albo tuż za nią.
-    Rel(i64),
-}
-
-/// Skok o statycznie znanym celu: numer pozycji (do [`Insert::redirect_jump`]) i cel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StaticJump {
-    pub index: usize,
-    pub target: JumpTarget,
-}
-
-/// Rozkazy, których adres jest celem skoku (`LR := x`, bez śladu w komórce `x`); `SSL` zapisuje
-/// ślad w komórce celu, `SSE` dodaje B, więc ich cel nie jest tu statyczny.
-const JUMPS: &[&str] = &["SKO", "SUB", "SOB", "SLR", "SMA", "SZA"];
-
 /// Wstawka po analizie składniowej: instrukcje z przesunięciami, etykiety i długość.
 #[derive(Clone, Debug)]
 pub struct Insert {
@@ -438,36 +417,6 @@ impl Insert {
             }
         }
         reach
-    }
-
-    /// Skoki o celu znanym przed ułożeniem pamięci: adres bezwzględny albo `* ± n` (bez `+` i `*`
-    /// w części adresowej). Cele z nazwą (etykieta, zmienna) i z modyfikacją B nie są statyczne.
-    pub fn static_jumps(&self) -> Vec<StaticJump> {
-        let mut out = Vec::new();
-        for (index, p) in self.items.iter().enumerate() {
-            let Item::Op { op, addr } = &p.item else {
-                continue;
-            };
-            if !JUMPS.contains(&op.name) || addr.modify_b || addr.indirect {
-                continue;
-            }
-            let target = match addr.base {
-                Base::None => JumpTarget::Abs(addr.add),
-                Base::Star => JumpTarget::Rel(p.offset as i64 + addr.add),
-                Base::Name(_) => continue,
-            };
-            out.push(StaticJump { index, target });
-        }
-        out
-    }
-
-    /// Kieruje skok `index` (z [`Insert::static_jumps`]) pod nazwę z listy adresów (`var_addr`
-    /// asemblera), zachowując rozkaz i jego warunek.
-    pub fn redirect_jump(&mut self, index: usize, name: &str) {
-        if let Item::Op { addr, .. } = &mut self.items[index].item {
-            addr.base = Base::Name(name.to_string());
-            addr.add = 0;
-        }
     }
 
     /// Przesunięcie etykiety (klucz 4 znaki) względem początku wstawki.

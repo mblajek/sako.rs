@@ -27,9 +27,12 @@ pub const SAS_LIST_CUMULATIVE: bool = true;
 /// Słowa obszaru systemu operacyjnego przed kodem wstawek [JL 32].
 pub const SYS_WORDS: usize = 856;
 
-/// Adres pułapki powrotu z podprogramu w obszarze SO: `WRO F'` ze słowa `F'` ramki daje
-/// LR = `TRAP_RET` [13 §5.1, §5.2; interpreter §3.7].
-pub const TRAP_RET: usize = 35;
+/// Adres powrotu z wstawki w podprogramie: `F'` ramki zawiera ULR z `SAS_RETURN − 1`, więc
+/// `WRO F'` daje LR = `SAS_RETURN` [13 §5.1, §5.2, G 354–356; interpreter §3.7]. Adres leży poza
+/// obszarem SO, poza polami wstawek i adresami zastępczymi (plan przy ramkach tego pilnuje);
+/// powrót następuje tylko przy LR równym adresowi ze słowa `F'` z chwili wejścia do wstawki
+/// (PO 10.7), a nie przy każdym skoku pod ten adres.
+pub const SAS_RETURN: usize = ADDR_LIMIT - 1;
 
 use crate::zam41::ADDR_LIMIT;
 
@@ -103,7 +106,7 @@ struct Pending {
 enum LoopEnd {
     End,
     Term(Termination),
-    /// LR = `TRAP_RET`: powrót z podprogramu.
+    /// LR = adres powrotu z `F'`: powrót z podprogramu.
     Trap,
 }
 
@@ -275,6 +278,15 @@ pub(super) fn plan(
     // Adresy zastępcze funkcji (podprogramy i funkcje języka) tylko, gdy są ramki.
     let mut surr = Surrogates::default();
     if !frames.is_empty() {
+        // Adres powrotu `SAS_RETURN` nie może leżeć w polu wstawki ani w obszarze ramek
+        // i adresów zastępczych (wtedy powrót byłby nie do odróżnienia od skoku w to pole).
+        if code_end >= SAS_RETURN || next > SAS_RETURN {
+            return Err(translator_error(
+                0,
+                21,
+                "wstawki i ramki podprogramów SAS zajmują adres powrotu (32767)",
+            ));
+        }
         surr.start = next;
         for (ci, ch) in spans.iter().enumerate() {
             for (ui, u) in ch.units.iter().enumerate() {
@@ -289,11 +301,11 @@ pub(super) fn plan(
             next += 2;
         }
         surr.end = next;
-        if next > ADDR_LIMIT {
+        if next > SAS_RETURN {
             return Err(translator_error(
                 0,
                 21,
-                "ramki podprogramów wstawek SAS wykraczają poza 32768 słów",
+                "ramki podprogramów wstawek SAS wykraczają poza 32767 słów",
             ));
         }
     }
@@ -441,7 +453,9 @@ impl Interp<'_> {
         self.cpu.mode = self.mode;
         self.cpu.flt_error = None;
         self.cpu.lr = base as u32;
-        let res = self.sas_loop(base, end, line);
+        // Adres powrotu z `F'` w chwili wejścia (WRO F' prowadzi pod adres ULR + 1) [G 354–356].
+        let ret = frame.map(|f| (self.mem[f] as usize & (ADDR_LIMIT - 1)) + 1);
+        let res = self.sas_loop(base, end, ret, line);
         for s in &slots {
             let v = self.get_cell(s.addr, s.int);
             self.ctx.set_var(s.key, v);
@@ -469,12 +483,9 @@ impl Interp<'_> {
         }
     }
 
-    /// Powrót z podprogramu przez pułapkę `TRAP_RET`: wartość funkcji z A albo A,M, potem tak jak
+    /// Powrót z podprogramu pod adres z `F'` (`SAS_RETURN`): wartość funkcji z A albo A,M, potem tak jak
     /// `WROC` [13 §5.2, G 356].
     fn sas_return(&mut self, line: u32) -> Result<SasEnd, RunError> {
-        if self.cur_unit == 0 {
-            return Err(translator_error(line, 32, "WROC w programie głównym"));
-        }
         let unit = &self.chapters[self.cur_ch].units[self.cur_unit];
         if unit.results.is_empty() {
             let name = Name::new(unit.name.clone().unwrap_or_default(), line, 0);
@@ -514,8 +525,8 @@ impl Interp<'_> {
         let unit = &self.chapters[self.cur_ch].units[self.cur_unit];
         let formals: Vec<Formal> = unit.args.iter().chain(&unit.results).cloned().collect();
         let word = |name: &str, x: usize| opcodes::by_name(name).expect("rozkaz").word | x as u32;
-        // `F'`: ULR pułapki: bit 2 = 1, bit 5 = 0, bity 9–23 = TRAP_RET − 1 [ARCH §2].
-        self.mem[f] = (1 << 21) | (TRAP_RET as u32 - 1);
+        // `F'`: ULR: bit 2 = 1, bit 5 = 0, bity 9–23 = SAS_RETURN − 1 [ARCH §2].
+        self.mem[f] = (1 << 21) | (SAS_RETURN as u32 - 1);
         self.mem[f + 1] = word("SKO", f + 2 + 2 * formals.len());
         let mut cells = Vec::new();
         for (i, fm) in formals.iter().enumerate() {
@@ -574,13 +585,22 @@ impl Interp<'_> {
         Ok(cells)
     }
 
-    fn sas_loop(&mut self, base: usize, end: usize, line: u32) -> Result<LoopEnd, RunError> {
+    fn sas_loop(
+        &mut self,
+        base: usize,
+        end: usize,
+        ret: Option<usize>,
+        line: u32,
+    ) -> Result<LoopEnd, RunError> {
         loop {
             self.count_step(line)?;
             let lr = (self.cpu.lr & 0x7FFF) as usize;
             // Wstawka kończąca się na 32768: LR jest 15-bitowy, więc „za końcem” to 0.
             if lr == end % ADDR_LIMIT {
                 return Ok(LoopEnd::End);
+            }
+            if ret == Some(lr) {
+                return Ok(LoopEnd::Trap);
             }
             match lr {
                 // Pułapki 32/33 są osiągalne tylko przez wektory 4/5 (błąd FP zapisany w CPU);
@@ -600,7 +620,6 @@ impl Interp<'_> {
                         format!("wejście do systemu operacyjnego (adres {lr})"),
                     ))
                 }
-                TRAP_RET => return Ok(LoopEnd::Trap),
                 34..=855 => {
                     return Err(unsupported(
                         line,

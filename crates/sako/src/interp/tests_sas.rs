@@ -488,9 +488,55 @@ KONIEC";
 }
 
 #[test]
-fn trap_return_in_main_program_is_error() {
-    let e = err("JEZYK SAS\n  SKO 35\nJEZYK SAKO\nKONIEC");
-    assert_eq!(e.translator_code, Some(32), "{e}");
+fn address_35_is_plain_system_entry_in_main_program() {
+    // PO 10.7: słowo 35 to zwykłe wejście do SO jak 34 i 36; program główny nie ma powrotu.
+    for a in [34, 35, 36] {
+        let e = err(&format!("JEZYK SAS\n  SKO {a}\nJEZYK SAKO\nKONIEC"));
+        assert!(
+            e.message
+                .contains(&format!("wejście do systemu operacyjnego (adres {a})")),
+            "{e}"
+        );
+    }
+}
+
+#[test]
+fn address_35_is_plain_system_entry_in_subprogram() {
+    let src = "\
+(S) = P(1)
+STOP NASTEPNY
+PODPROGRAM: (R) = P(X)
+CALKOWITE : R, X
+JEZYK SAS : R,X
+  SKO 35
+JEZYK SAKO
+WROC
+KONIEC";
+    let e = err(&format!("CALKOWITE : S\n{src}"));
+    assert!(
+        e.message
+            .contains("wejście do systemu operacyjnego (adres 35)"),
+        "{e}"
+    );
+}
+
+#[test]
+fn frame_return_address_is_only_what_f_holds_at_entry() {
+    // Nadpisane `F'` + `WRO F'`: cel inny niż adres z chwili wejścia, więc skok poza wstawkę.
+    let src = "\
+CALKOWITE : S
+(S) = P(3000)
+STOP NASTEPNY
+PODPROGRAM: (R) = P(X)
+CALKOWITE : R, X
+JEZYK SAS : R,X
+  UMA X
+  PZA X-2
+  WRO X-2
+JEZYK SAKO
+KONIEC";
+    let e = err(src);
+    assert!(e.message.contains("skok poza wstawkę SAS"), "{e}");
 }
 
 #[test]
