@@ -912,7 +912,7 @@ impl Gen<'_> {
         Ok(())
     }
 
-    /// `GDY KLUCZ n`: `CKA` daje rejestr kluczy (klucz n na bicie 23 − n), `MNL` zostawia bit klucza.
+    /// `GDY KLUCZ n`: `CKA` daje rejestr kluczy (klucz n na bicie 23 − n), obrót `LCA` o n stawia go na znaku.
     /// Numer stały: maska z góry; niestały: sprawdzany w czasie wykonania (0..23, inaczej błąd
     /// wykonania), a klucz wędruje na bit znaku obrotem rejestru kluczy o `n` w lewo [05 §8, G 105].
     fn gdy_klucz(
@@ -937,11 +937,12 @@ impl Gen<'_> {
             self.out.ins("SKO", Sym::Label(e));
             return Ok(());
         }
-        let mask = self.constant(1 << (23 - k));
+        // Obrót o `k` w lewo stawia klucz `k` (bit 23 − k) na bicie znaku; `SMA` patrzy tylko na ten
+        // bit. Maska i `SZA` zawodziły dla klucza 0: sam bit znaku to −0, a `SZA` bada moduł.
         self.out.ins("CKA", Operand::new(Sym::Abs(0)));
-        self.out.ins("MNL", mask);
-        self.out.ins("SZA", Sym::Label(no));
-        self.out.ins("SKO", Sym::Label(yes));
+        self.out.ins("LCA", Operand::new(Sym::Abs(k as u32)));
+        self.out.ins("SMA", Sym::Label(yes));
+        self.out.ins("SKO", Sym::Label(no));
         Ok(())
     }
 
@@ -970,14 +971,13 @@ impl Gen<'_> {
         self.out.ins("SMA", Sym::Label(ok));
         self.out.ins("SKO", Sym::Label(range));
         self.out.place(ok);
-        let mask = self.constant(1 << 23);
         self.out.ins("UMB", n);
         self.out.ins("CKA", Operand::new(Sym::Abs(0)));
         self.out
             .ins_mod("LCA", Operand::new(Sym::Abs(0)), true, false);
-        self.out.ins("MNL", mask);
-        self.out.ins("SZA", Sym::Label(no));
-        self.out.ins("SKO", Sym::Label(yes));
+        // Klucz jest teraz na bicie znaku: `SMA` (maska i `SZA` widziałyby −0 jako zero).
+        self.out.ins("SMA", Sym::Label(yes));
+        self.out.ins("SKO", Sym::Label(no));
         self.release(v);
         Ok(())
     }

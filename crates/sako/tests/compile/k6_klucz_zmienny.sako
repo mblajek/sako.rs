@@ -8,6 +8,8 @@ s = 0
 1a) s = s + 1
 1b) drukuj (3) : i
 powtorz : i = 0 (1) 23
+linia
+drukuj (3) : s
 gdy klucz s - 1 + 1 : 2a, inaczej 2b
 2a) linia
 2b) i = 24

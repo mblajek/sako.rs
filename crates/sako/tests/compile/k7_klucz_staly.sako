@@ -1,0 +1,16 @@
+p:sako,program,zako;
+klucze:0,5,23
+translacja
+rozdzial:0
+gdy klucz 0 : 1, inaczej 2
+1) drukuj (3) : 0
+2) gdy klucz 5 : 3, inaczej 4
+3) drukuj (3) : 5
+4) gdy klucz 6 : 5, inaczej 6
+5) drukuj (3) : 6
+6) gdy klucz 23 : 7, inaczej 8
+7) drukuj (3) : 23
+8) gdy klucz 22 : 9, inaczej 10
+9) drukuj (3) : 22
+10) linia
+stop 1
