@@ -1,0 +1,17 @@
+BLOK (2) : A
+CALKOWITE : N, DWA()
+(*A) = IKD (1.)
+PODSTAW : DRUK (DRD())
+N = DWA (DRD(), *A)
+DRUKUJ (3) : N
+STOP 1
+PODPROGRAM : DWA (G(), *P)
+CALKOWITE : DWA()
+PODSTAW : G (.,1,20)
+( ) = G (*P)
+DWA () = 7
+WROC
+PODPROGRAM : DRUK (G())
+PODSTAW : G (.,1,20)
+WROC
+KONIEC

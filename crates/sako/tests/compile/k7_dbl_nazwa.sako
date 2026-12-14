@@ -1,0 +1,28 @@
+BLOK (2) : A, B, C
+CALKOWITE : N, DZIAL()
+(*A) = IKD (1.)
+(*B) = IKD (3.)
+X = POB (IDK(), *A)
+DRUKUJ (1,12) : X
+LINIA
+(*C) = IKD (0.)
+N = DZIAL (DOD(), *A, *B, *C)
+DRUKUJ (3) : N
+LINIA
+X = POB (IDK(), *C)
+DRUKUJ (1,12) : X
+LINIA
+N = DZIAL (MND(), *C, *B, *C)
+X = POB (IDK(), *C)
+DRUKUJ (1,12) : X
+LINIA
+STOP 1
+PODPROGRAM : POB (F(), *P)
+POB() = F (*P)
+WROC
+PODPROGRAM : DZIAL (G(), *P, *Q, *R)
+CALKOWITE : DZIAL()
+( ) = G (*P, *Q, *R)
+DZIAL () = 5
+WROC
+KONIEC

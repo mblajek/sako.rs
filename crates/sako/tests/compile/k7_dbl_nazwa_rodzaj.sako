@@ -1,0 +1,11 @@
+BLOK (2) : A
+CALKOWITE : N, POB()
+(*A) = IKD (2.)
+N = POB (IDK(), *A)
+DRUKUJ (3) : N
+STOP 1
+PODPROGRAM : POB (F(), *P)
+CALKOWITE : POB()
+POB() = F (*P)
+WROC
+KONIEC

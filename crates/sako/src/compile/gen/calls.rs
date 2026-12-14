@@ -974,6 +974,21 @@ impl Gen<'_> {
 
     /// Gałąź funkcji języka przekazanej przez nazwę: argumenty jak w wywołaniu bezpośrednim.
     fn std_branch(&mut self, k: &str, acts: &[Act], c: &K1Call, res: Val) -> Result<(), RunError> {
+        if crate::interp::is_dbl_function(k) {
+            // Funkcja dwuprecyzyjna: usługa 25 z blokami z miejsca wywołania; wartość mają tylko
+            // `IDK` i `CZD` [G 314].
+            let Some(v) = self.dbl_emit(k, &c.specs, acts, &[], false)? else {
+                self.raise(
+                    None,
+                    &format!("funkcja {k} nie ma wartości, tylko wynik w bloku [G 314]"),
+                );
+                return Ok(());
+            };
+            self.load_result(v);
+            self.store_result(res, Val { loc: Loc::Acc, ..v });
+            self.release(v);
+            return Ok(());
+        }
         let f = crate::interp::StdFnId::from_key(k);
         let vals: Option<Vec<Val>> = acts
             .iter()
@@ -983,7 +998,6 @@ impl Gen<'_> {
             })
             .collect();
         let bad = matches!(f, StdFnId::Unsupported(_))
-            || crate::interp::is_dbl_function(k)
             || vals.is_none()
             || crate::interp::std_check_args(f, acts.len(), self.line).is_err()
             || acts.len() as u32 > STD_MAX_ARGS
@@ -1018,19 +1032,22 @@ impl Gen<'_> {
             );
             return Ok(());
         }
-        if v.is_acc() {
-            self.store_result(res, v);
-        } else {
+        if !v.is_acc() {
             // Wynik usługi leży w pamięci: kopia do miejsca wyniku.
-            if v.flt {
-                self.load_am(v);
-            } else {
-                self.load_acc(v);
-            }
+            self.load_result(v);
             v = Val { loc: Loc::Acc, ..v };
-            self.store_result(res, v);
         }
+        self.store_result(res, v);
         Ok(())
+    }
+
+    /// Wartość z pamięci do A (całkowita) albo A, M (ułamkowa).
+    fn load_result(&mut self, v: Val) {
+        if v.flt {
+            self.load_am(v);
+        } else {
+            self.load_acc(v);
+        }
     }
 
     // --- Zdania: formuła operacyjna i PODSTAW -------------------------------------------------
@@ -1123,11 +1140,18 @@ impl Gen<'_> {
         let done = self.fresh_label("FD");
         let mut first = true;
         for cand in self.func_cands.clone() {
-            let FuncCand::Unit(u) = cand else { continue };
+            // Funkcje języka: tylko dwuprecyzyjne w formule (`DRD` także w `PODSTAW`).
+            let (frame, unit) = match &cand {
+                FuncCand::Unit(u) => (self.ug[*u].frame, Some(*u)),
+                FuncCand::Std(k)
+                    if crate::interp::is_dbl_function(k) && (results.is_some() || k == "DRD") =>
+                {
+                    (self.std_surrogate(k), None)
+                }
+                FuncCand::Std(_) => continue,
+            };
             let next = self.fresh_label("FN");
-            let k = self
-                .out
-                .addr_constant(Operand::new(Sym::Label(self.ug[u].frame)));
+            let k = self.out.addr_constant(Operand::new(Sym::Label(frame)));
             // `E'` w B od pierwszego `UMB` (jak w `call_formal`).
             if first {
                 self.out.ins("UMB", slot0);
@@ -1136,9 +1160,16 @@ impl Gen<'_> {
             self.out.ins("POB", k);
             self.out.ins("SKO", Sym::Label(next));
             self.out.ins("SKO", Sym::Label(next));
-            match results {
-                Some(r) => self.formula_unit(u, r, acts.clone()),
-                None => self.bind_and_call(u, &acts, false),
+            match (&cand, unit, results) {
+                (_, Some(u), Some(r)) => self.formula_unit(u, r, acts.clone()),
+                (_, Some(u), None) => self.bind_and_call(u, &acts, false),
+                (FuncCand::Std(k), None, r) => {
+                    let subst = r.is_none();
+                    if let Some(v) = self.dbl_emit(k, specs, &acts, r.unwrap_or(&[]), subst)? {
+                        self.release(v);
+                    }
+                }
+                _ => unreachable!(),
             }
             self.out.ins("SKO", Sym::Label(done));
             self.out.place(next);
