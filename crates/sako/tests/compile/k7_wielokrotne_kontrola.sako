@@ -1,0 +1,7 @@
+CALKOWITE : A, I, J
+BLOK (3, 3) : A
+A (=I, =J) = 7
+DRUKUJ (3) : A (1, 2)
+LINIA
+A (=I, 1, =J) = 8
+DRUKUJ (3) : 2

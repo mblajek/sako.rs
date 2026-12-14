@@ -448,6 +448,14 @@ impl Gen<'_> {
             .view
             .block_id(name)
             .ok_or_else(|| unsupported(self.line, "przypisanie wielokrotne: nie blok"))?;
+        if indices.len() > self.rank(id) {
+            // Błąd translacji 24 przed jakimkolwiek obliczeniem, jak w interpreterze.
+            self.raise(
+                Some(24),
+                &format!("błąd translacji 24: niewłaściwa ilość indeksów zmiennej {name}"),
+            );
+            return Ok(());
+        }
         let mut ctrl: Vec<(usize, u32)> = Vec::new();
         let mut exprs: Vec<(usize, usize, &Expr)> = Vec::new();
         for (p, m) in indices.iter().enumerate() {
