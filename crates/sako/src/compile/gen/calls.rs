@@ -1460,6 +1460,43 @@ impl Gen<'_> {
         );
     }
 
+    /// Skoki wstawki, które interpreter zgłasza jako błąd w chwili skoku (K8): poza wstawkę pod
+    /// adres bezwzględny od `SYS_WORDS` albo `* ± n` poza `0..=długość`, oraz powrót z pułapki
+    /// (`SKO 35`) w programie głównym [PO 10.7, 13 §5.2]. Taki skok dostaje cel w zaczepie błędu
+    /// (rodzaj, numer translatora i wiersz jak w interpreterze), więc błąd wystąpi dopiero po
+    /// wykonaniu skoku, razem z jego skutkami ubocznymi (`SUB`, `SLR`). Zwraca nazwy
+    /// syntetyczne celów dla asemblera wstawki. Cele z nazwą, z modyfikacją B i pośrednie nie są
+    /// statyczne i zostają bez zmian (`docs/kompilator.md` §18).
+    fn sas_guard_jumps(&mut self, insert: &mut crate::sas::Insert) -> Vec<(String, Operand)> {
+        use crate::sas::JumpTarget;
+        let (sys, trap) = (
+            crate::interp::SYS_WORDS as i64,
+            crate::interp::TRAP_RET as i64,
+        );
+        let len = insert.len() as i64;
+        let mut out = Vec::new();
+        for j in insert.static_jumps() {
+            let (translator, msg) = match j.target {
+                JumpTarget::Abs(t) if t == trap && self.cur == 0 => (
+                    Some(32),
+                    "błąd translacji 32: WROC w programie głównym".to_string(),
+                ),
+                JumpTarget::Abs(t) if t >= sys => {
+                    (None, format!("skok poza wstawkę SAS (adres {t})"))
+                }
+                JumpTarget::Rel(r) if !(0..=len).contains(&r) => {
+                    (None, format!("skok poza wstawkę SAS (przesunięcie {r})"))
+                }
+                _ => continue,
+            };
+            let stub = self.stub_label(translator, &msg, self.line);
+            let name = format!("\u{1}ZSKOK{}", out.len());
+            insert.redirect_jump(j.index, &name);
+            out.push((name, Operand::new(Sym::Label(stub))));
+        }
+        out
+    }
+
     /// Wstawka SAS w miejscu zdania [13 §1, §5]: kod wklejony w obraz, nazwy z listy dostają
     /// prawdziwe adresy zmiennych, bloków i słów ramki (bez kopiowania jak w interpreterze).
     pub(super) fn sas(
@@ -1474,8 +1511,9 @@ impl Gen<'_> {
                 list.extend(names.iter().map(|n| n.key4().text()));
             }
         }
-        let insert = crate::sas::parse(raw, &list)
+        let mut insert = crate::sas::parse(raw, &list)
             .map_err(|e| unsupported(self.line, format!("wstawka SAS: {}", e.message)))?;
+        let guards = self.sas_guard_jumps(&mut insert);
         let v = self.view;
         let formals: Vec<&K1Formal> = v.args.iter().chain(&v.results).collect();
         let mut names = Vec::new();
@@ -1496,6 +1534,7 @@ impl Gen<'_> {
             };
             names.push((n, op));
         }
+        names.extend(guards);
         self.spill();
         // Znacznik „wynik ma wartość” jeszcze przed wstawką: powrót z niej (`WRO`) opuszcza
         // jednostkę i kod po wstawce się nie wykona [G 194].
