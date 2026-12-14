@@ -45,11 +45,14 @@ use crate::hcode::HCode;
 /// Opis błędu bez wiersza: klucz zaczepu.
 type ErrKey = (String, Option<HCode>, Option<u32>);
 
+/// Znacznik wartości funkcji: operand i czy adresowany z B (`E'` ramki wołanego w B).
+pub(super) type FlagRef = (Operand, bool);
+
 /// Rozwinięcie użycia zaczepu z powrotem w miejscu (`emit_hooks`).
 enum Inline {
     Error(u32),
     Result(Operand, ErrKey),
-    Value(Operand, u32, ErrKey, ErrKey),
+    Value(FlagRef, u32, ErrKey, ErrKey),
 }
 
 /// Zaczepy bieżącego rozdziału.
@@ -58,7 +61,7 @@ pub(super) struct Hooks {
     /// Błędy: opis → etykieta zaczepu i indeks błędu.
     errors: Vec<(ErrKey, LabelId, u32)>,
     /// Wartość funkcji: (znacznik, rodzaj, błąd braku, błąd rodzaju) → etykieta.
-    values: Vec<(Operand, u32, ErrKey, ErrKey, LabelId)>,
+    values: Vec<(FlagRef, u32, ErrKey, ErrKey, LabelId)>,
     /// Wynik prosty: (znacznik, błąd) → etykieta.
     results: Vec<(Operand, ErrKey, LabelId)>,
 }
@@ -156,7 +159,7 @@ impl Gen<'_> {
     /// nie da się użyć (wiersz) i wołający ma zrobić kontrolę w miejscu.
     pub(super) fn value_check_hook(
         &mut self,
-        flag: Operand,
+        flag: FlagRef,
         kind: u32,
         noval: ErrKey,
         mism: ErrKey,
@@ -283,13 +286,17 @@ impl Gen<'_> {
             let (bad, none) = (self.fresh_label("KW"), self.fresh_label("KW"));
             self.out.place(l);
             self.out.push(AsmItem::Word(0));
-            self.out.ins("UMB", flag);
+            self.out.ins_mod("UMB", flag.0, flag.1, false);
             self.out.ins("POB", k);
             self.out.ins("SKO", Sym::Label(bad));
             self.out.ins("SKO", Sym::Label(bad));
             self.out.ins("WRO", Sym::Label(l));
             self.out.place(bad);
-            self.out.ins("UMA", flag);
+            if flag.1 {
+                self.out.ins("ZBA", Sym::Abs(0));
+            } else {
+                self.out.ins("UMA", flag.0);
+            }
             self.out.ins("SZA", Sym::Label(none));
             self.hook_raise(&mism, l);
             self.out.place(none);
@@ -350,7 +357,12 @@ impl Gen<'_> {
                 self.out.splice(
                     i,
                     vec![
-                        ins("UMB", flag),
+                        AsmItem::Ins {
+                            op: "UMB",
+                            arg: flag.0,
+                            b: flag.1,
+                            p: false,
+                        },
                         ins("POB", k),
                         ins("SKO", label(bad)),
                         ins("SKO", label(bad)),
@@ -358,7 +370,11 @@ impl Gen<'_> {
                 );
                 let (im, inv) = (self.push_error(&mism, line), self.push_error(&noval, line));
                 self.out.place(bad);
-                self.out.ins("UMA", flag);
+                if flag.1 {
+                    self.out.ins("ZBA", Sym::Abs(0));
+                } else {
+                    self.out.ins("UMA", flag.0);
+                }
                 self.out.ins("SZA", Sym::Label(none));
                 self.out.call(Service::Blad, &[Param::Imm(im)]);
                 self.out.place(none);

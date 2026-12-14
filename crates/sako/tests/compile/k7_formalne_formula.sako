@@ -1,0 +1,42 @@
+CALKOWITE : K
+( ) = RAZ (DWA(), 4)
+( ) = RAZ (TRZ(), 5)
+LINIA
+PODSTAW : PDS (DWA(), 6)
+( ) = RAZ (., 7)
+PODSTAW : PDS (TRZ(), 9)
+( ) = RAZ (., 8)
+LINIA
+( ) = DWA (2)
+( ) = RAZ (CYC(), 0)
+LINIA
+( ) = RAZ (TRZ(), 2)
+( ) = RAZ (CYC(), 2)
+( ) = RAZ (NIE(), 1)
+STOP 1
+PODPROGRAM : RAZ (F(), A)
+CALKOWITE : A
+( ) = F (A)
+WROC
+PODPROGRAM : PDS (F(), A)
+CALKOWITE : A
+PODSTAW : F (A + 1)
+WROC
+PODPROGRAM : CYC (A)
+CALKOWITE : A
+DRUKUJ (3) : A
+GDY A = 0 : 1, INACZEJ NASTEPNY
+( ) = CYC (A - 1)
+1) WROC
+PODPROGRAM : DWA (A)
+CALKOWITE : A
+DRUKUJ (3) : A + A
+WROC
+PODPROGRAM : TRZ (A)
+CALKOWITE : A
+DRUKUJ (3) : A + 3
+WROC
+PODPROGRAM : NIE (A, B)
+CALKOWITE : A, B
+WROC
+KONIEC

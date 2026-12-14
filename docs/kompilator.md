@@ -261,7 +261,7 @@ ID')    0 / SKO ID' + 6 / 0 0 0 0
 
 **Kontrole (te same kody co interpreter, błędy translatora 20/23/30/98 jako `RtError::translator`).** Rekurencja: tylko jednostki, które graf wywołań (wprost, przez funkcje formalne i `PODSTAW`) prowadzi do nich samych, mają słowo `AKT` (sprawdzane przed zapisem do ramki, ustawiane przed `SSL`, zdejmowane przez `UMB 0; PMB` po powrocie, żeby nie ruszać A i M); reszta nic nie płaci. Niezgodność rodzaju argumentu, bloku i wartości funkcji (`STRICT_TYPES`) znana jest przy kompilacji (błąd wykonania w miejscu wywołania), wartość funkcji sprawdza się po powrocie przez znacznik (`UMB RF; POB k` i dwa skoki na ścieżkę wolną na końcu jednostki, która rozróżnia „brak wartości” i „zły rodzaj”). Wynik prosty bez przypisania: znacznik `*_OK` ustawiany przy każdym zapisie do wyniku (`store_var`, `CZYTAJ`, zdanie logiczne, `SUM`, wstawka SAS z nazwą wyniku).
 
-**Funkcje formalne.** Wywołanie `E(x)` wybiera cel po adresie `E'` (`UMB E'; POB adres`) spośród funkcji przekazywanych gdzieś w programie przez nazwę (podprogramy i funkcje języka; zbiór liczony przy kompilacji), każdy cel ma własny ciąg zapisu argumentów i `SSL`. Brak podstawienia to błąd wykonania. `PODSTAW` i formuła operacyjna to to samo bez `SSL` i z kopiowaniem wyników. Funkcja formalna jako cel formuły/`PODSTAW`, `CHR`/`BTM` i funkcje języka ze zmienną liczbą argumentów podstawione przez nazwę: `Unsupported` albo błąd wykonania w miejscu wywołania.
+**Funkcje formalne.** Wywołanie `E(x)` wybiera cel po adresie `E'` (`UMB E'; POB adres`) spośród funkcji przekazywanych gdzieś w programie przez nazwę (podprogramy i funkcje języka; zbiór liczony przy kompilacji), każdy cel ma własny ciąg zapisu argumentów i `SSL`. Brak podstawienia to błąd wykonania. `PODSTAW` i formuła operacyjna to to samo bez `SSL` i z kopiowaniem wyników. Od K7 kandydaci o zgodnych rodzajach argumentów dzielą jedno podstawienie przez `E'` w B (§16, Pomiar K7). Funkcja formalna jako cel formuły/`PODSTAW`, `CHR`/`BTM` i funkcje języka ze zmienną liczbą argumentów podstawione przez nazwę: `Unsupported` albo błąd wykonania w miejscu wywołania.
 
 **Wstawki SAS.** `Item::Sas`: kod wstawki (asembler `sas/`) składany przy konsolidacji pod adresem, który ma w obrazie; nazwy z listy dostają prawdziwe adresy (zmienna obrazu, `Pool + rel` bloku, słowo pary w ramce dla nazw formalnych: `A - 2`, `A - 4` jak w G 356). Nie ma kopiowania do/z komórek, wskaźnik nadmiaru N i klucze to stan procesora. Makra elementarne (`SCT`, `ARS`, `ART`, `EXP`, `LNX`, `PKS`, `PWN`) to usługa gospodarza w `rt::exec_macro` (te same funkcje `num::elem` i `elem_result` co interpreter). Przykład G 356 (SIN) i funkcje w SAS z `tests_sas.rs`: `tests/compile/k4_sas_*.sako`.
 
@@ -397,7 +397,6 @@ Kod `build.sako` po tych poprawkach: 56 190 słów (+80 za `+ 0` w zdaniach logi
 **Wynik harnessu:** ZGODNE 200, RÓŻNE 1 (znane: `k4_sas_sin`, ta sama co przed §16: zmienił się tylko zastępczy adres `SIN`, który zależy od długości kodu), NIEOBSŁUGIWANE 0. Wiersz błędu jest teraz porównywany. Nowe programy: `tests/compile/k6_*.sako` (zaczepy, wiersze, rekurencja, ±0 w porównaniach).
 
 **Dalej** (z notatki o optymalizacji, jeszcze nie zrobione):
-- rozdzielacz funkcji formalnych przez B i adresowanie pośrednie: jedno podstawienie na wywołanie zamiast jednego na kandydata (dziś ok. 10 słów na kandydata);
 - argumenty za `SSL` (wolniejsze);
 - kontrola rodzajów przez deskryptor kandydata.
 
@@ -417,6 +416,15 @@ Przebieg testów `laravel.sako` jest szybszy (26–28 ms zamiast 30–31 ms). Pr
 - ewentualne wstawianie małych podprogramów w miejsce wywołania: szybsze, większe.
 
 **Na przyszłość: flaga rozmiar/szybkość.** Kompilator może dostać flagę w rodzaju `-Os`/`-O2` z C. Dziś liczy się rozmiar, bo ograniczeniem jest pamięć rozdziału, i domyślnie tak powinno zostać. Tryb „szybkość” wyłączałby zaczepy `KW`/`KU` (wszystko w miejscu, bez `SSL`/`WRO`). Mógłby też wstawiać małe podprogramy w miejsce wywołania. Tryb „rozmiar ponad wszystko” mógłby dodatkowo wziąć argumenty za `SSL`. Progi z tabeli wyżej stałyby się wtedy parametrami trybu. Na prawdziwej maszynie czas i tak dominowałby bęben (średnio 20 ms oczekiwania na przesłanie [KO 31], czyli około 1000 rozkazów).
+
+**Pomiar K7** (kopia laravela `work/laravel-bench`, suma słów kodu po rozdziałach przy `PAO : 15872`; `build.sako` i `build-dev.sako` przepisane do KW6 na potrzeby pomiaru: wielkie litery, znaki spoza KW6 zamienione na `-`, bo kopia nie przechodzi domyślnego `--rygor Z:KW6`; długości się nie zmieniają). Laravel nie ma wstawek SAS, więc wizjer przy wstawkach nie daje tam nic.
+
+| krok | `build.sako` | `build-dev.sako` |
+|---|---|---|
+| przed (49ea092) | 54 636 | 77 124 |
+| funkcje formalne przez `E'` w B | **52 793** (−3,4%) | **74 518** (−3,4%) |
+
+**Funkcje formalne przez `E'` w B** (`calls.rs`: `shared_group`, `shared_call`). Kandydaci o wspólnym układzie ramki (G 354) nie mają już własnych gałęzi z `POB`, podstawieniem i `SSL`: wołający robi `UMB E'`, zapisuje argument `k` jako `PZA 2+2k +` i woła `SSL 0 +`. Wspólna grupa to podprogramy, którym wszystkie argumenty pasują rodzajem (kontrola rodzajów jest statyczna: kandydat, któremu coś nie pasuje, zostaje własną gałęzią z błędem), bez wstawki SAS i bez znacznika aktywności poza `self_check`. W wywołaniu z wartością grupę tworzą kandydaci o tej samej liczbie parametrów i wyników, bo znacznik wartości funkcji `RF` leży teraz w ramce za wynikami (`F' + 2 + 2n`) i wołający czyta go przez B (`UMB E'`, `UMB 2+2n +`); zaczep `KW` i ścieżka wolna mają wariant z B (`ZBA 0` zamiast `UMA znacznik`). Formuła bez wyników i `PODSTAW` przez funkcję formalną (bez wartości, bez `n`) też idą wspólnie. Pusty `E'` to błąd „brak podstawienia” (`UMA E'; SZA`). Grupa zaczyna się od dwóch kandydatów. Testy: `k7_formalne_*.sako`.
 
 **Do decyzji:**
 - **Listing słów `BebenK`.** Słowo parametru jest drukowane jako `SKO adres` z opisem w komentarzu (`/* bęben: czytaj, całkowita */`). W pamięci pole rozkazu (bity 15–20) nie jest jednak zerem, więc to nie jest dosłownie `SKO`. Słowo nigdy nie jest wykonywane. Możliwości:

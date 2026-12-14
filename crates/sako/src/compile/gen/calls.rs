@@ -200,7 +200,9 @@ impl Gen<'_> {
         let (ret_val, ret_flag) = if has_value {
             (
                 Operand::new(self.out.add_var_words(pre("RV"), 2)),
-                Operand::new(self.out.add_var(pre("RF"))),
+                // Znacznik leży w ramce za listą wyników (słowo `F' + 2 + 2n`): wołający przez
+                // funkcję formalną czyta go przez `E'` w B (`call_formal`).
+                Operand::new(Sym::Label(frame)).plus(2 + 2 * formals.len() as i32),
             )
         } else {
             (Operand::new(Sym::Abs(0)), Operand::new(Sym::Abs(0)))
@@ -337,13 +339,15 @@ impl Gen<'_> {
         let frame = ug.frame;
         let (has_value, ret_flag) = (ug.has_value, ug.ret_flag);
         let flags = ug.res_flags.clone();
+        // Za parametrami: znacznik wartości funkcji (`RF`), jeśli jest.
+        let extra = i32::from(has_value);
         self.out.place(frame);
         self.out.push(AsmItem::Word(0));
         self.out.ins(
             "SKO",
-            Operand::new(Sym::Label(frame)).plus(2 + 2 * n as i32),
+            Operand::new(Sym::Label(frame)).plus(2 + 2 * n as i32 + extra),
         );
-        for _ in 0..2 * n {
+        for _ in 0..2 * n + extra as usize {
             self.out.push(AsmItem::Word(0));
         }
         if let (true, Some(act)) = (ug.self_check, ug.active) {
@@ -793,6 +797,13 @@ impl Gen<'_> {
             return res;
         }
         let flag = self.ug[callee].ret_flag;
+        self.check_value(flag, false, name, want_int);
+        res
+    }
+
+    /// Kontrola znacznika wartości funkcji `flag` (z `bmod`: słowo ramki przez `E'` w B) po
+    /// powrocie; A i M bez zmian.
+    fn check_value(&mut self, flag: Operand, bmod: bool, name: &Name, want_int: bool) {
         let kind = if want_int { 1 } else { 2 };
         let noval_msg =
             format!("funkcja {name} nie otrzymała wartości (brak n ( ) = a przed WROC, G 207)");
@@ -802,24 +813,23 @@ impl Gen<'_> {
             &format!("wartość funkcji {name} innego rodzaju niż deklaracja [G 181]"),
         );
         if self.value_check_hook(
-            flag,
+            (flag, bmod),
             kind,
             (noval_msg.clone(), None, None),
             (mism_msg.clone(), None, Some(code)),
         ) {
-            return res;
+            return;
         }
         let k = self.constant(kind);
         let slow = self.fresh_label("RV");
         let noval = self.stub_label(None, &noval_msg, self.line);
         let mism = self.stub_label(Some(code), &mism_msg, self.line);
         // B ≠ znacznik → ścieżka wolna (rozróżnia brak wartości i zły rodzaj); A i M bez zmian.
-        self.out.ins("UMB", flag);
+        self.out.ins_mod("UMB", flag, bmod, false);
         self.out.ins("POB", k);
         self.out.ins("SKO", Sym::Label(slow));
         self.out.ins("SKO", Sym::Label(slow));
-        self.slow.push((slow, flag, noval, mism));
-        res
+        self.slow.push((slow, (flag, bmod), noval, mism));
     }
 
     /// Wywołanie funkcji definiowanej w wyrażeniu [08 §3.1, G 202].
@@ -911,22 +921,26 @@ impl Gen<'_> {
         };
         let done = self.fresh_label("FD");
         let cands = self.func_cands.clone();
+        let (group, n) = self.shared_group(&cands, &acts, true, true);
         // `E'` do B raz: gałąź następnego kandydata zaczyna się tylko ze skoku po `POB`, więc
         // B dalej ma `E'` (kod kandydata może B zmieniać, ale wraca skokiem na koniec).
-        for (ci, cand) in cands.into_iter().enumerate() {
-            let (addr_label, unit) = match &cand {
+        let mut first = true;
+        for cand in &cands {
+            let (addr_label, unit) = match cand {
+                FuncCand::Unit(u) if group.contains(u) => continue,
                 FuncCand::Unit(u) => (self.ug[*u].frame, Some(*u)),
                 FuncCand::Std(k) => (self.std_surrogate(k), None),
             };
             let next = self.fresh_label("FN");
             let k = self.out.addr_constant(Operand::new(Sym::Label(addr_label)));
-            if ci == 0 {
+            if first {
                 self.out.ins("UMB", slot0);
+                first = false;
             }
             self.out.ins("POB", k);
             self.out.ins("SKO", Sym::Label(next));
             self.out.ins("SKO", Sym::Label(next));
-            match (&cand, unit) {
+            match (cand, unit) {
                 (_, Some(u)) => {
                     self.bind_and_call(u, &acts, true);
                     let v = self.value_after_call(u, &c.name);
@@ -938,10 +952,22 @@ impl Gen<'_> {
             self.out.ins("SKO", Sym::Label(done));
             self.out.place(next);
         }
-        self.raise(
-            None,
-            &format!("funkcja formalna {} nie ma podstawienia (G 195)", c.name),
-        );
+        let nosub = format!("funkcja formalna {} nie ma podstawienia (G 195)", c.name);
+        if group.is_empty() {
+            self.raise(None, &nosub);
+        } else {
+            self.shared_call(slot0, &acts, &nosub, true);
+            self.out.ins("UMB", slot0);
+            let flag = Operand::new(Sym::Abs(0)).plus(2 + 2 * n as i32);
+            self.check_value(flag, true, &c.name, want_int);
+            self.store_result(
+                res,
+                Val {
+                    loc: Loc::Acc,
+                    flt: !want_int,
+                },
+            );
+        }
         self.out.place(done);
         for i in pinned {
             self.pinned.retain(|&p| p != i);
@@ -950,6 +976,84 @@ impl Gen<'_> {
         self.release_acts(&acts);
         self.stack.push(res);
         Ok(())
+    }
+
+    /// Kandydaci funkcji formalnej, które wołający może obsłużyć jednym podstawieniem i jednym
+    /// `SSL` przez `E'` w B: podprogramy z wartością funkcji, którym wszystkie argumenty pasują
+    /// rodzajem (bez kontroli w czasie wykonania), o tej samej liczbie parametrów i wyników
+    /// (znacznik wartości leży za nimi). Zwraca najliczniejszą taką grupę (od dwóch) i jej `n`.
+    fn shared_group(
+        &self,
+        cands: &[FuncCand],
+        acts: &[Act],
+        value: bool,
+        call: bool,
+    ) -> (Vec<usize>, usize) {
+        let simple = |v: &Val| matches!(v.loc, Loc::Const(..) | Loc::Mem(_) | Loc::Work(_));
+        let ok = acts.iter().all(|a| match a {
+            Act::Skip => true,
+            Act::Val(v) => simple(v),
+            _ => false,
+        });
+        if !ok {
+            return (Vec::new(), 0);
+        }
+        let mut by_n: Vec<(usize, Vec<usize>)> = Vec::new();
+        for cand in cands {
+            let FuncCand::Unit(u) = cand else { continue };
+            let (cv, ug) = (&self.views[*u], &self.ug[*u]);
+            // Bez `value` (formuła bez wyników, `PODSTAW`) liczą się tylko argumenty; `PODSTAW`
+            // (bez `call`) nie dopuszcza znacznika aktywności.
+            let bad_value = value && (!ug.has_value || ug.has_sas);
+            if bad_value || (ug.active.is_some() && !(call && ug.self_check)) {
+                continue;
+            }
+            let fits = acts.len() <= cv.args.len()
+                && acts.iter().zip(&cv.args).all(|(a, f)| match a {
+                    Act::Val(v) => f.kind == FormalKind::Var && v.flt != f.int,
+                    _ => true,
+                });
+            if !fits {
+                continue;
+            }
+            let n = if value {
+                cv.args.len() + cv.results.len()
+            } else {
+                0
+            };
+            match by_n.iter_mut().find(|(m, _)| *m == n) {
+                Some((_, us)) => us.push(*u),
+                None => by_n.push((n, vec![*u])),
+            }
+        }
+        by_n.into_iter()
+            .filter(|(_, us)| us.len() >= 2)
+            .max_by_key(|(_, us)| us.len())
+            .map_or((Vec::new(), 0), |(n, us)| (us, n))
+    }
+
+    /// Wspólny zapis argumentów i (z `call`) wywołanie przez `E'` w B: pusty `E'` to błąd braku
+    /// podstawienia. Układ ramki G 354: parametr `k` pod `E' + 2 + 2k`.
+    fn shared_call(&mut self, slot0: Operand, acts: &[Act], nosub: &str, call: bool) {
+        let stub = self.stub_label(None, nosub, self.line);
+        self.out.ins("UMA", slot0);
+        self.out.ins("SZA", Sym::Label(stub));
+        self.out.ins("UMB", slot0);
+        for (pos, a) in acts.iter().enumerate() {
+            let Act::Val(v) = a else { continue };
+            let dst = Operand::new(Sym::Abs(0)).plus(2 + 2 * pos as i32);
+            if v.flt {
+                self.load_am(*v);
+                self.out.ins_mod("PAM", dst, true, false);
+            } else {
+                self.load_acc(*v);
+                self.out.ins_mod("PZA", dst, true, false);
+            }
+        }
+        if call {
+            self.out
+                .ins_mod("SSL", Operand::new(Sym::Abs(0)), true, false);
+        }
     }
 
     fn release_acts(&mut self, acts: &[Act]) {
@@ -1139,9 +1243,17 @@ impl Gen<'_> {
         }
         let done = self.fresh_label("FD");
         let mut first = true;
-        for cand in self.func_cands.clone() {
+        let cands = self.func_cands.clone();
+        let shared = results.is_none_or(|r| r.is_empty());
+        let group = if shared {
+            self.shared_group(&cands, &acts, false, results.is_some()).0
+        } else {
+            Vec::new()
+        };
+        for cand in cands {
             // Funkcje języka: tylko dwuprecyzyjne w formule (`DRD` także w `PODSTAW`).
             let (frame, unit) = match &cand {
+                FuncCand::Unit(u) if group.contains(u) => continue,
                 FuncCand::Unit(u) => (self.ug[*u].frame, Some(*u)),
                 FuncCand::Std(k)
                     if crate::interp::is_dbl_function(k) && (results.is_some() || k == "DRD") =>
@@ -1174,10 +1286,12 @@ impl Gen<'_> {
             self.out.ins("SKO", Sym::Label(done));
             self.out.place(next);
         }
-        self.raise(
-            None,
-            &format!("funkcja formalna {name} nie ma podstawienia (G 195)"),
-        );
+        let nosub = format!("funkcja formalna {name} nie ma podstawienia (G 195)");
+        if group.is_empty() {
+            self.raise(None, &nosub);
+        } else {
+            self.shared_call(slot0, &acts, &nosub, results.is_some());
+        }
         self.out.place(done);
         for i in pinned {
             self.pinned.retain(|&p| p != i);
@@ -1462,9 +1576,14 @@ impl Gen<'_> {
     /// Ścieżki wolne sprawdzenia wartości funkcji (na końcu jednostki): brak wartości (zero) albo
     /// zły rodzaj.
     pub(super) fn emit_slow(&mut self) {
-        for (l, flag, noval, mism) in std::mem::take(&mut self.slow) {
+        for (l, (flag, bmod), noval, mism) in std::mem::take(&mut self.slow) {
             self.out.place(l);
-            self.out.ins("UMA", flag);
+            if bmod {
+                // B niesie znacznik (`UMB flag +`).
+                self.out.ins("ZBA", Sym::Abs(0));
+            } else {
+                self.out.ins("UMA", flag);
+            }
             self.out.ins("SZA", Sym::Label(noval));
             self.out.ins("SKO", Sym::Label(mism));
         }

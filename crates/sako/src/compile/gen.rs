@@ -162,7 +162,7 @@ struct Gen<'a> {
     /// Pierwsza pozycja programu w bieżącym rozdziale (użycia zaczepów liczy `emit_hooks`).
     chapter_item: usize,
     /// Ścieżki wolne sprawdzenia wartości funkcji: etykieta, znacznik, błędy (brak, rodzaj).
-    slow: Vec<(LabelId, Operand, LabelId, LabelId)>,
+    slow: Vec<(LabelId, hooks::FlagRef, LabelId, LabelId)>,
     /// Jednostki, które mogą (pośrednio) wywołać same siebie.
     cyclic: Vec<bool>,
     /// Funkcje przekazywane przez nazwę w programie: możliwe cele wywołań funkcji formalnych.
