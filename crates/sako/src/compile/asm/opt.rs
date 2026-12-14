@@ -262,6 +262,8 @@ impl Program {
         // Za etykietą adresowaną przez B albo pośrednio: nic nie znika do następnej etykiety.
         let mut frozen = false;
         let mut params_left = 0usize;
+        // A jest na pewno zerem (poprzedni rozkaz to `PZA`, żadna etykieta po drodze).
+        let mut zero = false;
         let mut i = 0;
         while i < self.items.len() {
             let it = &self.items[i];
@@ -270,6 +272,7 @@ impl Program {
                 Item::Label(l) => {
                     if f.referenced[*l as usize] {
                         dead = false;
+                        zero = false;
                         frozen = f.indexed[*l as usize];
                     }
                     i += 1;
@@ -282,6 +285,7 @@ impl Program {
                 // Wstawka: bariera z obu stron, sama nigdy nie znika.
                 Item::Sas(_) => {
                     dead = false;
+                    zero = false;
                     params_left = 0;
                     i += 1;
                     continue;
@@ -291,6 +295,7 @@ impl Program {
             // Słowa parametrów żywego `SSL RT_n` zostają (usunięte `SSL` nie ustawia `params_left`,
             // więc jego parametry znikają jako kod martwy).
             if params_left > 0 && !matches!(it, Item::Ins { .. }) {
+                zero = false;
                 params_left -= 1;
                 i += 1;
                 continue;
@@ -306,11 +311,26 @@ impl Program {
                 continue;
             }
             dead = false;
-            let Item::Ins { op, arg, .. } = it else {
+            let Item::Ins { op, arg, b, p } = it else {
                 i += 1;
                 continue;
             };
+            // `UMA` zera zaraz po `PZA` (zapis zeruje A) jest zbędne, jeśli nie jest miejscem
+            // lądowania przeskoku ani słowem ramki.
+            if let (true, "UMA", Sym::Const(c)) = (zero, *op, arg.sym) {
+                if !*b
+                    && !*p
+                    && self.consts[c as usize] == 0
+                    && w > window_end
+                    && !f.is_protected(w)
+                {
+                    keep[i] = false;
+                    i += 1;
+                    continue;
+                }
+            }
             window_end = window_end.max(w + skip_window(op));
+            zero = *op == "PZA";
             // Skok na następne słowo (nie wewnątrz okna przeskoku: lądowanie za nim by się przesunęło).
             if let Some(l) = plain_jump(it) {
                 let next_is_target = self.items[i + 1..]
@@ -375,6 +395,7 @@ mod tests {
                     match arg.sym {
                         Sym::Label(l) => format!("L{l}"),
                         Sym::Abs(a) => a.to_string(),
+                        Sym::Const(c) => format!("K{c}"),
                         _ => "?".into(),
                     },
                     if arg.offset != 0 {
@@ -422,6 +443,43 @@ mod tests {
                 "UMA 2"
             ],
             "+2 na następne słowo zostaje (okno), +3 znika; ostatnie SKO L0 przed L0 znika"
+        );
+    }
+
+    /// `UMA` zera zaraz po `PZA` znika, ale nie za etykietą, do której coś skacze, ani w oknie
+    /// przeskoku (słowo za `PZA` bywa miejscem lądowania `POB`).
+    #[test]
+    fn zero_load_after_pza_goes() {
+        let mut p = Program::new();
+        let (z, k) = (p.constant(0), p.constant(5));
+        let (r, a) = (p.new_label("R", false), p.new_label("A", false));
+        let (z, k) = (Operand::new(z), Operand::new(k));
+        p.ins("UMB", lbl(r));
+        p.ins("UMA", k);
+        p.ins("PZA", Sym::Abs(10));
+        p.ins("UMA", z);
+        p.ins("PZA", Sym::Abs(11));
+        p.ins("UMA", z);
+        p.ins("PZA", Sym::Abs(12));
+        p.place(r);
+        p.ins("UMA", z);
+        p.ins("PZA", Sym::Abs(13));
+        p.ins("UMB", Sym::Abs(1));
+        p.ins("POB", Sym::Abs(2));
+        p.ins("SKO", lbl(a));
+        p.ins("PZA", Sym::Abs(14));
+        p.ins("UMA", z);
+        p.ins("PZA", Sym::Abs(15));
+        p.place(a);
+        p.ins("UMA", z);
+        p.optimize();
+        assert_eq!(
+            ops(&p),
+            [
+                "UMB L0", "UMA K1", "PZA 10", "PZA 11", "PZA 12", "UMA K0", "PZA 13", "UMB 1",
+                "POB 2", "SKO L1", "PZA 14", "UMA K0", "PZA 15", "UMA K0"
+            ],
+            "zera po PZA znikają, za etykietą R i w oknie POB zostają"
         );
     }
 
