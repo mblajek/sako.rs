@@ -237,15 +237,17 @@ impl Gen<'_> {
         });
     }
 
-    /// Wyniki proste, które na pewno dostają wartość przed pierwszym `WROC` [G 194]: jednostka
-    /// bez skoków i etykiet (tylko zdania z listy), więc przypisanie przed `WROC` jest na każdej
-    /// ścieżce. Takie wyniki nie mają znacznika `*_OK`, a wołający nie płaci za kontrolę.
+    /// Wyniki proste, które na pewno dostają wartość przed pierwszym `WROC` [G 194]: przypisane
+    /// w początkowym ciągu zdań bez etykiet i skoków (tylko zdania z listy). Każde wykonanie
+    /// jednostki przechodzi przez ten ciąg, a do jego zdań nie da się wejść skokiem, więc
+    /// przypisanie jest na każdej ścieżce. Takie wyniki nie mają znacznika `*_OK`, a wołający nie
+    /// płaci za kontrolę.
     fn static_assigned(&self, u: usize) -> Vec<crate::ast::NameKey> {
         let v = &self.views[u];
         let mut set: Vec<crate::ast::NameKey> = Vec::new();
         for s in &self.ast.sentences[v.start..v.end] {
             if !s.labels.is_empty() || s.stars > 0 || s.conditional {
-                return Vec::new();
+                break;
             }
             match &s.node {
                 Stmt::Podprogram { .. }
@@ -264,11 +266,10 @@ impl Gen<'_> {
                 Stmt::Operacyjna { results, .. } => {
                     set.extend(results.iter().map(|r| r.name.key));
                 }
-                Stmt::Wroc => return set,
-                _ => return Vec::new(),
+                _ => break,
             }
         }
-        Vec::new()
+        set
     }
 
     /// Liczba słów wymiarów bloku ze `STRUKTURA` (największa liczba wymiarów z `BLOK` i `STRUKTURA`).

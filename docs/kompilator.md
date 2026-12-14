@@ -423,11 +423,14 @@ Przebieg testów `laravel.sako` jest szybszy (26–28 ms zamiast 30–31 ms). Pr
 |---|---|---|
 | przed (49ea092) | 54 636 | 77 124 |
 | funkcje formalne przez `E'` w B | 52 793 (−3,4%) | 74 518 (−3,4%) |
-| równość z małą stałą przez `PRB` | **52 577** (−3,8%) | **74 224** (−3,8%) |
+| równość z małą stałą przez `PRB` | 52 577 (−3,8%) | 74 224 (−3,8%) |
+| wyniki przypisane w początku jednostki bez znaczników `*_OK` | **50 740** (−7,1%) | **71 594** (−7,2%) |
 
 **Funkcje formalne przez `E'` w B** (`calls.rs`: `shared_group`, `shared_call`). Kandydaci o wspólnym układzie ramki (G 354) nie mają już własnych gałęzi z `POB`, podstawieniem i `SSL`: wołający robi `UMB E'`, zapisuje argument `k` jako `PZA 2+2k +` i woła `SSL 0 +`. Wspólna grupa to podprogramy, którym wszystkie argumenty pasują rodzajem (kontrola rodzajów jest statyczna: kandydat, któremu coś nie pasuje, zostaje własną gałęzią z błędem), bez wstawki SAS i bez znacznika aktywności poza `self_check`. W wywołaniu z wartością grupę tworzą kandydaci o tej samej liczbie parametrów i wyników, bo znacznik wartości funkcji `RF` leży teraz w ramce za wynikami (`F' + 2 + 2n`) i wołający czyta go przez B (`UMB E'`, `UMB 2+2n +`); zaczep `KW` i ścieżka wolna mają wariant z B (`ZBA 0` zamiast `UMA znacznik`). Formuła bez wyników i `PODSTAW` przez funkcję formalną (bez wartości, bez `n`) też idą wspólnie. Pusty `E'` to błąd „brak podstawienia” (`UMA E'; SZA`). Grupa zaczyna się od dwóch kandydatów. Testy: `k7_formalne_*.sako`.
 
 **Równość z małą stałą** (`compare_int`). `GDY x = c` i koniec `POWTORZ` ze stałą `c` z zakresu 1…255, gdy gałąź „różne” prowadzi w jedno miejsce: `UMB x; PRB c; SKO =; SKO ≠` (`PRB` porównuje cały rejestr B z 8-bitowym parametrem). Liczba dodatnia ma jeden zapis, więc −0, −c i wartości o tych samych niskich bitach nie mylą porównania (test `k7_rownosc_stala.sako`); stała nie wchodzi do puli, a `SMA`/`SZA` odpadają. Wizjer zna `PRB` jako rozkaz z oknem przeskoku. Zysk poniżej 0,5%, ale kod jest krótszy, a wykonanie o rozkaz krótsze.
+
+**Wyniki przypisane na początku jednostki** (`static_assigned`). Wyniki proste, które jednostka przypisuje w początkowym ciągu zdań bez etykiet, gwiazdek i skoków (przypisania, formuły operacyjne, wydruki, deklaracje), nie mają znacznika `*_OK`: każde wykonanie przechodzi przez ten ciąg, a do jego zdań nie wchodzi się skokiem. Dawniej warunkiem była jednostka w całości prosta aż do `WROC` (§16, call-k); teraz wystarcza prefiks, więc `L = 0; Q = P + 1; GDY …` też oszczędza zerowanie znacznika w prologu, `UMA K1; PZA *_OK` przy każdym zapisie i kontrolę u wołającego. Test: `k7_wyniki_prefiks.sako` (wynik przypisany w prefiksie i wynik przypisany dopiero za `GDY`: ten zostaje ze znacznikiem i daje błąd G 194).
 
 **Do decyzji:**
 - **Listing słów `BebenK`.** Słowo parametru jest drukowane jako `SKO adres` z opisem w komentarzu (`/* bęben: czytaj, całkowita */`). W pamięci pole rozkazu (bity 15–20) nie jest jednak zerem, więc to nie jest dosłownie `SKO`. Słowo nigdy nie jest wykonywane. Możliwości:

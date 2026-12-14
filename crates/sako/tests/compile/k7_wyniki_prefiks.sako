@@ -1,0 +1,27 @@
+CALKOWITE : A, B, C
+(A, B) = DWA (5)
+DRUKUJ (3) : A, B
+LINIA
+(A, B) = DWA (0)
+DRUKUJ (3) : A, B
+LINIA
+(A, B) = TRZ (4)
+DRUKUJ (3) : A, B
+LINIA
+(A, B) = TRZ (-4)
+STOP 1
+PODPROGRAM : (Q, L) = DWA (P)
+CALKOWITE : Q, L, P
+L = 0
+Q = P + 1
+GDY P > 0 : 1, INACZEJ 2
+1) L = P + P
+WROC
+2) WROC
+PODPROGRAM : (Q, L) = TRZ (P)
+CALKOWITE : Q, L, P
+Q = P + 1
+GDY P > 0 : 1, INACZEJ 2
+1) L = P + P
+2) WROC
+KONIEC

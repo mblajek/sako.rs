@@ -1,0 +1,11 @@
+## wydruk
+   6  10
+   1   0
+   5   8
+
+## zakończenie
+Err { kind: Program, code: None, translator: None, cause: None, line: 11 }
+## błędy miękkie
+[]
+## bęben
+(zera)
