@@ -7,7 +7,7 @@
 //!   błędu) aż do etykiety, na którą coś wskazuje, znikają.
 //!
 //! Ograniczenia, które pilnują poprawności:
-//! - Rozkazy przeskakujące (`POB`, `POL`, `PZN`, `PEB`, `PPB`, `PPM`, `PRM`, `DZD`, `ODP`
+//! - Rozkazy przeskakujące (`POB`, `POL`, `PZN`, `PEB`, `PPB`, `PPM`, `PRB`, `PRM`, `DZD`, `ODP`
 //!   i usługa `Fcmp`) lądują na słowach za sobą. Słowa w ich oknie zostają, a ostatnie
 //!   słowo okna może zniknąć tylko jako skok na następne słowo, bo wtedy lądowanie trafia
 //!   w ten sam cel.
@@ -30,7 +30,7 @@ use crate::compile::rt::Service;
 fn skip_window(op: &str) -> u32 {
     match op {
         "POB" | "POL" => 3,
-        "PZN" | "PEB" | "PPB" | "PPM" | "PRM" | "DZD" | "ODP" => 2,
+        "PZN" | "PEB" | "PPB" | "PPM" | "PRB" | "PRM" | "DZD" | "ODP" => 2,
         _ => 0,
     }
 }

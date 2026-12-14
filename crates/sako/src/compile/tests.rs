@@ -463,7 +463,7 @@ fn float_arithmetic_matches_interpreter() {
     assert_eq!(m.int_var(&img, "I"), Some(7));
 }
 
-/// K2: pętla `POWTORZ` z gwiazdką ma etykietę powrotu i test końca przez `OSL` (równość ze
+/// K2: pętla `POWTORZ` z gwiazdką ma etykietę powrotu i test końca przez `PRB` (równość z małą
 /// stałą, kontynuacja jako następne słowo, docs/kompilator.md §16).
 #[test]
 fn powtorz_listing_has_back_label() {
@@ -475,7 +475,7 @@ fn powtorz_listing_has_back_label() {
             .and_then(|r| r.split_once(')'))
             .is_some_and(|(d, _)| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
     });
-    assert!(img.listing.contains("OSL") && back_label, "{}", img.listing);
+    assert!(img.listing.contains("PRB") && back_label, "{}", img.listing);
     let mut out = String::new();
     let (_, m) = run_machine(
         &img,

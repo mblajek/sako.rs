@@ -1181,6 +1181,29 @@ impl Gen<'_> {
             self.zero_branch(neg, pos, eq);
             return;
         }
+        // Równość z małą dodatnią stałą (1…255): `PRB c` porównuje cały rejestr B z parametrem, a taka
+        // liczba ma jeden zapis, więc `UMB x; PRB c; SKO eq` (bez stałej w puli i bez `SMA`/`SZA`).
+        let small = |v: Val| match v.loc {
+            Loc::Const(w, _) if w & !MAG_MASK == 0 && (1..=255).contains(&w) => Some(w),
+            _ => None,
+        };
+        let pair = [(l, r), (r, l)]
+            .into_iter()
+            .find(|&(x, c)| small(c).is_some() && !matches!(x.loc, Loc::Const(..)));
+        if let (true, Some((x, c))) = (lt == gt, pair) {
+            if x.is_acc() {
+                self.out.ins("ZBA", Operand::new(Sym::Abs(0)));
+            } else {
+                let a = self.addr(x);
+                self.out.ins("UMB", a);
+                self.release(x);
+            }
+            self.out
+                .ins("PRB", Operand::new(Sym::Abs(small(c).expect("stała"))));
+            self.out.ins("SKO", Sym::Label(eq));
+            self.out.ins("SKO", Sym::Label(lt));
+            return;
+        }
         if lt == gt && fall == Some(lt) {
             self.equal_int(l, r, lt, eq);
             return;
