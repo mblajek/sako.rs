@@ -399,6 +399,7 @@ W trybie bez czołówki (czysty program SAKO, domyślnie w playgroundzie): czoł
 
 - **Format czteropolowy** (`ROZDZIAL n`; etykieta/`POCZ`, wiersz względny, `BLAD n`, `GLOW/CZOL/*NAZ`) [10 §6 pkt 5; G 377], drukowany przed wykonaniem; program z błędem składni **nie jest wykonywany** (grupy 2–3 sprowadzone do tego).
 - Numery Dodatku G stosujemy tam, gdzie reguła jest jednoznaczna: 1 (wiersz > 120), 2 (przeniesienie niedozwolone), 10/26/31/75/95 (`POWTORZ`/etykiety), 21–24, 27–30, 33, 36–38, 71, 77, 78, 98, 101 [06 §10.3; 05 §13; 08 §11]. Błędy bez przypisanej reguły (kody 200–251 taśmy/czołówka) — numer najbliższy lub `0`, z opisem tekstowym. Lista numerów jako `enum TransErr` z mapą na teksty z G 378–382.
+- **Przesunięcie o nazwę bloku** (`K [ K * A`, `(-A)`) czyta element zerowy `A (0,…,0)` [G 38, 06 §3.7], jak nazwa bloku jako operand; wcześniej czytało osobną zmienną prostą. Blok ułamkowy: błąd translacji 38; blok formalny podprogramu: błąd 37 „element bloku formalnego wystąpił bez indeksów” [G 195, 380] (kontrola w `check_shifts`; poza przesunięciem opuszczenie indeksów bloku formalnego nie jest dziś zgłaszane).
 
 ---
 

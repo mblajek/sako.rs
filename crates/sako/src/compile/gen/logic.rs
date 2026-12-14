@@ -116,11 +116,10 @@ impl Gen<'_> {
                 self.stack.push(r);
             }
             LogItem::ShiftVar { name, neg } => {
-                let Some((slot, int)) = self.view.simple_var(name) else {
-                    return Err(unsupported(self.line, "przesunięcie o element bloku"));
-                };
+                // Nazwa bloku znaczy element zerowy [G 38]; blok formalny odrzuca analiza (błąd 37).
+                let (n, flt) = self.logic_var(name)?;
                 let v = self.pop();
-                if !int {
+                if flt {
                     self.release(v);
                     self.raise(
                         Some(38),
@@ -129,7 +128,6 @@ impl Gen<'_> {
                     self.stack.push(v);
                     return Ok(());
                 }
-                let n = self.slot_op(slot);
                 let r = self.log_rotate_var(v, n, *neg);
                 self.stack.push(r);
             }

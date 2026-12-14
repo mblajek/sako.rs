@@ -398,6 +398,38 @@ impl<'p> Interp<'p> {
         Ok(())
     }
 
+    /// Argumenty przesunięć w wyrażeniu logicznym: nazwa bloku znaczy element zerowy [G 38], ale
+    /// element bloku formalnego bez indeksów to błąd translacji 37 [G 195, 380]; argument ma być
+    /// całkowity (blok ułamkowy też: błąd 38) [G 145].
+    fn check_shifts(&self, value: &LogExpr, line: u32) -> Result<(), RunError> {
+        for it in &value.items {
+            let LogItem::ShiftVar { name, .. } = it else {
+                continue;
+            };
+            let k = key4(name);
+            let u = &self.chapters[self.cur_ch].units[self.cur_unit];
+            if u.args
+                .iter()
+                .chain(&u.results)
+                .any(|f| f.kind == FormalKind::Block && key4(&f.name) == k)
+            {
+                return Err(translator_error(
+                    line,
+                    37,
+                    format!("element bloku formalnego {name} wystąpił bez indeksów"),
+                ));
+            }
+            if !self.is_int_name(name) {
+                return Err(translator_error(
+                    line,
+                    38,
+                    format!("ułamkowa liczba przesunięć ({name})"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Błędy wykrywane przed uruchomieniem: etykiety i typy parametrów [G 111–112, 118–121].
     pub(super) fn check_range(&self, start: usize, end: usize) -> Result<(), RunError> {
         for s in &self.prog.sentences[start..end] {
@@ -495,19 +527,7 @@ impl<'p> Interp<'p> {
                     }
                 }
                 // Argument przesunięcia ma być całkowity [G 145, błąd translacji 38].
-                Stmt::LogicAssign { value, .. } => {
-                    for it in &value.items {
-                        if let LogItem::ShiftVar { name, .. } = it {
-                            if !self.is_int_name(name) {
-                                return Err(translator_error(
-                                    line,
-                                    38,
-                                    format!("ułamkowa liczba przesunięć ({name})"),
-                                ));
-                            }
-                        }
-                    }
-                }
+                Stmt::LogicAssign { value, .. } => self.check_shifts(value, line)?,
                 Stmt::PiszNaBeben { addr, items } | Stmt::CzytajZBebna { addr, items } => {
                     // Adres całkowity (`J/2` to błąd) [G 152, 154, 09 §1.3].
                     self.need_int(addr, line, "adres bębnowy")?;
@@ -585,19 +605,7 @@ impl<'p> Interp<'p> {
                 }
                 // Lista wyników zgodna z nagłówkiem podprogramu [G 183, 186].
                 Stmt::Operacyjna { results, call } => self.check_formula(results, call, line)?,
-                Stmt::FuncValueLogic { value, .. } => {
-                    for it in &value.items {
-                        if let LogItem::ShiftVar { name, .. } = it {
-                            if !self.is_int_name(name) {
-                                return Err(translator_error(
-                                    line,
-                                    38,
-                                    format!("ułamkowa liczba przesunięć ({name})"),
-                                ));
-                            }
-                        }
-                    }
-                }
+                Stmt::FuncValueLogic { value, .. } => self.check_shifts(value, line)?,
                 _ => {}
             }
         }

@@ -280,6 +280,14 @@ impl<'p> Interp<'p> {
                     let n = i64::from(i.to_i32());
                     st[sp - 1] = log_shift(st[sp - 1], if *neg { -n } else { n });
                 }
+                LOp::ShiftBlock { id, name, neg } => {
+                    let v = self.read_elem_vals(*id, &[], &table.names[*name as usize], line)?;
+                    let Value::Int(i) = v else {
+                        return Err(translator_error(line, 38, "ułamkowa liczba przesunięć"));
+                    };
+                    let n = i64::from(i.to_i32());
+                    st[sp - 1] = log_shift(st[sp - 1], if *neg { -n } else { n });
+                }
                 LOp::Not => st[sp - 1] = log_not(st[sp - 1]),
                 LOp::And | LOp::Or => {
                     sp -= 1;

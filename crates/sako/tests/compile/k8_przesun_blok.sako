@@ -1,0 +1,30 @@
+CALKOWITE : K, X, *A, *B
+BLOK (3) : A
+BLOK (2, 1) : B
+A (0) = 2
+B (0, 0) = 3
+X = A
+K = 1
+K [ K * A
+DRUKUJ (4) : K, X
+LINIA
+K = 1
+K [ K * (-A)
+DRUKUJ (4) : K
+LINIA
+K = 5
+K [ K * B
+DRUKUJ (4) : K
+LINIA
+K = 1
+K [ K * (-B)
+DRUKUJ (4) : K
+LINIA
+A (0) = 1
+K [ A * A
+DRUKUJ (4) : K
+LINIA
+B [ K * A
+DRUKUJ (4) : B (0, 0)
+LINIA
+STOP 1

@@ -156,10 +156,16 @@ pub(super) enum LOp {
     And,
     Or,
     ShiftConst(i64),
-    /// Przesunięcie o zmienną prostą (nazwa bloku też czyta zmienną prostą, jak `logic_eval`).
+    /// Przesunięcie o zmienną prostą.
     ShiftVar {
         slot: u32,
         int: bool,
+        neg: bool,
+    },
+    /// Przesunięcie o nazwę bloku: element zerowy [G 38].
+    ShiftBlock {
+        id: BlockId,
+        name: u32,
         neg: bool,
     },
 }
@@ -359,10 +365,17 @@ impl Compiler<'_> {
                     d += 1;
                 }
                 LogItem::ShiftConst(n) => ops.push(LOp::ShiftConst(*n)),
-                LogItem::ShiftVar { name, neg } => ops.push(LOp::ShiftVar {
-                    slot: self.syms.intern_var(key4(name)),
-                    int: self.declared.contains(&key4(name)),
-                    neg: *neg,
+                LogItem::ShiftVar { name, neg } => ops.push(match self.syms.block(key4(name)) {
+                    Some(id) => LOp::ShiftBlock {
+                        id,
+                        name: self.name_ref(name),
+                        neg: *neg,
+                    },
+                    None => LOp::ShiftVar {
+                        slot: self.syms.intern_var(key4(name)),
+                        int: self.declared.contains(&key4(name)),
+                        neg: *neg,
+                    },
                 }),
                 LogItem::Not => ops.push(LOp::Not),
                 LogItem::And => {

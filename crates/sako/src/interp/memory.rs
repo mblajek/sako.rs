@@ -856,8 +856,8 @@ impl Interp<'_> {
     pub(super) fn eval_logic(&self, e: &LogExpr, line: u32) -> Result<OctWord, RunError> {
         logic_eval(
             e,
-            &|n, block_aware| {
-                Ok(if block_aware && self.ctx.has_block(key4(n)) {
+            &|n| {
+                Ok(if self.ctx.has_block(key4(n)) {
                     self.read_elem(n, &[], line)?
                 } else {
                     self.var_value(n)
@@ -1108,11 +1108,11 @@ pub(crate) fn read_block_values(
 
 /// Wartość wyrażenia logicznego [G 140–151, 04 §5.2]: słowo krótkie (24 bity) albo długie
 /// (48 bitów); iloczyn i suma sprowadzają krótkie do długiego dopisując zerowe słowo [G 146].
-/// `get(nazwa, blok)` daje wartość zmiennej; `blok` = nazwa bloku znaczy element zerowy
-/// (operand), inaczej to zmienna przesunięcia. Wspólne dla interpretera i usługi kompilatora.
+/// `get(nazwa)` daje wartość zmiennej; nazwa bloku znaczy element zerowy [G 38], także jako
+/// argument przesunięcia. Wspólne dla interpretera i usługi kompilatora.
 pub(crate) fn logic_eval(
     e: &LogExpr,
-    get: &dyn Fn(&Name, bool) -> Result<Value, RunError>,
+    get: &dyn Fn(&Name) -> Result<Value, RunError>,
     line: u32,
 ) -> Result<OctWord, RunError> {
     let mut st: Vec<OctWord> = Vec::with_capacity(8);
@@ -1121,7 +1121,7 @@ pub(crate) fn logic_eval(
         match it {
             LogItem::Const(w) => st.push(*w),
             LogItem::Var(n) => {
-                st.push(match get(n, true)? {
+                st.push(match get(n)? {
                     Value::Int(i) => OctWord::Short(i.to_word()),
                     Value::Flt(f) => {
                         let (a, b) = f.to_words();
@@ -1133,7 +1133,7 @@ pub(crate) fn logic_eval(
                 let n = match it {
                     LogItem::ShiftConst(n) => *n,
                     LogItem::ShiftVar { name, neg } => {
-                        let Value::Int(i) = get(name, false)? else {
+                        let Value::Int(i) = get(name)? else {
                             return Err(err_tr(line, 38, "ułamkowa liczba przesunięć"));
                         };
                         let v = i64::from(i.to_i32());

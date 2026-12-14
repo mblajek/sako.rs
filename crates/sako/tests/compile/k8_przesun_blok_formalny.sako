@@ -1,0 +1,16 @@
+CALKOWITE : K, *A
+BLOK (2) : A
+A (0) = 1
+K = 1
+DRUKUJ (4) : K
+LINIA
+P = F (*A)
+STOP 1
+PODPROGRAM : F (*U)
+CALKOWITE : J, *U
+STRUKTURA (2) : U
+J = 1
+J [ J * U
+F ( ) = 1
+WROC
+KONIEC

@@ -410,23 +410,14 @@ fn multiplication_overflow_sets_n() {
     assert_eq!(m.int_var(&img, "C"), Some(-160_000));
 }
 
-fn unsupported_msg(body: &str) -> String {
-    let prog = parse_program(&wrap(body)).unwrap();
-    let e = compile(&prog).unwrap_err();
-    assert_eq!(e.kind, ErrorKind::Unsupported, "{e}");
-    assert!(
-        e.message
-            .starts_with("nieobsługiwane przez kompilator (K5): "),
-        "{e}"
-    );
-    e.message
-}
-
 #[test]
-fn unsupported_constructs_are_reported() {
-    assert!(
-        unsupported_msg(" blok(3):a\n calkowite:k\n k[k*a\n stop 1\n").contains("przesunięcie")
-    );
+fn shift_by_block_name_is_compiled() {
+    // Przesunięcie o nazwę bloku to przesunięcie o element zerowy [G 38] (K8).
+    let prog = parse_program(&wrap(
+        " blok(3):a\n calkowite:k,*a\n a(0)=2\n k=1\n k[k*a\n drukuj(4):k\n stop 1\n",
+    ))
+    .unwrap();
+    assert!(compile(&prog).is_ok());
 }
 
 #[test]
