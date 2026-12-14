@@ -250,14 +250,6 @@ impl Gen<'_> {
                 break;
             }
             match &s.node {
-                Stmt::Podprogram { .. }
-                | Stmt::Calkowite(_)
-                | Stmt::Blok { .. }
-                | Stmt::Struktura { .. }
-                | Stmt::Drukuj { .. }
-                | Stmt::Linia(_)
-                | Stmt::Spacja(_)
-                | Stmt::Tekst { .. } => {}
                 Stmt::Assign {
                     target: crate::ast::LValue::Var(n),
                     ..
@@ -266,6 +258,32 @@ impl Gen<'_> {
                 Stmt::Operacyjna { results, .. } => {
                     set.extend(results.iter().map(|r| r.name.key));
                 }
+                // Zdania bez skoków (tylko `GDY`, `SKOCZ`, `POWTORZ`, `STOP`, `KONIEC`, `WROC`,
+                // wstawka SAS i zdania rozdziałów niosą cel albo zmieniają bieg programu).
+                Stmt::Assign { .. }
+                | Stmt::AssignMulti { .. }
+                | Stmt::Podprogram { .. }
+                | Stmt::Calkowite(_)
+                | Stmt::Blok { .. }
+                | Stmt::Tablica { .. }
+                | Stmt::TablicaOktalna { .. }
+                | Stmt::Struktura { .. }
+                | Stmt::Podstaw { .. }
+                | Stmt::Drukuj { .. }
+                | Stmt::DrukujOktalnie(_)
+                | Stmt::DrukujWiersz(_)
+                | Stmt::Czytaj(_)
+                | Stmt::CzytajOktalnie(_)
+                | Stmt::CzytajWiersz(_)
+                | Stmt::PiszNaBeben { .. }
+                | Stmt::CzytajZBebna { .. }
+                | Stmt::Linia(_)
+                | Stmt::Spacja(_)
+                | Stmt::Strona
+                | Stmt::Tekst { .. }
+                | Stmt::TekstWierszy { .. }
+                | Stmt::FuncValue { .. }
+                | Stmt::FuncValueLogic { .. } => {}
                 _ => break,
             }
         }

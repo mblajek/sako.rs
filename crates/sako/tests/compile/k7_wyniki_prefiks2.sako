@@ -1,0 +1,34 @@
+CALKOWITE : A, B
+BLOK (3) : W
+(A, B) = CZW (5)
+DRUKUJ (3) : A, B
+LINIA
+(A, B) = CZW (-1)
+DRUKUJ (3) : A, B
+LINIA
+(A, B) = BEZ (2)
+STOP 1
+PODPROGRAM : (Q, L) = CZW (P)
+CALKOWITE : Q, L, P
+BLOK (3) : T
+BLOK (9) : S
+T(1) = P
+T(=L) = 4
+PISZ NA BEBEN OD 10 : T
+CZYTAJ Z BEBNA OD 10 : S
+TEKST
+ JEDNOSTKA
+Q = T(1) + S(2)
+L = 7
+GDY P > 0 : 1, INACZEJ 2
+1) L = L + 1
+2) WROC
+PODPROGRAM : (Q, L) = BEZ (P)
+CALKOWITE : Q, L, P
+BLOK (3) : T
+T(1) = P
+Q = T(1)
+GDY P > 5 : 1, INACZEJ 2
+1) L = 1
+2) WROC
+KONIEC

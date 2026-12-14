@@ -1,0 +1,11 @@
+## wydruk
+JEDNOSTKA   4   8
+JEDNOSTKA   4   7
+
+## zakończenie
+Err { kind: Program, code: None, translator: None, cause: None, line: 9 }
+## błędy miękkie
+[]
+## bęben
+10: 20000000
+11: 00000003
