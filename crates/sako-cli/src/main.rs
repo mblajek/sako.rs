@@ -1242,12 +1242,14 @@ fn execute(
     }
     match outcome.result {
         Ok(_) => ExitCode::SUCCESS,
-        Err(f) => report(name, &f.error, settings.compile),
+        // Błąd wykonania: bez podpowiedzi o `--interpretuj` (ta dotyczy tylko odmowy kompilatora;
+        // nieobsługiwane w czasie wykonania, np. wejście wstawki SAS do SO, interpreter zgłasza tak samo).
+        Err(f) => report(name, &f.error, false),
     }
 }
 
-/// Podpowiedź po odmowie kompilatora: program za duży dla pamięci ZAM-41 (błąd translacji 99)
-/// albo nieobsługiwane (docs/kompilator.md §12).
+/// Podpowiedź po odmowie kompilatora (przy translacji): program za duży dla pamięci ZAM-41
+/// (błąd translacji 99) albo nieobsługiwane (docs/kompilator.md §12).
 fn hint(e: &sako::interp::RunError, compiled: bool) -> &'static str {
     if compiled && (e.kind == ErrorKind::Unsupported || e.translator_code == Some(99)) {
         "\nEksperymentalnie można spróbować wykonać program interpreterem: --interpretuj."

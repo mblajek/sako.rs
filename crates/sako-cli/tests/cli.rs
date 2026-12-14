@@ -354,6 +354,30 @@ fn compile_option_and_sas_listing() {
     assert!(l.contains("MNM") && l.contains("SSL"), "{l}");
 }
 
+/// Nieobsługiwane w czasie wykonania (wstawka SAS skacze do SO) to nie odmowa kompilatora: bez
+/// podpowiedzi o `--interpretuj`, bo interpreter zgłasza to samo.
+#[test]
+fn runtime_unsupported_has_no_interpreter_hint() {
+    let d = dir("bez-podpowiedzi");
+    let p = d.join("so.sako");
+    std::fs::write(
+        &p,
+        "CALKOWITE : X\nX = 35\nJEZYK SAS : X\n  SKO X*\nJEZYK SAKO\nKONIEC\n",
+    )
+    .unwrap();
+    for mode in [None, Some("--interpretuj")] {
+        let mut c = Command::new(SAKO);
+        c.args(mode).arg(&p);
+        let (_, err, code) = run(&mut c, b"");
+        assert_eq!(code, 3, "{err}");
+        assert!(
+            err.contains("wejście do systemu operacyjnego (adres 35)"),
+            "{err}"
+        );
+        assert!(!err.contains("--interpretuj"), "{err}");
+    }
+}
+
 /// Program za duży dla pamięci ZAM-41 (blok 40000 słów): kompilator odmawia, interpreter nie.
 const TOO_BIG: &str =
     "CALKOWITE : I\nBLOK (40000) : T\nT(5) = 7\nI = T(5)\nDRUKUJ (3) : I\nLINIA\nKONIEC\n";
